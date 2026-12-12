@@ -1,0 +1,178 @@
+mod clipboard;
+mod commands;
+mod events;
+mod state;
+#[cfg(test)]
+mod tests;
+
+use anyhow::Result;
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use futures::StreamExt;
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use std::io::{self, Stdout};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
+
+use crate::agent::{Agent, AgentEvent, ExecutionMode};
+use crate::llm::LlmClient;
+pub use crate::session::TranscriptItem;
+use crate::session::{Session, SessionStore};
+use crate::theme::Theme;
+use crate::ui;
+
+use events::{handle_agent_event, handle_key_event, handle_mouse_event};
+
+#[cfg(test)]
+pub use clipboard::CopyTarget;
+pub use state::{AgentStatus, App, ScrollState, SessionSelection};
+#[cfg(test)]
+pub use state::{MouseSelection, PendingApproval};
+
+pub struct TuiOptions {
+    pub model: String,
+    pub workdir_display: String,
+    pub is_mlx: bool,
+    pub mode: ExecutionMode,
+    pub max_goal_iterations: usize,
+    pub compact_threshold: usize,
+    pub session_store: Option<SessionStore>,
+    pub initial_session: Option<Session>,
+    pub theme: Theme,
+}
+
+struct TerminalGuard {
+    terminal: Terminal<CrosstermBackend<Stdout>>,
+}
+
+impl TerminalGuard {
+    fn enter() -> Result<Self> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+        let backend = CrosstermBackend::new(stdout);
+        let terminal = Terminal::new(backend)?;
+        Ok(Self { terminal })
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(
+            self.terminal.backend_mut(),
+            LeaveAlternateScreen,
+            DisableMouseCapture
+        );
+        let _ = self.terminal.show_cursor();
+    }
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        prev(info);
+    }));
+}
+
+pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> Result<()> {
+    install_panic_hook();
+    let mut guard = TerminalGuard::enter()?;
+    let mut app = App::new(
+        opts.model,
+        opts.workdir_display,
+        opts.is_mlx,
+        opts.mode,
+        opts.theme,
+    );
+    app.reasoning_effort = agent.reasoning_effort();
+    app.max_goal_iterations = opts.max_goal_iterations;
+    app.compact_threshold = opts.compact_threshold;
+    app.session_store = opts.session_store;
+    if let Some(session) = opts.initial_session {
+        app.apply_loaded_session(session);
+    }
+
+    let agent = Arc::new(Mutex::new(agent));
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let mut active_task: Option<JoinHandle<()>> = None;
+
+    let mut term_events = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut needs_redraw = true;
+
+    loop {
+        if needs_redraw {
+            let palette = app.theme.palette();
+            guard.terminal.draw(|f| ui::render(f, &mut app, &palette))?;
+            needs_redraw = false;
+        }
+
+        if app.should_quit {
+            if let Some(handle) = active_task.take() {
+                handle.abort();
+            }
+            break;
+        }
+
+        tokio::select! {
+            biased;
+            Some(maybe_ev) = term_events.next() => {
+                match maybe_ev {
+                    Ok(Event::Key(key)) => {
+                        handle_key_event(
+                            &mut app,
+                            key,
+                            &agent,
+                            &event_tx,
+                            &mut active_task,
+                        )
+                        .await;
+                        needs_redraw = true;
+                    }
+                    Ok(Event::Mouse(mouse)) => {
+                        handle_mouse_event(&mut app, mouse);
+                        needs_redraw = true;
+                    }
+                    Ok(Event::Resize(_, _)) => {
+                        needs_redraw = true;
+                    }
+                    Err(e) => {
+                        app.transcript.push(TranscriptItem::Error(format!(
+                            "Terminal event error: {e}"
+                        )));
+                        needs_redraw = true;
+                    }
+                    _ => {}
+                }
+            }
+            Some(ev) = event_rx.recv() => {
+                if handle_agent_event(&mut app, ev, &mut active_task) {
+                    let snapshot = agent.lock().await.messages().to_vec();
+                    app.persist_session(snapshot);
+                }
+                needs_redraw = true;
+            }
+            _ = tick.tick() => {
+                if matches!(
+                    app.status,
+                    AgentStatus::Thinking | AgentStatus::Streaming | AgentStatus::Executing(_, _)
+                ) {
+                    app.spinner_tick = (app.spinner_tick + 1) % ui::SPINNER_FRAMES.len();
+                    needs_redraw = true;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}

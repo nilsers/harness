@@ -1,0 +1,375 @@
+use tokio::sync::{mpsc, oneshot};
+
+use crate::guardrails::{
+    classify_command_risk, classify_plan_mode_command, CommandRisk, PlanModeDecision,
+};
+use crate::llm::{LlmClient, Message, StreamChunk};
+use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
+use crate::tool::{
+    execute_bash, tool_definitions, BashArgs, ExecuteCodeArgs, ToolKind, ToolOutput,
+    BASH_TOOL_NAME, PYTHON_TOOL_NAME,
+};
+
+use super::loop_detector::{LoopAction, LoopDetector};
+use super::{Agent, AgentEvent, ApprovalDecision, ExecutionMode};
+
+pub(super) enum TurnOutcome {
+    Completed(String),
+    DoomLoop(String),
+    Aborted,
+}
+
+enum ApprovalOutcome {
+    Proceed,
+    Declined,
+    Aborted,
+}
+
+impl<C: LlmClient> Agent<C> {
+    /// Builds the outgoing message slice with Plan Mode system prompt injection if active.
+    fn build_messages_for_llm(&self) -> Vec<Message> {
+        if self.mode.is_plan() {
+            let mut msgs = self.messages.clone();
+            if let Some(first) = msgs.first_mut() {
+                if first.role == "system" {
+                    let mut content = first.content.clone().unwrap_or_default();
+                    content.push_str(PLAN_MODE_SYSTEM_ADDENDUM);
+                    first.content = Some(content);
+                }
+            }
+            msgs
+        } else {
+            self.messages.clone()
+        }
+    }
+
+    async fn request_approval(
+        &self,
+        kind: ToolKind,
+        payload: &str,
+        timeout_secs: u64,
+        warning: Option<String>,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> ApprovalOutcome {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let _ = events.send(AgentEvent::RequestApproval {
+            kind,
+            command: payload.to_string(),
+            timeout_secs,
+            warning,
+            reply: reply_tx,
+        });
+        match reply_rx.await {
+            Ok(ApprovalDecision::Approve) => ApprovalOutcome::Proceed,
+            Ok(ApprovalDecision::ApproveAll) => {
+                self.mode.set(ExecutionMode::Auto);
+                let _ = events.send(AgentEvent::AutoApproveChanged(true));
+                ApprovalOutcome::Proceed
+            }
+            Ok(ApprovalDecision::Decline) => {
+                let _ = events.send(AgentEvent::ToolDeclined {
+                    kind,
+                    command: payload.to_string(),
+                });
+                ApprovalOutcome::Declined
+            }
+            Err(_) => ApprovalOutcome::Aborted,
+        }
+    }
+
+    async fn execute_tool_call(
+        &mut self,
+        kind: ToolKind,
+        payload: &str,
+        timeout: u64,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> (String, bool) {
+        let _ = events.send(AgentEvent::Executing {
+            kind,
+            command: payload.to_string(),
+        });
+        let output = match kind {
+            ToolKind::Bash => {
+                execute_bash(payload, &self.workdir, timeout, self.max_output_bytes).await
+            }
+            ToolKind::ExecuteCode => {
+                self.python
+                    .execute(payload, timeout, self.max_output_bytes)
+                    .await
+            }
+        };
+        match output {
+            Ok(tool_output) => {
+                let failed = tool_output.timed_out || tool_output.exit_code != Some(0);
+                let formatted = tool_output.format_for_llm();
+                let _ = events.send(AgentEvent::ToolResult {
+                    kind,
+                    command: payload.to_string(),
+                    output: tool_output,
+                });
+                (formatted, failed)
+            }
+            Err(err) => {
+                let err_text = format!("Error: {err:#}");
+                let _ = events.send(AgentEvent::ToolResult {
+                    kind,
+                    command: payload.to_string(),
+                    output: ToolOutput {
+                        exit_code: None,
+                        timed_out: false,
+                        stdout: String::new(),
+                        stderr: err_text.clone(),
+                    },
+                });
+                (err_text, true)
+            }
+        }
+    }
+
+    /// Runs a single user turn (up to `max_turns` tool calls) and returns the turn outcome.
+    pub(super) async fn run_turn_inner(
+        &mut self,
+        user_input: &str,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> TurnOutcome {
+        self.repair_dangling_tool_calls();
+        self.messages.push(Message::user(user_input));
+
+        let tools = tool_definitions();
+        let mut last_assistant_text = String::new();
+        let mut loop_detector = LoopDetector::default();
+
+        for _turn in 0..self.max_turns {
+            if let Some(budget) = self.max_tokens {
+                if self.cumulative_tokens >= budget {
+                    let _ = events.send(AgentEvent::Error(format!(
+                        "Token budget exceeded ({} / {} tokens). Stopping.",
+                        self.cumulative_tokens, budget
+                    )));
+                    return TurnOutcome::Aborted;
+                }
+            }
+
+            let _ = events.send(AgentEvent::Thinking);
+
+            let response = if self.stream {
+                let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
+                let events_fwd = events.clone();
+                let forwarder = tokio::spawn(async move {
+                    while let Some(chunk) = chunk_rx.recv().await {
+                        match chunk {
+                            StreamChunk::TextDelta(s) => {
+                                let _ = events_fwd.send(AgentEvent::AssistantDelta(s));
+                            }
+                            StreamChunk::ReasoningDelta(s) => {
+                                let _ = events_fwd.send(AgentEvent::ReasoningDelta(s));
+                            }
+                        }
+                    }
+                });
+
+                let res = self
+                    .client
+                    .chat_completion_stream(&self.build_messages_for_llm(), &tools, chunk_tx)
+                    .await;
+                let _ = forwarder.await;
+                res
+            } else {
+                self.client
+                    .chat_completion(&self.build_messages_for_llm(), &tools)
+                    .await
+            };
+
+            let response = match response {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let _ = events.send(AgentEvent::AssistantMessageDone);
+                    let _ = events.send(AgentEvent::Error(format!("{err:#}")));
+                    return TurnOutcome::Aborted;
+                }
+            };
+
+            if let Some(usage) = response.usage {
+                self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
+                let _ = events.send(AgentEvent::UsageUpdated(usage));
+            }
+
+            let Some(choice) = response.choices.into_iter().next() else {
+                let _ = events.send(AgentEvent::AssistantMessageDone);
+                let _ = events.send(AgentEvent::Error(
+                    "Model returned no choices in response.".to_string(),
+                ));
+                return TurnOutcome::Aborted;
+            };
+
+            let assistant_msg = choice.message;
+            let text_content = assistant_msg.content.clone().unwrap_or_default();
+            let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
+
+            self.messages.push(assistant_msg);
+
+            if !text_content.trim().is_empty() {
+                last_assistant_text = text_content.clone();
+            }
+
+            if self.stream {
+                let _ = events.send(AgentEvent::AssistantMessageDone);
+            } else if !text_content.trim().is_empty() {
+                let _ = events.send(AgentEvent::AssistantMessage(text_content));
+            }
+
+            if tool_calls.is_empty() {
+                return TurnOutcome::Completed(last_assistant_text);
+            }
+
+            let mut doom_loop_reason: Option<String> = None;
+            for call in tool_calls {
+                if doom_loop_reason.is_some() {
+                    self.messages.push(Message::tool(
+                        call.id,
+                        "Skipped due to doom-loop guardrail.",
+                    ));
+                    continue;
+                }
+
+                let Some(kind) = ToolKind::from_name(&call.function.name) else {
+                    let mut msg = format!(
+                        "Error: Unknown tool '{}'. Available tools: '{}' and '{}'.",
+                        call.function.name, BASH_TOOL_NAME, PYTHON_TOOL_NAME
+                    );
+                    apply_loop_action(
+                        loop_detector.record(&call.function.name, &call.function.arguments, true),
+                        &mut msg,
+                        events,
+                        &mut doom_loop_reason,
+                    );
+                    self.messages.push(Message::tool(call.id, msg));
+                    continue;
+                };
+
+                let parsed = match kind {
+                    ToolKind::Bash => serde_json::from_str::<BashArgs>(&call.function.arguments)
+                        .map(|a| (a.command, a.timeout_secs))
+                        .map_err(|e| format!("Failed to parse bash arguments: {e}")),
+                    ToolKind::ExecuteCode => {
+                        serde_json::from_str::<ExecuteCodeArgs>(&call.function.arguments)
+                            .map(|a| (a.code, a.timeout_secs))
+                            .map_err(|e| format!("Failed to parse execute_code arguments: {e}"))
+                    }
+                };
+
+                let (payload, timeout_opt) = match parsed {
+                    Ok(v) => v,
+                    Err(mut msg) => {
+                        apply_loop_action(
+                            loop_detector.record(kind.name(), &call.function.arguments, true),
+                            &mut msg,
+                            events,
+                            &mut doom_loop_reason,
+                        );
+                        self.messages.push(Message::tool(call.id, msg));
+                        continue;
+                    }
+                };
+
+                let timeout = timeout_opt.unwrap_or(self.default_timeout);
+
+                // --- Plan Mode handling ---
+                if self.mode.is_plan() {
+                    match classify_plan_mode_command(kind, &payload) {
+                        PlanModeDecision::AllowReadOnly => {
+                            let (mut formatted, failed) = self
+                                .execute_tool_call(kind, &payload, timeout, events)
+                                .await;
+                            apply_loop_action(
+                                loop_detector.record(kind.name(), &payload, failed),
+                                &mut formatted,
+                                events,
+                                &mut doom_loop_reason,
+                            );
+                            self.messages.push(Message::tool(
+                                call.id,
+                                format!("Plan Mode (read-only):\n{formatted}"),
+                            ));
+                        }
+                        PlanModeDecision::BlockMutation { reason } => {
+                            let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
+                                kind,
+                                command: payload.clone(),
+                                reason: reason.clone(),
+                            });
+                            let mut msg = format!(
+                                "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands to inspect the codebase and present your plan."
+                            );
+                            apply_loop_action(
+                                loop_detector.record(&call.function.name, &payload, true),
+                                &mut msg,
+                                events,
+                                &mut doom_loop_reason,
+                            );
+                            self.messages.push(Message::tool(call.id, msg));
+                        }
+                    }
+                    continue;
+                }
+
+                // --- Non-Plan Mode: approval check (always for HighRisk, or when in Confirm mode) ---
+                let risk_warning = match classify_command_risk(kind, &payload) {
+                    CommandRisk::HighRisk { reason } => Some(reason.to_string()),
+                    CommandRisk::Safe => None,
+                };
+                let needs_approval = risk_warning.is_some() || !self.mode.is_auto();
+
+                if needs_approval {
+                    match self
+                        .request_approval(kind, &payload, timeout, risk_warning, events)
+                        .await
+                    {
+                        ApprovalOutcome::Proceed => {}
+                        ApprovalOutcome::Declined => {
+                            self.messages.push(Message::tool(
+                                call.id,
+                                "Execution declined by user.".to_string(),
+                            ));
+                            continue;
+                        }
+                        ApprovalOutcome::Aborted => return TurnOutcome::Aborted,
+                    }
+                }
+
+                let (mut formatted, failed) = self
+                    .execute_tool_call(kind, &payload, timeout, events)
+                    .await;
+                apply_loop_action(
+                    loop_detector.record(kind.name(), &payload, failed),
+                    &mut formatted,
+                    events,
+                    &mut doom_loop_reason,
+                );
+                self.messages.push(Message::tool(call.id, formatted));
+            }
+
+            if let Some(reason) = doom_loop_reason {
+                return TurnOutcome::DoomLoop(reason);
+            }
+        }
+
+        TurnOutcome::Aborted
+    }
+}
+
+fn apply_loop_action(
+    action: LoopAction,
+    tool_msg: &mut String,
+    events: &mpsc::UnboundedSender<AgentEvent>,
+    doom_loop_reason: &mut Option<String>,
+) {
+    match action {
+        LoopAction::Continue => {}
+        LoopAction::Warn(hint) => tool_msg.push_str(hint),
+        LoopAction::Abort(reason) => {
+            let _ = events.send(AgentEvent::Error(reason.clone()));
+            *doom_loop_reason = Some(reason);
+        }
+    }
+}

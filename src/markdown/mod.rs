@@ -1,0 +1,225 @@
+mod inline;
+mod table;
+#[cfg(test)]
+mod tests;
+
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::theme::Palette;
+use inline::parse_inline_spans;
+use table::{
+    is_table_row, is_table_separator, parse_table_alignments, render_table, split_table_row,
+};
+
+/// Renders Markdown text into styled `ratatui` `Line<'static>`s.
+/// Supports headings, bold, italic, strikethrough, inline code, links,
+/// fenced code blocks, unordered/ordered lists, blockquotes, and horizontal rules.
+pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut in_code_block = false;
+    let mut code_block_lang = String::new();
+    let mut code_block_lines: Vec<String> = Vec::new();
+
+    let raw_lines: Vec<&str> = text.lines().collect();
+    let mut idx = 0;
+
+    while idx < raw_lines.len() {
+        let line_text = raw_lines[idx];
+        let trimmed_start = line_text.trim_start();
+
+        // Fenced code blocks (```lang ... ```)
+        if let Some(after_fence) = trimmed_start.strip_prefix("```") {
+            if in_code_block {
+                flush_code_block(
+                    &mut lines,
+                    &code_block_lang,
+                    &code_block_lines,
+                    true,
+                    palette,
+                );
+                code_block_lines.clear();
+                code_block_lang.clear();
+                in_code_block = false;
+            } else {
+                in_code_block = true;
+                code_block_lang = after_fence.trim().to_string();
+            }
+            idx += 1;
+            continue;
+        }
+
+        if in_code_block {
+            code_block_lines.push(line_text.to_string());
+            idx += 1;
+            continue;
+        }
+
+        // GFM pipe tables (header row + separator row + 0..N body rows)
+        if idx + 1 < raw_lines.len()
+            && is_table_row(trimmed_start)
+            && is_table_separator(raw_lines[idx + 1].trim())
+        {
+            let header_cells = split_table_row(trimmed_start);
+            let alignments = parse_table_alignments(raw_lines[idx + 1].trim());
+            idx += 2;
+            let mut body_rows: Vec<Vec<String>> = Vec::new();
+            while idx < raw_lines.len() {
+                let row_trimmed = raw_lines[idx].trim();
+                if row_trimmed.is_empty() || !is_table_row(row_trimmed) {
+                    break;
+                }
+                body_rows.push(split_table_row(row_trimmed));
+                idx += 1;
+            }
+            render_table(&mut lines, &header_cells, &alignments, &body_rows, palette);
+            continue;
+        }
+
+        idx += 1;
+
+        let trimmed = trimmed_start.trim_end();
+        if trimmed.is_empty() {
+            lines.push(Line::raw(""));
+            continue;
+        }
+
+        let indent_len = line_text.len() - trimmed_start.len();
+        let spaces = " ".repeat(indent_len);
+
+        // Horizontal rule (---, ***, ___)
+        if is_horizontal_rule(trimmed) {
+            let rule_len = (width as usize).clamp(16, 60);
+            lines.push(Line::from(Span::styled(
+                "─".repeat(rule_len),
+                Style::default().add_modifier(Modifier::DIM),
+            )));
+            continue;
+        }
+
+        // Headings (# .. ####)
+        if let Some(rest) = trimmed_start
+            .strip_prefix("#### ")
+            .or_else(|| trimmed_start.strip_prefix("### "))
+            .or_else(|| trimmed_start.strip_prefix("## "))
+        {
+            let style = Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD);
+            lines.push(Line::from(parse_inline_spans(rest, style, palette)));
+            continue;
+        }
+        if let Some(rest) = trimmed_start.strip_prefix("# ") {
+            let style = Style::default()
+                .fg(palette.magenta)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+            lines.push(Line::from(parse_inline_spans(rest, style, palette)));
+            continue;
+        }
+
+        // Blockquote (> ...)
+        if let Some(content) = trimmed_start.strip_prefix("> ") {
+            let mut spans = vec![Span::styled(
+                format!("{spaces}▎ "),
+                Style::default().add_modifier(Modifier::DIM),
+            )];
+            let quote_style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
+            spans.extend(parse_inline_spans(content, quote_style, palette));
+            lines.push(Line::from(spans));
+            continue;
+        }
+
+        // Unordered list (- , * , + )
+        if let Some(content) = trimmed_start
+            .strip_prefix("- ")
+            .or_else(|| trimmed_start.strip_prefix("* "))
+            .or_else(|| trimmed_start.strip_prefix("+ "))
+        {
+            let mut spans = vec![Span::styled(
+                format!("{spaces}• "),
+                Style::default().fg(palette.cyan),
+            )];
+            spans.extend(parse_inline_spans(content, Style::default(), palette));
+            lines.push(Line::from(spans));
+            continue;
+        }
+
+        // Ordered list (1. , 2. , ...)
+        if let Some((num, content)) = split_ordered_list(trimmed_start) {
+            let mut spans = vec![Span::styled(
+                format!("{spaces}{num}. "),
+                Style::default().fg(palette.cyan),
+            )];
+            spans.extend(parse_inline_spans(content, Style::default(), palette));
+            lines.push(Line::from(spans));
+            continue;
+        }
+
+        // Regular paragraph line with inline markdown
+        let mut spans = Vec::new();
+        if !spaces.is_empty() {
+            spans.push(Span::raw(spaces));
+        }
+        spans.extend(parse_inline_spans(trimmed_start, Style::default(), palette));
+        lines.push(Line::from(spans));
+    }
+
+    // Flush unclosed code block (common during live streaming)
+    if in_code_block {
+        flush_code_block(
+            &mut lines,
+            &code_block_lang,
+            &code_block_lines,
+            false,
+            palette,
+        );
+    }
+
+    lines
+}
+
+fn flush_code_block(
+    lines: &mut Vec<Line<'static>>,
+    lang: &str,
+    code_lines: &[String],
+    closed: bool,
+    palette: &Palette,
+) {
+    let header = if lang.is_empty() {
+        "┌─ code".to_string()
+    } else {
+        format!("┌─ {lang}")
+    };
+    let chrome_style = Style::default().add_modifier(Modifier::DIM);
+    lines.push(Line::from(Span::styled(header, chrome_style)));
+
+    let code_style = Style::default().fg(palette.yellow);
+    for code_line in code_lines {
+        lines.push(Line::from(vec![
+            Span::styled("│ ", chrome_style),
+            Span::styled(code_line.clone(), code_style),
+        ]));
+    }
+
+    if closed {
+        lines.push(Line::from(Span::styled("└─", chrome_style)));
+    }
+}
+
+fn is_horizontal_rule(trimmed: &str) -> bool {
+    let chars: Vec<char> = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    chars.len() >= 3 && matches!(chars[0], '-' | '*' | '_') && chars.iter().all(|&c| c == chars[0])
+}
+
+fn split_ordered_list(s: &str) -> Option<(&str, &str)> {
+    let dot_pos = s.find(". ")?;
+    if dot_pos == 0 {
+        return None;
+    }
+    let prefix = &s[..dot_pos];
+    if prefix.chars().all(|c| c.is_ascii_digit()) {
+        Some((prefix, &s[dot_pos + 2..]))
+    } else {
+        None
+    }
+}

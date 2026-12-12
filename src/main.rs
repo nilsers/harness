@@ -1,0 +1,284 @@
+mod agent;
+mod config;
+mod goal;
+mod guardrails;
+mod llm;
+mod markdown;
+mod plan;
+mod session;
+mod theme;
+mod tool;
+mod tui;
+mod ui;
+
+use anyhow::Result;
+use clap::Parser;
+use std::io::{self, Write};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
+use crate::config::{Config, DEFAULT_OPENAI_MODEL};
+use crate::goal::GoalOutcome;
+use crate::llm::{LlmClient, OpenAiClient};
+use crate::session::{format_relative_age, SessionStore};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    dotenvy::dotenv().ok();
+
+    let config = Config::parse();
+    let session_store = SessionStore::global().ok();
+
+    if config.sessions {
+        let store = SessionStore::global()?;
+        let list = store.list()?;
+        if list.is_empty() {
+            println!("No saved sessions in ~/.harness/sessions.");
+        } else {
+            for s in list {
+                let age = format_relative_age(s.updated_at);
+                println!(
+                    "{}  ({age}, {} msgs, {})  {}",
+                    s.id, s.message_count, s.model, s.title
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(ref rename_spec) = config.rename {
+        let store = SessionStore::global()?;
+        let parts: Vec<&str> = rename_spec.splitn(2, ' ').collect();
+        if parts.len() != 2 {
+            eprintln!("Usage: harness --rename '<session_id_or_prefix> <new title>'");
+            return Ok(());
+        }
+        let (id_or_prefix, new_title) = (parts[0], parts[1]);
+        match store.rename(id_or_prefix, new_title) {
+            Ok(()) => {
+                println!("Session '{}' renamed to '{}'.", id_or_prefix, new_title);
+            }
+            Err(err) => {
+                eprintln!("Failed to rename session: {}", err);
+                return Ok(());
+            }
+        }
+        return Ok(());
+    }
+
+    let workdir = config.resolved_workdir();
+    let initial_session = if let Some(ref id) = config.resume {
+        let store = SessionStore::global()?;
+        Some(store.load(id)?)
+    } else if config.continue_session {
+        let store = SessionStore::global()?;
+        Some(store.load_latest_for_workdir(&workdir)?)
+    } else {
+        None
+    };
+
+    let base_url = config.resolved_base_url();
+    let model = match config.explicit_model() {
+        Some(m) => m,
+        None if config.mlx => {
+            OpenAiClient::fetch_first_model(&base_url, config.api_key.as_deref()).await?
+        }
+        None => DEFAULT_OPENAI_MODEL.to_string(),
+    };
+
+    let mode = SharedExecutionMode::new(if config.auto_approve() {
+        ExecutionMode::Auto
+    } else {
+        ExecutionMode::Confirm
+    });
+    let workdir_display = workdir.display().to_string();
+
+    let client = Arc::new(OpenAiClient::new(
+        base_url,
+        config.api_key.clone(),
+        model.clone(),
+        config.reasoning_effort,
+    ));
+    let mut agent = Agent::new(client, &config, mode);
+    if let Some(ref session) = initial_session {
+        agent.load_messages(session.messages.clone());
+        agent.set_cumulative_tokens(session.usage.total_tokens);
+    }
+
+    if let Some(objective) = config.goal.clone() {
+        let exit_code = run_headless_goal(
+            agent,
+            &objective,
+            config.verify.as_deref(),
+            config.max_goal_iterations,
+            config.compact_threshold,
+        )
+        .await;
+        if exit_code != 0 {
+            std::process::exit(exit_code);
+        }
+        return Ok(());
+    }
+
+    let initial_mode = agent.execution_mode();
+    tui::run(
+        agent,
+        tui::TuiOptions {
+            model,
+            workdir_display,
+            is_mlx: config.mlx,
+            mode: initial_mode,
+            max_goal_iterations: config.max_goal_iterations,
+            compact_threshold: config.compact_threshold,
+            session_store,
+            initial_session,
+            theme: config.theme,
+        },
+    )
+    .await
+}
+
+async fn run_headless_goal<C: LlmClient + 'static>(
+    mut agent: Agent<C>,
+    objective: &str,
+    verify_code: Option<&str>,
+    max_iterations: usize,
+    compact_threshold: usize,
+) -> i32 {
+    let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let obj = objective.to_string();
+    let verify = verify_code.map(str::to_string);
+
+    let handle = tokio::spawn(async move {
+        agent
+            .run_goal(
+                &obj,
+                verify.as_deref(),
+                max_iterations,
+                compact_threshold,
+                tx,
+            )
+            .await
+    });
+
+    let mut streamed_any = false;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            AgentEvent::GoalStarted {
+                objective,
+                max_iterations,
+            } => {
+                println!("[goal] Starting (max {max_iterations} iterations): {objective}");
+            }
+            AgentEvent::GoalIteration {
+                iteration,
+                max_iterations,
+            } => {
+                println!("\n[goal] === Iteration {iteration}/{max_iterations} ===");
+            }
+            AgentEvent::GoalCompacting => {
+                println!("[goal] Compacting conversation history...");
+            }
+            AgentEvent::ContextCompacted { before, after } => {
+                println!("[context] Compacted {before} messages into {after}.");
+            }
+            AgentEvent::GoalVerifying => {
+                println!("[goal] Running verification check...");
+            }
+            AgentEvent::AssistantDelta(delta) => {
+                print!("{delta}");
+                let _ = io::stdout().flush();
+                streamed_any = true;
+            }
+            AgentEvent::AssistantMessageDone => {
+                if streamed_any {
+                    println!();
+                    streamed_any = false;
+                }
+            }
+            AgentEvent::AssistantMessage(text) => {
+                println!("{text}");
+            }
+            AgentEvent::RequestApproval {
+                kind,
+                command,
+                timeout_secs,
+                warning,
+                reply,
+            } => {
+                if let Some(warn) = warning {
+                    println!("\n[HIGH RISK] {warn}");
+                }
+                println!("\n[{}] (timeout {timeout_secs}s):\n{command}", kind.name());
+                print!("Approve? [y/N/a(ll)]: ");
+                let _ = io::stdout().flush();
+                let mut line = String::new();
+                let decision = if io::stdin().read_line(&mut line).is_ok() {
+                    match line.trim().to_ascii_lowercase().as_str() {
+                        "y" | "yes" => agent::ApprovalDecision::Approve,
+                        "a" | "all" => agent::ApprovalDecision::ApproveAll,
+                        _ => agent::ApprovalDecision::Decline,
+                    }
+                } else {
+                    agent::ApprovalDecision::Decline
+                };
+                let _ = reply.send(decision);
+            }
+            AgentEvent::Executing { kind, command } => {
+                let first_line = command.lines().next().unwrap_or("");
+                println!("[{}] {first_line}", kind.name());
+            }
+            AgentEvent::ToolResult { kind, output, .. } => {
+                let status = if output.timed_out {
+                    "TIMED OUT".to_string()
+                } else {
+                    format!(
+                        "exit {}",
+                        output
+                            .exit_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "signal".to_string())
+                    )
+                };
+                println!("[{}] ({status})", kind.name());
+                if !output.stdout.is_empty() {
+                    print!("{}", output.stdout);
+                }
+                if !output.stderr.is_empty() {
+                    eprint!("{}", output.stderr);
+                }
+            }
+            AgentEvent::ToolDeclined { kind, .. } => {
+                println!("[{}] Declined by user.", kind.name());
+            }
+            AgentEvent::ToolBlockedInPlanMode {
+                kind,
+                command,
+                reason,
+            } => {
+                println!("[{}] BLOCKED (PLAN): {reason}", kind.name());
+                println!("  Command: {command}");
+            }
+            AgentEvent::GoalCompleted(summary) => {
+                println!("\n[goal] COMPLETED: {summary}");
+            }
+            AgentEvent::GoalBlocked(reason) => {
+                eprintln!("\n[goal] BLOCKED: {reason}");
+            }
+            AgentEvent::Error(err) => {
+                eprintln!("[error] {err}");
+            }
+            AgentEvent::TurnFinished => break,
+            AgentEvent::Thinking
+            | AgentEvent::ReasoningDelta(_)
+            | AgentEvent::UsageUpdated(_)
+            | AgentEvent::AutoApproveChanged(_) => {}
+        }
+    }
+
+    match handle.await {
+        Ok(GoalOutcome::Completed(_)) => 0,
+        _ => 1,
+    }
+}

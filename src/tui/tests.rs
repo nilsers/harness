@@ -1,0 +1,230 @@
+use ratatui::layout::Rect;
+
+use crate::agent::{AgentEvent, ExecutionMode};
+use crate::theme::Theme;
+use crate::tool::{ToolKind, ToolOutput};
+
+use super::events::handle_agent_event;
+use super::{App, CopyTarget, MouseSelection, ScrollState, TranscriptItem};
+
+#[test]
+fn extracts_last_assistant_tool_and_full_transcript() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    assert!(app.extract_copy_text(CopyTarget::LastAssistant).is_none());
+
+    app.transcript
+        .push(TranscriptItem::User("run 2+2".to_string()));
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolKind::ExecuteCode,
+        command: "print(4)".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "4\n".to_string(),
+            stderr: String::new(),
+        },
+    });
+    app.transcript
+        .push(TranscriptItem::Assistant("The result is 4.".to_string()));
+
+    let (lbl, txt) = app.extract_copy_text(CopyTarget::LastAssistant).unwrap();
+    assert_eq!(lbl, "last assistant response");
+    assert_eq!(txt, "The result is 4.");
+
+    let (lbl, txt) = app.extract_copy_text(CopyTarget::LastTool).unwrap();
+    assert_eq!(lbl, "last tool output");
+    assert_eq!(txt, "4\n");
+
+    let (lbl, txt) = app.extract_copy_text(CopyTarget::All).unwrap();
+    assert_eq!(lbl, "full transcript");
+    assert!(txt.contains("You:\nrun 2+2"));
+    assert!(txt.contains("The result is 4."));
+}
+
+#[test]
+fn extracts_single_and_multiline_mouse_selection() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript_area = Rect::new(1, 2, 10, 2);
+    app.visible_cells = vec![
+        "Hello rust".chars().map(|c| c.to_string()).collect(),
+        "World 1234".chars().map(|c| c.to_string()).collect(),
+    ];
+
+    let sel_rev = MouseSelection {
+        anchor: (10, 2),
+        focus: (7, 2),
+    };
+    assert_eq!(app.extract_selection_text(sel_rev), "rust");
+
+    let sel_multi = MouseSelection {
+        anchor: (7, 2),
+        focus: (5, 3),
+    };
+    assert_eq!(app.extract_selection_text(sel_multi), "rust\nWorld");
+}
+
+#[test]
+fn manual_scroll_is_preserved_across_agent_events() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.max_scroll = 50;
+
+    app.scroll_up(3);
+    app.scroll_up(3);
+    assert_eq!(app.scroll_state, ScrollState::Manual(44));
+
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::AssistantDelta("working...".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(&mut app, AgentEvent::AssistantMessageDone, &mut active_task);
+    handle_agent_event(
+        &mut app,
+        AgentEvent::Executing {
+            kind: ToolKind::Bash,
+            command: "echo hi".to_string(),
+        },
+        &mut active_task,
+    );
+    handle_agent_event(
+        &mut app,
+        AgentEvent::ToolResult {
+            kind: ToolKind::Bash,
+            command: "echo hi".to_string(),
+            output: ToolOutput {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: "hi\n".to_string(),
+                stderr: String::new(),
+            },
+        },
+        &mut active_task,
+    );
+    handle_agent_event(
+        &mut app,
+        AgentEvent::Error("transient error".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(&mut app, AgentEvent::TurnFinished, &mut active_task);
+
+    assert_eq!(app.scroll_state, ScrollState::Manual(44));
+
+    app.scroll_down(3);
+    assert_eq!(app.scroll_state, ScrollState::Manual(47));
+    app.scroll_down(10);
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+}
+
+#[test]
+fn scroll_up_when_nothing_to_scroll_keeps_follow_bottom() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.max_scroll = 0;
+
+    app.scroll_up(3);
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+}
+
+#[test]
+fn toggling_plan_mode_from_auto_enters_plan() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    assert_eq!(app.mode, ExecutionMode::Auto);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Auto);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Auto);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Auto);
+}
+
+#[test]
+fn toggling_plan_mode_from_confirm_enters_plan_and_restores() {
+    let mode = ExecutionMode::Confirm;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Confirm);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+}
+
+#[test]
+fn toggle_auto_approve_from_plan_exits_to_auto() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.enter_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Auto);
+}
+
+#[test]
+fn toggle_auto_approve_from_plan_then_confirm_exits_to_confirm() {
+    let mode = ExecutionMode::Confirm;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.enter_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Confirm);
+
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+}

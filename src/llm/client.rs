@@ -1,0 +1,236 @@
+use anyhow::{anyhow, Context, Result};
+use async_trait::async_trait;
+use futures::StreamExt;
+use reqwest::Client;
+use std::sync::RwLock;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+use crate::config::ReasoningEffort;
+
+use super::sse::SseAccumulator;
+use super::types::{
+    ChatCompletionRequest, ChatCompletionResponse, Message, ModelsResponse, StreamChunk,
+    StreamOptions, ToolDefinition,
+};
+use super::LlmClient;
+
+const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
+const HTTP_READ_TIMEOUT_SECS: u64 = 120;
+const MODELS_FETCH_TIMEOUT_SECS: u64 = 15;
+
+/// HTTP client for any OpenAI-compatible `/chat/completions` endpoint (OpenAI, MLX, Ollama, etc.).
+pub struct OpenAiClient {
+    http: Client,
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    reasoning_effort: RwLock<Option<ReasoningEffort>>,
+}
+
+impl OpenAiClient {
+    pub fn new(
+        base_url: String,
+        api_key: Option<String>,
+        model: String,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> Self {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
+            .read_timeout(Duration::from_secs(HTTP_READ_TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            http,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            api_key,
+            model,
+            reasoning_effort: RwLock::new(reasoning_effort),
+        }
+    }
+
+    /// Queries `GET {base_url}/models` and returns the first available model ID.
+    pub async fn fetch_first_model(base_url: &str, api_key: Option<&str>) -> Result<String> {
+        let url = format!("{}/models", base_url.trim_end_matches('/'));
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(MODELS_FETCH_TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        let mut req = http.get(&url);
+        if let Some(key) = api_key {
+            if !key.is_empty() {
+                req = req.bearer_auth(key);
+            }
+        }
+
+        let resp = req.send().await.with_context(|| {
+            format!(
+                "Could not reach inference server at {url}. \
+                 Is your local oMLX / MLX server running on port 8000?"
+            )
+        })?;
+
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .context("Failed to read /models response body")?;
+
+        if !status.is_success() {
+            return Err(anyhow!("GET {url} failed ({status}): {body}"));
+        }
+
+        let parsed: ModelsResponse = serde_json::from_str(&body)
+            .with_context(|| format!("Failed to parse /models response: {body}"))?;
+
+        parsed
+            .data
+            .into_iter()
+            .next()
+            .map(|m| m.id)
+            .ok_or_else(|| anyhow!("Server at {url} returned an empty model list."))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effort;
+    }
+
+    fn post_completions(&self, payload: &ChatCompletionRequest) -> reqwest::RequestBuilder {
+        let url = format!("{}/chat/completions", self.base_url);
+        let mut req = self.http.post(url).json(payload);
+        if let Some(ref key) = self.api_key {
+            if !key.is_empty() {
+                req = req.bearer_auth(key);
+            }
+        }
+        req
+    }
+}
+
+#[async_trait]
+impl LlmClient for OpenAiClient {
+    fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        *self
+            .reasoning_effort
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<ChatCompletionResponse> {
+        let url = format!("{}/chat/completions", self.base_url);
+        let payload = ChatCompletionRequest {
+            model: self.model.clone(),
+            messages: messages.to_vec(),
+            tools: tools.to_vec(),
+            stream: None,
+            stream_options: None,
+            reasoning_effort: self.reasoning_effort(),
+        };
+
+        let resp = self
+            .post_completions(&payload)
+            .send()
+            .await
+            .with_context(|| format!("HTTP request to {url} failed"))?;
+
+        let status = resp.status();
+        let body = resp.text().await.context("Failed to read response body")?;
+
+        if !status.is_success() {
+            return Err(anyhow!("API error ({status}): {body}"));
+        }
+
+        serde_json::from_str::<ChatCompletionResponse>(&body)
+            .with_context(|| format!("Failed to parse ChatCompletionResponse: {body}"))
+    }
+
+    async fn chat_completion_stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        chunks: mpsc::UnboundedSender<StreamChunk>,
+    ) -> Result<ChatCompletionResponse> {
+        let url = format!("{}/chat/completions", self.base_url);
+        let payload = ChatCompletionRequest {
+            model: self.model.clone(),
+            messages: messages.to_vec(),
+            tools: tools.to_vec(),
+            stream: Some(true),
+            stream_options: Some(StreamOptions {
+                include_usage: true,
+            }),
+            reasoning_effort: self.reasoning_effort(),
+        };
+
+        let resp = self
+            .post_completions(&payload)
+            .send()
+            .await
+            .with_context(|| format!("HTTP request to {url} failed"))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("API error ({status}): {body}"));
+        }
+
+        // Graceful fallback if the server ignores `stream: true` and returns plain JSON.
+        let is_json = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.contains("application/json"))
+            .unwrap_or(false);
+
+        if is_json {
+            let body = resp.text().await.context("Failed to read JSON body")?;
+            let parsed: ChatCompletionResponse = serde_json::from_str(&body)
+                .with_context(|| format!("Failed to parse ChatCompletionResponse: {body}"))?;
+            if let Some(text) = parsed
+                .choices
+                .first()
+                .and_then(|c| c.message.content.as_ref())
+            {
+                if !text.is_empty() {
+                    let _ = chunks.send(StreamChunk::TextDelta(text.clone()));
+                }
+            }
+            return Ok(parsed);
+        }
+
+        let mut acc = SseAccumulator::new();
+        let mut line_buf = String::new();
+        let mut byte_stream = resp.bytes_stream();
+
+        while let Some(item) = byte_stream.next().await {
+            let bytes = item.context("Error reading SSE stream chunk")?;
+            let text = String::from_utf8_lossy(&bytes);
+            line_buf.push_str(&text);
+
+            while let Some(newline_pos) = line_buf.find('\n') {
+                let line = line_buf[..newline_pos].to_string();
+                line_buf.drain(..=newline_pos);
+                for delta in acc.feed_line(&line)? {
+                    let _ = chunks.send(delta);
+                }
+            }
+        }
+
+        if !line_buf.trim().is_empty() {
+            for delta in acc.feed_line(&line_buf)? {
+                let _ = chunks.send(delta);
+            }
+        }
+
+        Ok(acc.finish())
+    }
+}

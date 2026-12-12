@@ -1,0 +1,177 @@
+use crate::config::ReasoningEffort;
+use crate::tool::execute_code_tool_definition;
+
+use super::{
+    ChatCompletionRequest, ChatCompletionResponse, LlmClient, Message, ModelsResponse,
+    OpenAiClient, SseAccumulator, StreamChunk,
+};
+
+#[test]
+fn serializes_request_with_single_tool_and_tool_message() {
+    let req = ChatCompletionRequest {
+        model: "gpt-4o".to_string(),
+        messages: vec![
+            Message::system("sys"),
+            Message::user("hi"),
+            Message::tool("call_1", "exit_code: 0\nhello\n"),
+        ],
+        tools: vec![execute_code_tool_definition()],
+        stream: None,
+        stream_options: None,
+        reasoning_effort: None,
+    };
+    let v = serde_json::to_value(&req).unwrap();
+    assert_eq!(v["model"], "gpt-4o");
+    assert_eq!(v["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(v["tools"][0]["function"]["name"], "execute_code");
+    assert_eq!(v["messages"][2]["role"], "tool");
+    assert_eq!(v["messages"][2]["tool_call_id"], "call_1");
+    assert!(v.get("reasoning_effort").is_none());
+}
+
+#[test]
+fn serializes_reasoning_effort_when_set_and_updates_dynamically() {
+    let client = OpenAiClient::new(
+        "http://localhost:8000/v1".to_string(),
+        None,
+        "qwen".to_string(),
+        Some(ReasoningEffort::Medium),
+    );
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::Medium));
+    client.set_reasoning_effort(Some(ReasoningEffort::High));
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::High));
+
+    let req = ChatCompletionRequest {
+        model: "qwen".to_string(),
+        messages: vec![Message::user("hi")],
+        tools: vec![],
+        stream: Some(true),
+        stream_options: None,
+        reasoning_effort: client.reasoning_effort(),
+    };
+    let v = serde_json::to_value(&req).unwrap();
+    assert_eq!(v["reasoning_effort"], "high");
+
+    client.set_reasoning_effort(None);
+    assert_eq!(client.reasoning_effort(), None);
+}
+
+#[test]
+fn deserializes_text_and_tool_call_responses() {
+    let raw_tool = r#"{
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_abc",
+                    "type": "function",
+                    "function": {
+                        "name": "execute_code",
+                        "arguments": "{\"command\":\"echo hi\"}"
+                    }
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }],
+        "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+    }"#;
+
+    let parsed: ChatCompletionResponse = serde_json::from_str(raw_tool).unwrap();
+    assert_eq!(parsed.choices.len(), 1);
+    let calls = parsed.choices[0].message.tool_calls.as_ref().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "call_abc");
+    assert_eq!(calls[0].function.name, "execute_code");
+    assert_eq!(parsed.usage.unwrap().total_tokens, 15);
+
+    let raw_text = r#"{
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": "Done!"
+            },
+            "finish_reason": "stop"
+        }]
+    }"#;
+    let parsed_text: ChatCompletionResponse = serde_json::from_str(raw_text).unwrap();
+    assert_eq!(
+        parsed_text.choices[0].message.content.as_deref(),
+        Some("Done!")
+    );
+    assert!(parsed_text.choices[0].message.tool_calls.is_none());
+}
+
+#[test]
+fn deserializes_mlx_models_response() {
+    let raw = r#"{
+        "object": "list",
+        "data": [
+            {"id": "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit", "object": "model"}
+        ]
+    }"#;
+    let parsed: ModelsResponse = serde_json::from_str(raw).unwrap();
+    assert_eq!(parsed.data.len(), 1);
+    assert_eq!(
+        parsed.data[0].id,
+        "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit"
+    );
+}
+
+#[test]
+fn sse_accumulator_assembles_text_reasoning_and_usage() {
+    let mut acc = SseAccumulator::new();
+    let c1 = acc
+        .feed_line(
+            r#"data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"think..."}}]}"#,
+        )
+        .unwrap();
+    assert_eq!(
+        c1,
+        vec![StreamChunk::ReasoningDelta("think...".to_string())]
+    );
+
+    let c2 = acc
+        .feed_line(r#"data: {"choices":[{"delta":{"content":"Hello "}}]}"#)
+        .unwrap();
+    assert_eq!(c2, vec![StreamChunk::TextDelta("Hello ".to_string())]);
+
+    let c3 = acc
+        .feed_line(r#"data: {"choices":[{"delta":{"content":"MLX!"},"finish_reason":"stop"}]}"#)
+        .unwrap();
+    assert_eq!(c3, vec![StreamChunk::TextDelta("MLX!".to_string())]);
+
+    acc.feed_line(
+        r#"data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}}"#,
+    )
+    .unwrap();
+    acc.feed_line("data: [DONE]").unwrap();
+
+    let resp = acc.finish();
+    assert_eq!(
+        resp.choices[0].message.content.as_deref(),
+        Some("Hello MLX!")
+    );
+    assert_eq!(resp.usage.unwrap().total_tokens, 16);
+}
+
+#[test]
+fn sse_accumulator_assembles_incremental_tool_calls() {
+    let mut acc = SseAccumulator::new();
+    acc.feed_line(
+        r#"data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_mlx_1","type":"function","function":{"name":"execute_code","arguments":"{\"comm"}}]}}]}"#,
+    )
+    .unwrap();
+    acc.feed_line(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"and\":\"echo ok\"}"}}]}}]}"#,
+    )
+    .unwrap();
+    acc.feed_line("data: [DONE]").unwrap();
+
+    let resp = acc.finish();
+    let calls = resp.choices[0].message.tool_calls.as_ref().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "call_mlx_1");
+    assert_eq!(calls[0].function.name, "execute_code");
+    assert_eq!(calls[0].function.arguments, r#"{"command":"echo ok"}"#);
+}

@@ -1,0 +1,52 @@
+mod client;
+mod sse;
+#[cfg(test)]
+mod tests;
+mod types;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use tokio::sync::mpsc;
+
+use crate::config::ReasoningEffort;
+
+pub use client::OpenAiClient;
+#[cfg(test)]
+pub use sse::SseAccumulator;
+#[cfg(test)]
+pub use types::{ChatCompletionRequest, ModelsResponse};
+pub use types::{
+    ChatCompletionResponse, FunctionDefinition, Message, StreamChunk, ToolDefinition, Usage,
+};
+
+#[async_trait]
+pub trait LlmClient: Send + Sync {
+    fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        None
+    }
+
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<ChatCompletionResponse>;
+
+    async fn chat_completion_stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        chunks: mpsc::UnboundedSender<StreamChunk>,
+    ) -> Result<ChatCompletionResponse> {
+        let resp = self.chat_completion(messages, tools).await?;
+        if let Some(text) = resp
+            .choices
+            .first()
+            .and_then(|c| c.message.content.as_ref())
+        {
+            if !text.is_empty() {
+                let _ = chunks.send(StreamChunk::TextDelta(text.clone()));
+            }
+        }
+        Ok(resp)
+    }
+}
