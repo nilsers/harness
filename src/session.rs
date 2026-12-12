@@ -14,11 +14,18 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub enum TranscriptItem {
     User(String),
     Assistant(String),
+    Reasoning {
+        text: String,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
     ToolResult {
         #[serde(default)]
         kind: ToolKind,
         command: String,
         output: ToolOutput,
+        #[serde(default)]
+        duration_ms: Option<u64>,
     },
     ToolDeclined {
         #[serde(default)]
@@ -31,6 +38,11 @@ pub enum TranscriptItem {
         kind: ToolKind,
         command: String,
         reason: String,
+    },
+    /// Conversation context was compacted.
+    Compacted {
+        before: usize,
+        after: usize,
     },
     System(String),
     Error(String),

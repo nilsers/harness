@@ -112,7 +112,8 @@ async fn main() -> Result<()> {
             &objective,
             config.verify.as_deref(),
             config.max_goal_iterations,
-            config.compact_threshold,
+            config.compact_tokens,
+            config.compact_message_count,
         )
         .await;
         if exit_code != 0 {
@@ -130,7 +131,8 @@ async fn main() -> Result<()> {
             is_mlx: config.mlx,
             mode: initial_mode,
             max_goal_iterations: config.max_goal_iterations,
-            compact_threshold: config.compact_threshold,
+            compact_tokens: config.compact_tokens,
+            compact_message_count: config.compact_message_count,
             session_store,
             initial_session,
             theme: config.theme,
@@ -144,7 +146,8 @@ async fn run_headless_goal<C: LlmClient + 'static>(
     objective: &str,
     verify_code: Option<&str>,
     max_iterations: usize,
-    compact_threshold: usize,
+    compact_tokens: u64,
+    compact_message_count: usize,
 ) -> i32 {
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
     let obj = objective.to_string();
@@ -156,7 +159,8 @@ async fn run_headless_goal<C: LlmClient + 'static>(
                 &obj,
                 verify.as_deref(),
                 max_iterations,
-                compact_threshold,
+                compact_tokens,
+                compact_message_count,
                 tx,
             )
             .await

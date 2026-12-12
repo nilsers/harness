@@ -6,7 +6,10 @@ mod state;
 mod tests;
 
 use anyhow::Result;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -27,10 +30,11 @@ use crate::session::{Session, SessionStore};
 use crate::theme::Theme;
 use crate::ui;
 
-use events::{handle_agent_event, handle_key_event, handle_mouse_event};
+use events::{dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event};
 
 #[cfg(test)]
 pub use clipboard::CopyTarget;
+pub use commands::{matching_slash_commands, SlashCommandSpec};
 pub use state::{AgentStatus, App, ScrollState, SessionSelection};
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
@@ -41,7 +45,8 @@ pub struct TuiOptions {
     pub is_mlx: bool,
     pub mode: ExecutionMode,
     pub max_goal_iterations: usize,
-    pub compact_threshold: usize,
+    pub compact_tokens: u64,
+    pub compact_message_count: usize,
     pub session_store: Option<SessionStore>,
     pub initial_session: Option<Session>,
     pub theme: Theme,
@@ -55,7 +60,12 @@ impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
         let backend = CrosstermBackend::new(stdout);
         let terminal = Terminal::new(backend)?;
         Ok(Self { terminal })
@@ -68,7 +78,8 @@ impl Drop for TerminalGuard {
         let _ = execute!(
             self.terminal.backend_mut(),
             LeaveAlternateScreen,
-            DisableMouseCapture
+            DisableMouseCapture,
+            DisableBracketedPaste
         );
         let _ = self.terminal.show_cursor();
     }
@@ -78,7 +89,12 @@ fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
         prev(info);
     }));
 }
@@ -95,7 +111,8 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     );
     app.reasoning_effort = agent.reasoning_effort();
     app.max_goal_iterations = opts.max_goal_iterations;
-    app.compact_threshold = opts.compact_threshold;
+    app.compact_tokens = opts.compact_tokens;
+    app.compact_message_count = opts.compact_message_count;
     app.session_store = opts.session_store;
     if let Some(session) = opts.initial_session {
         app.apply_loaded_session(session);
@@ -143,6 +160,12 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                         handle_mouse_event(&mut app, mouse);
                         needs_redraw = true;
                     }
+                    Ok(Event::Paste(text)) => {
+                        if app.pending_approval.is_none() && app.session_selection.is_none() {
+                            app.insert_str(&text);
+                            needs_redraw = true;
+                        }
+                    }
                     Ok(Event::Resize(_, _)) => {
                         needs_redraw = true;
                     }
@@ -159,6 +182,17 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                 if handle_agent_event(&mut app, ev, &mut active_task) {
                     let snapshot = agent.lock().await.messages().to_vec();
                     app.persist_session(snapshot);
+                    if active_task.is_none() {
+                        if let Some(next_prompt) = app.queued_messages.pop_front() {
+                            dispatch_user_prompt(
+                                &mut app,
+                                next_prompt,
+                                &agent,
+                                &event_tx,
+                                &mut active_task,
+                            );
+                        }
+                    }
                 }
                 needs_redraw = true;
             }

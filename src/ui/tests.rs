@@ -43,6 +43,7 @@ fn renders_idle_transcript_and_tool_output() {
             stdout: "hi\n".to_string(),
             stderr: String::new(),
         },
+        duration_ms: None,
     });
     app.transcript
         .push(TranscriptItem::Assistant("Printed hi.".to_string()));
@@ -140,10 +141,14 @@ fn renders_mlx_badge_and_live_streaming_output() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    assert!(rendered.contains("MLX"));
-    assert!(rendered.contains("R:high"));
-    assert!(rendered.contains("Streaming..."));
-    assert!(rendered.contains("Generating code▌"));
+    let mut lines = rendered.lines();
+    let header_line = lines.next().unwrap_or("");
+    let body: String = lines.collect::<Vec<_>>().join("\n");
+    assert!(header_line.contains("MLX"));
+    assert!(header_line.contains("R:high"));
+    assert!(!header_line.contains("Streaming..."));
+    assert!(body.contains("Streaming..."));
+    assert!(body.contains("Generating code▌"));
 }
 
 #[test]
@@ -318,6 +323,7 @@ fn uses_only_terminal_theme_colors() {
             stdout: "hi\n".to_string(),
             stderr: "warn\n".to_string(),
         },
+        duration_ms: None,
     });
     app.selection = Some(MouseSelection {
         anchor: (2, 3),
@@ -385,7 +391,7 @@ fn renders_typed_input_and_positions_cursor() {
 }
 
 #[test]
-fn renders_horizontally_scrolled_long_input_around_cursor() {
+fn renders_wrapped_long_input_around_cursor() {
     let mut app = App::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
@@ -397,6 +403,7 @@ fn renders_horizontally_scrolled_long_input_around_cursor() {
     app.cursor = app.input.chars().count();
 
     // Width 20 -> inner width 18 -> prefix "> " takes 2 -> 16 columns available for text.
+    // 26 chars wrap into 2 visual lines: "abcdefghijklmnop" (16) and "qrstuvwxyz" (10).
     let backend = TestBackend::new(20, 12);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
@@ -405,11 +412,12 @@ fn renders_horizontally_scrolled_long_input_around_cursor() {
 
     let rendered = buffer_to_string(&terminal);
     assert!(
-        rendered.contains("> lmnopqrstuvwxyz"),
-        "Expected tail of long input to stay visible:\n{rendered}"
+        rendered.contains("> abcdefghijklmnop") && rendered.contains("qrstuvwxyz"),
+        "Expected wrapped long input to stay visible:\n{rendered}"
     );
     let cursor = terminal.get_cursor_position().unwrap();
-    assert_eq!(cursor.x, 1 + 2 + 15);
+    assert_eq!(cursor.x, 1 + 2 + 10);
+    // Input box height is 4 (border y=7, line 0 y=8, line 1 y=9, border y=10), footer y=11.
     assert_eq!(cursor.y, 9);
 }
 
@@ -436,4 +444,266 @@ fn renders_non_ascii_input_without_clipping_or_panic() {
         rendered.contains("> héllo") && rendered.contains('世') && rendered.contains('界'),
         "Expected UTF-8 input to be visible:\n{rendered}"
     );
+}
+
+#[test]
+fn status_is_hidden_when_idle_and_removed_from_header() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Idle;
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(!rendered.contains("Idle"));
+}
+
+#[test]
+fn renders_thinking_status_in_conversation() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Thinking;
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    let mut lines = rendered.lines();
+    let header_line = lines.next().unwrap_or("");
+    let body: String = lines.collect::<Vec<_>>().join("\n");
+    assert!(!header_line.contains("Thinking..."));
+    assert!(body.contains("Thinking..."));
+}
+
+#[test]
+fn renders_executing_status_in_conversation_with_utf8_preview() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Executing(
+        ToolKind::Bash,
+        "echo 'héllo 世界'\necho second_line".to_string(),
+    );
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    let mut lines = rendered.lines();
+    let header_line = lines.next().unwrap_or("");
+    let body: String = lines.collect::<Vec<_>>().join("\n");
+    assert!(!header_line.contains("bash:"));
+    assert!(
+        body.contains("bash: echo 'héllo")
+            && body.contains('世')
+            && body.contains('界')
+            && body.contains('…'),
+        "Expected executing status with UTF-8 preview in conversation:\n{body}"
+    );
+    assert!(!body.contains("second_line"));
+}
+
+#[test]
+fn renders_awaiting_approval_status_in_conversation() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::AwaitingApproval;
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    let mut lines = rendered.lines();
+    let header_line = lines.next().unwrap_or("");
+    let body: String = lines.collect::<Vec<_>>().join("\n");
+    assert!(!header_line.contains("Awaiting Approval"));
+    assert!(body.contains("? Awaiting Approval"));
+}
+
+#[test]
+fn collapses_and_expands_long_tool_output_and_reasoning() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript.push(TranscriptItem::Reasoning {
+        text: "Step 1\nStep 2\nStep 3".to_string(),
+        duration_ms: Some(2_300),
+    });
+    let long_stdout = (1..=20)
+        .map(|i| format!("line_{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolKind::Bash,
+        command: "seq 20".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: long_stdout,
+            stderr: String::new(),
+        },
+        duration_ms: Some(1_500),
+    });
+
+    let backend = TestBackend::new(90, 40);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let collapsed = buffer_to_string(&terminal);
+    assert!(collapsed.contains("▸ Thought (2.3s) · 3 lines"));
+    assert!(!collapsed.contains("Step 2"));
+    assert!(collapsed.contains("exit 0"));
+    assert!(collapsed.contains("1.5s"));
+    assert!(collapsed.contains("10 more lines — Ctrl+E to expand"));
+    assert!(!collapsed.contains("line_10"));
+
+    app.expand_details = true;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let expanded = buffer_to_string(&terminal);
+    assert!(expanded.contains("▾ Thought (2.3s)"));
+    assert!(expanded.contains("Step 2"));
+    assert!(expanded.contains("line_10"));
+}
+
+#[test]
+fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.compact_tokens = 100_000;
+    app.total_tokens = 75_000;
+    app.queued_messages
+        .push_back("follow up prompt".to_string());
+    app.transcript.clear();
+    for i in 0..12 {
+        app.transcript
+            .push(TranscriptItem::Assistant(format!("Paragraph {i}")));
+    }
+    app.transcript.push(TranscriptItem::Compacted {
+        before: 24,
+        after: 6,
+    });
+    app.scroll_state = ScrollState::Manual(0);
+    app.unread_below = true;
+
+    let backend = TestBackend::new(90, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("75k/100k (75%)"), "header:\n{rendered}");
+    assert!(rendered.contains("QUEUED (1)"), "queue:\n{rendered}");
+    assert!(rendered.contains("follow up prompt"), "queue:\n{rendered}");
+    assert!(
+        rendered.contains("↓ New output (End)"),
+        "unread pill:\n{rendered}"
+    );
+
+    app.scroll_to_bottom();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let bottom = buffer_to_string(&terminal);
+    assert!(
+        bottom.contains("Context compacted: 24 → 6 messages"),
+        "compaction divider:\n{bottom}"
+    );
+    assert!(!bottom.contains("↓ New output"));
+}
+
+#[test]
+fn renders_slash_command_autocomplete_popover() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "/co".to_string();
+    app.cursor = 3;
+
+    let backend = TestBackend::new(90, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Commands (Tab to complete)"));
+    assert!(rendered.contains("/compact"));
+    assert!(rendered.contains("/copy"));
+}
+
+#[test]
+fn renders_explicit_multiline_input_and_positions_cursor() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "line one\nline two".to_string();
+    app.cursor = app.input.chars().count();
+
+    let backend = TestBackend::new(50, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("> line one"));
+    assert!(rendered.contains("line two"));
+    let cursor = terminal.get_cursor_position().unwrap();
+    // 2 lines -> input box height 4 (y=11..=14), line 1 is y=13, "line two" is 8 chars after "> " (x=3).
+    assert_eq!(cursor.x, 1 + 2 + 8);
+    assert_eq!(cursor.y, 13);
 }

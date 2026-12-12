@@ -30,6 +30,7 @@ fn extracts_last_assistant_tool_and_full_transcript() {
             stdout: "4\n".to_string(),
             stderr: String::new(),
         },
+        duration_ms: None,
     });
     app.transcript
         .push(TranscriptItem::Assistant("The result is 4.".to_string()));
@@ -227,4 +228,116 @@ fn toggle_auto_approve_from_plan_then_confirm_exits_to_confirm() {
 
     app.toggle_auto_approve();
     assert_eq!(app.mode, ExecutionMode::Confirm);
+}
+
+#[test]
+fn extracts_last_code_block_and_strips_selection_gutters() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::Assistant(
+        "First:\n```python\nx = 1\n```\nSecond:\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```"
+            .to_string(),
+    ));
+    let (lbl, code) = app.extract_copy_text(CopyTarget::LastCodeBlock).unwrap();
+    assert_eq!(lbl, "last code block");
+    assert_eq!(code, "fn main() {\n    println!(\"hi\");\n}");
+
+    // Full-line selection starting at column 0 strips `  │ ` and `│ ` gutters.
+    app.transcript_area = Rect::new(1, 2, 16, 2);
+    app.visible_cells = vec![
+        "  │ let a = 1;  ".chars().map(|c| c.to_string()).collect(),
+        "│ let b = 2;    ".chars().map(|c| c.to_string()).collect(),
+    ];
+    let sel = MouseSelection {
+        anchor: (1, 2),
+        focus: (16, 3),
+    };
+    assert_eq!(app.extract_selection_text(sel), "let a = 1;\nlet b = 2;");
+}
+
+#[test]
+fn readline_editing_and_paste_normalization_work_on_utf8() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.insert_str("héllo world\r\nsecond");
+    assert_eq!(app.input, "héllo world\nsecond");
+
+    app.delete_word_back();
+    assert_eq!(app.input, "héllo world\n");
+
+    app.move_word_left();
+    app.kill_to_end();
+    assert_eq!(app.input, "héllo ");
+
+    app.kill_to_start();
+    assert_eq!(app.input, "");
+    assert_eq!(app.cursor, 0);
+}
+
+#[test]
+fn compaction_and_reasoning_events_populate_transcript_and_unread_flag() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.max_scroll = 20;
+    app.scroll_up(5);
+    assert!(!app.unread_below);
+
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::ReasoningDelta("thinking step".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(
+        &mut app,
+        AgentEvent::AssistantDelta("answer".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(&mut app, AgentEvent::AssistantMessageDone, &mut active_task);
+    handle_agent_event(
+        &mut app,
+        AgentEvent::ContextCompacted {
+            before: 20,
+            after: 5,
+        },
+        &mut active_task,
+    );
+
+    assert!(app.unread_below);
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::Reasoning { text, .. } if text == "thinking step"
+    )));
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::Compacted {
+            before: 20,
+            after: 5
+        }
+    )));
+}
+
+#[test]
+fn slash_command_autocomplete_matches_prefix() {
+    let matches = super::matching_slash_commands("/co");
+    let names: Vec<&str> = matches.iter().map(|s| s.name).collect();
+    assert_eq!(names, vec!["/compact", "/copy"]);
+
+    assert!(super::matching_slash_commands("/copy code").is_empty());
+    assert!(super::matching_slash_commands("hello").is_empty());
 }

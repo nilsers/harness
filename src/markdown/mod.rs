@@ -1,3 +1,4 @@
+mod highlight;
 mod inline;
 mod table;
 #[cfg(test)]
@@ -7,6 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::theme::Palette;
+use highlight::highlight_code_line;
 use inline::parse_inline_spans;
 use table::{
     is_table_row, is_table_separator, parse_table_alignments, render_table, split_table_row,
@@ -193,12 +195,10 @@ fn flush_code_block(
     let chrome_style = Style::default().add_modifier(Modifier::DIM);
     lines.push(Line::from(Span::styled(header, chrome_style)));
 
-    let code_style = Style::default().fg(palette.yellow);
     for code_line in code_lines {
-        lines.push(Line::from(vec![
-            Span::styled("│ ", chrome_style),
-            Span::styled(code_line.clone(), code_style),
-        ]));
+        let mut spans = vec![Span::styled("│ ", chrome_style)];
+        spans.extend(highlight_code_line(code_line, lang, palette));
+        lines.push(Line::from(spans));
     }
 
     if closed {

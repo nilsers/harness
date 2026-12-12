@@ -9,6 +9,107 @@ use crate::session::{Session, TranscriptItem};
 use super::clipboard::CopyTarget;
 use super::state::{AgentStatus, App, SessionSelection};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlashCommandSpec {
+    pub name: &'static str,
+    pub args: &'static str,
+    pub description: &'static str,
+    pub takes_args: bool,
+}
+
+pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
+    SlashCommandSpec {
+        name: "/plan",
+        args: "[on|off|<task>]",
+        description: "Enter/exit Plan Mode (read-only research)",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/execute",
+        args: "[notes]",
+        description: "Exit Plan Mode and implement the plan",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/goal",
+        args: "<objective>",
+        description: "Run autonomous goal mode",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/resume",
+        args: "[id]",
+        description: "List and resume saved sessions",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/new",
+        args: "",
+        description: "Start a new session",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/rename",
+        args: "<title>",
+        description: "Rename current session",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/clear",
+        args: "",
+        description: "Clear conversation history",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/compact",
+        args: "",
+        description: "Compact conversation history",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/copy",
+        args: "[code|tool|all]",
+        description: "Copy output or code block to clipboard",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/auto",
+        args: "",
+        description: "Toggle auto-approve (Ctrl+A)",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/stats",
+        args: "",
+        description: "Show message count and token usage",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/help",
+        args: "",
+        description: "Show available commands",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/quit",
+        args: "",
+        description: "Quit harness",
+        takes_args: false,
+    },
+];
+
+/// Returns slash commands matching the current input prefix (active while typing the command name).
+pub fn matching_slash_commands(input: &str) -> Vec<&'static SlashCommandSpec> {
+    if !input.starts_with('/') || input.contains(' ') || input.contains('\n') {
+        return Vec::new();
+    }
+    let needle = input.to_ascii_lowercase();
+    SLASH_COMMANDS
+        .iter()
+        .filter(|spec| spec.name.starts_with(&needle))
+        .collect()
+}
+
 pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
     app: &mut App,
     rest: &str,
@@ -21,7 +122,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
 
     match cmd.as_str() {
         "/help" => {
-            let help = "Commands:\n  /plan [on|off|<task>]  — Enter/exit Plan Mode (read-only research)\n  /execute [notes]     — Exit Plan Mode and implement the plan\n  /goal <objective>    — Run autonomous goal mode\n  /resume              — List and resume saved sessions\n  /resume <id>         — Resume a specific session\n  /new                 — Start a new session\n  /rename <title>      — Rename current session\n  /clear               — Clear conversation history\n  /compact             — Compact conversation history\n  /copy [tool|all]     — Copy output to clipboard\n  /auto                — Toggle auto-approve (Ctrl+A)\n  /stats               — Show message count and token usage\n  /quit, /exit         — Quit harness".to_string();
+            let help = "Commands:\n  /plan [on|off|<task>]  — Enter/exit Plan Mode (read-only research)\n  /execute [notes]     — Exit Plan Mode and implement the plan\n  /goal <objective>    — Run autonomous goal mode\n  /resume [id]         — List or resume saved sessions\n  /new                 — Start a new session\n  /rename <title>      — Rename current session\n  /clear               — Clear conversation history\n  /compact             — Compact conversation history\n  /copy [code|tool|all]— Copy response, code block, tool output, or transcript\n  /auto                — Toggle auto-approve (Ctrl+A)\n  /stats               — Show message count and token usage\n  /quit, /exit         — Quit harness\nShortcuts: Shift+Enter/Alt+Enter newline | Ctrl+E expand/collapse | Ctrl+Y copy | Tab complete".to_string();
             app.transcript.push(TranscriptItem::System(help));
             app.scroll_to_bottom();
         }
@@ -29,6 +130,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             let target = match rest.trim().to_ascii_lowercase().as_str() {
                 "all" => CopyTarget::All,
                 "tool" => CopyTarget::LastTool,
+                "code" => CopyTarget::LastCodeBlock,
                 _ => CopyTarget::LastAssistant,
             };
             app.copy_output(target);
@@ -62,7 +164,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 app.transcript
                     .push(TranscriptItem::User(format!("/plan {rest}")));
                 app.scroll_to_bottom();
-                app.status = AgentStatus::Thinking;
+                app.set_status(AgentStatus::Thinking);
 
                 let task = rest.to_string();
                 let agent_clone = Arc::clone(agent);
@@ -93,7 +195,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.transcript
                 .push(TranscriptItem::User(format!("/execute {}", rest.trim())));
             app.scroll_to_bottom();
-            app.status = AgentStatus::Thinking;
+            app.set_status(AgentStatus::Thinking);
 
             let agent_clone = Arc::clone(agent);
             let tx_clone = event_tx.clone();
@@ -122,10 +224,11 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.transcript
                 .push(TranscriptItem::User(format!("/goal {objective}")));
             app.scroll_to_bottom();
-            app.status = AgentStatus::Thinking;
+            app.set_status(AgentStatus::Thinking);
 
             let max_goal_iterations = app.max_goal_iterations;
-            let compact_threshold = app.compact_threshold;
+            let compact_tokens = app.compact_tokens;
+            let compact_message_count = app.compact_message_count;
             let agent_clone = Arc::clone(agent);
             let tx_clone = event_tx.clone();
             let handle = tokio::spawn(async move {
@@ -135,7 +238,8 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                         &objective,
                         None,
                         max_goal_iterations,
-                        compact_threshold,
+                        compact_tokens,
+                        compact_message_count,
                         tx_clone,
                     )
                     .await;
@@ -226,7 +330,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 .push(TranscriptItem::System("Conversation cleared.".to_string()));
         }
         "/compact" => {
-            app.status = AgentStatus::Thinking;
+            app.set_status(AgentStatus::Thinking);
             let agent_clone = Arc::clone(agent);
             let tx_clone = event_tx.clone();
             let handle = tokio::spawn(async move {

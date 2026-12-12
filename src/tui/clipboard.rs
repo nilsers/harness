@@ -10,32 +10,44 @@ use super::state::App;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyTarget {
     LastAssistant,
+    LastCodeBlock,
     LastTool,
     All,
 }
 
 impl App {
-    pub fn copy_output(&mut self, target: CopyTarget) {
-        match self.extract_copy_text(target) {
-            Some((label, text)) => match copy_to_clipboard(&text) {
-                Ok(()) => {
-                    let chars = text.chars().count();
-                    self.transcript.push(TranscriptItem::System(format!(
-                        "Copied {label} ({chars} chars) to clipboard."
-                    )));
-                }
-                Err(err) => {
-                    self.transcript.push(TranscriptItem::Error(format!(
-                        "Clipboard copy failed: {err:#}"
-                    )));
-                }
-            },
-            None => {
-                self.transcript
-                    .push(TranscriptItem::System("Nothing to copy yet.".to_string()));
+    pub fn copy_text_with_label(&mut self, label: &'static str, text: String) {
+        if text.is_empty() {
+            self.transcript
+                .push(TranscriptItem::System("Nothing to copy yet.".to_string()));
+            self.scroll_to_bottom();
+            return;
+        }
+        match copy_to_clipboard(&text) {
+            Ok(()) => {
+                let chars = text.chars().count();
+                self.transcript.push(TranscriptItem::System(format!(
+                    "Copied {label} ({chars} chars) to clipboard."
+                )));
+            }
+            Err(err) => {
+                self.transcript.push(TranscriptItem::Error(format!(
+                    "Clipboard copy failed: {err:#}"
+                )));
             }
         }
         self.scroll_to_bottom();
+    }
+
+    pub fn copy_output(&mut self, target: CopyTarget) {
+        match self.extract_copy_text(target) {
+            Some((label, text)) => self.copy_text_with_label(label, text),
+            None => {
+                self.transcript
+                    .push(TranscriptItem::System("Nothing to copy yet.".to_string()));
+                self.scroll_to_bottom();
+            }
+        }
     }
 
     pub fn extract_copy_text(&self, target: CopyTarget) -> Option<(&'static str, String)> {
@@ -51,6 +63,17 @@ impl App {
                     return Some(("last assistant response", text));
                 }
                 self.extract_copy_text(CopyTarget::LastTool)
+            }
+            CopyTarget::LastCodeBlock => {
+                if let Some(code) = extract_last_code_block(&self.streaming_content) {
+                    return Some(("last code block", code));
+                }
+                self.transcript.iter().rev().find_map(|item| match item {
+                    TranscriptItem::Assistant(t) => {
+                        extract_last_code_block(t).map(|code| ("last code block", code))
+                    }
+                    _ => None,
+                })
             }
             CopyTarget::LastTool => self.transcript.iter().rev().find_map(|item| match item {
                 TranscriptItem::ToolResult { output, .. } => {
@@ -84,6 +107,7 @@ impl App {
                             kind,
                             command,
                             output,
+                            ..
                         } => {
                             let lang = match kind {
                                 ToolKind::Bash => "bash",
@@ -109,7 +133,9 @@ impl App {
                             ));
                         }
                         TranscriptItem::Error(e) => out.push_str(&format!("Error:\n{e}\n\n")),
-                        TranscriptItem::System(_) => {}
+                        TranscriptItem::System(_)
+                        | TranscriptItem::Reasoning { .. }
+                        | TranscriptItem::Compacted { .. } => {}
                     }
                 }
                 if !self.streaming_content.trim().is_empty() {
@@ -167,4 +193,38 @@ fn copy_to_clipboard(text: &str) -> Result<()> {
     }
 
     Err(last_err.unwrap_or_else(|| anyhow!("No clipboard utility available")))
+}
+
+/// Extracts the content of the last fenced code block (` ```...``` `) from markdown text.
+fn extract_last_code_block(markdown: &str) -> Option<String> {
+    let mut in_block = false;
+    let mut current: Vec<&str> = Vec::new();
+    let mut last_block: Option<String> = None;
+
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            if in_block {
+                let code = current.join("\n");
+                if !code.trim().is_empty() {
+                    last_block = Some(code);
+                }
+                current.clear();
+                in_block = false;
+            } else {
+                in_block = true;
+            }
+        } else if in_block {
+            current.push(line);
+        }
+    }
+
+    if in_block && !current.is_empty() {
+        let code = current.join("\n");
+        if !code.trim().is_empty() {
+            last_block = Some(code);
+        }
+    }
+
+    last_block
 }

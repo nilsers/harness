@@ -59,7 +59,7 @@ impl FromStr for Theme {
 
 /// Semantic color palette for every UI element.
 /// The same palette is used by `ui.rs` and `markdown.rs`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub cyan: Color,
     pub green: Color,

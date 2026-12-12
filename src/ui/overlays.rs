@@ -7,7 +7,7 @@ use ratatui::Frame;
 use crate::session::format_relative_age;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
-use crate::tui::SessionSelection;
+use crate::tui::{SessionSelection, SlashCommandSpec};
 
 use super::{badge_style, muted_style};
 
@@ -152,6 +152,76 @@ pub(super) fn render_approval_modal(
             .title(format!(" Approve {}? ", kind.name())),
     );
 
+    frame.render_widget(modal, popup);
+}
+
+pub(super) fn render_slash_autocomplete(
+    frame: &mut Frame,
+    input_area: Rect,
+    matches: &[&SlashCommandSpec],
+    selected_idx: usize,
+    palette: &Palette,
+) {
+    if matches.is_empty() || input_area.y < 3 || input_area.width < 20 {
+        return;
+    }
+    let max_visible = (input_area.y.saturating_sub(2) as usize)
+        .min(7)
+        .min(matches.len());
+    if max_visible == 0 {
+        return;
+    }
+    let selected = selected_idx.min(matches.len() - 1);
+    let start = if selected >= max_visible {
+        selected + 1 - max_visible
+    } else {
+        0
+    };
+    let end = (start + max_visible).min(matches.len());
+
+    let height = (max_visible as u16) + 2;
+    let width = input_area.width.min(72);
+    let popup = Rect {
+        x: input_area.x,
+        y: input_area.y.saturating_sub(height),
+        width,
+        height,
+    };
+
+    frame.render_widget(Clear, popup);
+
+    let mut lines = Vec::with_capacity(max_visible);
+    for (offset, spec) in matches[start..end].iter().enumerate() {
+        let is_selected = start + offset == selected;
+        let cmd_col = if spec.args.is_empty() {
+            spec.name.to_string()
+        } else {
+            format!("{} {}", spec.name, spec.args)
+        };
+        if is_selected {
+            lines.push(Line::from(Span::styled(
+                format!(" > {:<22} {}", cmd_col, spec.description),
+                badge_style(palette.cyan),
+            )));
+        } else {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("   {:<22} ", cmd_col),
+                    Style::default()
+                        .fg(palette.cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(spec.description, muted_style()),
+            ]));
+        }
+    }
+
+    let modal = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(palette.cyan))
+            .title(" Commands (Tab to complete) "),
+    );
     frame.render_widget(modal, popup);
 }
 

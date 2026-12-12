@@ -101,3 +101,30 @@ fn renders_gfm_table_with_box_borders_and_unicode_alignment() {
         assert_eq!(line.width(), expected_w);
     }
 }
+
+#[test]
+fn highlights_diff_and_rust_code_blocks() {
+    let palette = Palette::ansi();
+    let md = "```diff\n@@ -1,2 +1,2 @@\n-old line\n+new line\n```\n\n```rust\nfn main() {\n    let s = \"hi\"; // comment\n}\n```";
+    let lines = render_markdown(md, 80, &palette);
+
+    let find_span = |needle: &str| {
+        lines
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .find(|s| s.content.as_ref() == needle)
+            .cloned()
+    };
+
+    assert_eq!(
+        find_span("+new line").unwrap().style.fg,
+        Some(palette.green)
+    );
+    assert_eq!(find_span("-old line").unwrap().style.fg, Some(palette.red));
+    assert_eq!(
+        find_span("@@ -1,2 +1,2 @@").unwrap().style.fg,
+        Some(palette.cyan)
+    );
+    assert_eq!(find_span("fn").unwrap().style.fg, Some(palette.magenta));
+    assert_eq!(find_span("\"hi\"").unwrap().style.fg, Some(palette.green));
+}

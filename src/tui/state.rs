@@ -1,12 +1,15 @@
 use ratatui::layout::Rect;
+use ratatui::text::Line;
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Instant;
 use tokio::sync::oneshot;
 
 use crate::agent::{ApprovalDecision, ExecutionMode};
 use crate::config::ReasoningEffort;
 use crate::llm::{Message, Usage};
 use crate::session::{Session, SessionStore, SessionSummary, TranscriptItem};
-use crate::theme::Theme;
+use crate::theme::{Palette, Theme};
 use crate::tool::ToolKind;
 
 #[derive(Debug, Clone)]
@@ -92,6 +95,54 @@ pub enum ScrollState {
     Manual(u16),
 }
 
+#[derive(Debug, Default)]
+pub struct TranscriptCache {
+    pub width: u16,
+    pub expand_details: bool,
+    pub palette: Option<Palette>,
+    pub rendered_count: usize,
+    pub first_item: Option<TranscriptItem>,
+    pub last_item: Option<TranscriptItem>,
+    pub lines: Vec<Line<'static>>,
+    /// Prefix sums of wrapped visual row counts for `lines` (`len == lines.len() + 1`, starts at 0).
+    pub prefix_heights: Vec<usize>,
+    pub streaming_width: u16,
+    pub streaming_palette: Option<Palette>,
+    pub streaming_reasoning: String,
+    pub streaming_content: String,
+    pub streaming_lines: Vec<Line<'static>>,
+    /// Prefix sums of wrapped visual row counts for `streaming_lines`.
+    pub streaming_prefix_heights: Vec<usize>,
+    #[cfg(test)]
+    pub items_rendered: usize,
+    #[cfg(test)]
+    pub streaming_renders: usize,
+}
+
+impl TranscriptCache {
+    pub fn reset_committed(&mut self, width: u16, expand_details: bool, palette: Palette) {
+        self.width = width;
+        self.expand_details = expand_details;
+        self.palette = Some(palette);
+        self.rendered_count = 0;
+        self.first_item = None;
+        self.last_item = None;
+        self.lines.clear();
+        self.prefix_heights.clear();
+        self.prefix_heights.push(0);
+    }
+
+    pub fn clear_streaming(&mut self, width: u16, palette: Palette) {
+        self.streaming_width = width;
+        self.streaming_palette = Some(palette);
+        self.streaming_reasoning.clear();
+        self.streaming_content.clear();
+        self.streaming_lines.clear();
+        self.streaming_prefix_heights.clear();
+        self.streaming_prefix_heights.push(0);
+    }
+}
+
 pub struct App {
     pub model: String,
     pub workdir: PathBuf,
@@ -115,10 +166,19 @@ pub struct App {
     pub history_idx: Option<usize>,
     pub scroll_state: ScrollState,
     pub max_scroll: u16,
+    pub transcript_viewport_height: u16,
+    pub unread_below: bool,
     pub transcript_area: Rect,
+    pub transcript_cache: TranscriptCache,
     pub visible_cells: Vec<Vec<String>>,
     pub selection: Option<MouseSelection>,
+    pub expand_details: bool,
+    pub queued_messages: VecDeque<String>,
+    pub slash_selected: usize,
     pub status: AgentStatus,
+    pub status_started_at: Option<Instant>,
+    pub reasoning_started_at: Option<Instant>,
+    pub tool_started_at: Option<Instant>,
     pub spinner_tick: usize,
     pub pending_approval: Option<PendingApproval>,
     /// When a session has been flagged for renaming (from session selection view),
@@ -181,10 +241,19 @@ impl App {
             history_idx: None,
             scroll_state: ScrollState::FollowBottom,
             max_scroll: 0,
+            transcript_viewport_height: 0,
+            unread_below: false,
             transcript_area: Rect::default(),
+            transcript_cache: TranscriptCache::default(),
             visible_cells: Vec::new(),
             selection: None,
+            expand_details: false,
+            queued_messages: VecDeque::new(),
+            slash_selected: 0,
             status: AgentStatus::Idle,
+            status_started_at: None,
+            reasoning_started_at: None,
+            tool_started_at: None,
             spinner_tick: 0,
             pending_approval: None,
             rename_mode: None,
@@ -200,11 +269,47 @@ impl App {
         }
     }
 
+    pub(super) fn set_status(&mut self, next: AgentStatus) {
+        let is_active = matches!(
+            next,
+            AgentStatus::Thinking | AgentStatus::Streaming | AgentStatus::Executing(_, _)
+        );
+        let same_phase = std::mem::discriminant(&self.status) == std::mem::discriminant(&next);
+        if is_active {
+            if !same_phase || self.status_started_at.is_none() {
+                self.status_started_at = Some(Instant::now());
+            }
+        } else {
+            self.status_started_at = None;
+        }
+        self.status = next;
+    }
+
+    pub(super) fn mark_unread_if_manual(&mut self) {
+        if matches!(self.scroll_state, ScrollState::Manual(_)) {
+            self.unread_below = true;
+        }
+    }
+
     pub(super) fn flush_streaming(&mut self) {
-        self.streaming_reasoning.clear();
+        let reasoning_ms = self
+            .reasoning_started_at
+            .take()
+            .map(|t| t.elapsed().as_millis() as u64);
+        if !self.streaming_reasoning.trim().is_empty() {
+            let text = std::mem::take(&mut self.streaming_reasoning);
+            self.transcript.push(TranscriptItem::Reasoning {
+                text,
+                duration_ms: reasoning_ms,
+            });
+            self.mark_unread_if_manual();
+        } else {
+            self.streaming_reasoning.clear();
+        }
         if !self.streaming_content.trim().is_empty() {
             let text = std::mem::take(&mut self.streaming_content);
             self.transcript.push(TranscriptItem::Assistant(text));
+            self.mark_unread_if_manual();
         } else {
             self.streaming_content.clear();
         }
@@ -314,6 +419,23 @@ impl App {
         let byte_idx = self.char_to_byte_index(self.cursor);
         self.input.insert(byte_idx, c);
         self.cursor += 1;
+        self.slash_selected = 0;
+    }
+
+    pub(super) fn insert_str(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+        let text = if self.rename_mode.is_some() {
+            normalized.replace('\n', " ")
+        } else {
+            normalized
+        };
+        let byte_idx = self.char_to_byte_index(self.cursor);
+        self.input.insert_str(byte_idx, &text);
+        self.cursor += text.chars().count();
+        self.slash_selected = 0;
     }
 
     pub(super) fn backspace(&mut self) {
@@ -322,6 +444,7 @@ impl App {
             let end = self.char_to_byte_index(self.cursor);
             self.input.replace_range(start..end, "");
             self.cursor -= 1;
+            self.slash_selected = 0;
         }
     }
 
@@ -331,7 +454,70 @@ impl App {
             let start = self.char_to_byte_index(self.cursor);
             let end = self.char_to_byte_index(self.cursor + 1);
             self.input.replace_range(start..end, "");
+            self.slash_selected = 0;
         }
+    }
+
+    pub(super) fn delete_word_back(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let chars: Vec<char> = self.input.chars().collect();
+        let mut new_cursor = self.cursor.min(chars.len());
+        while new_cursor > 0 && chars[new_cursor - 1].is_whitespace() {
+            new_cursor -= 1;
+        }
+        while new_cursor > 0 && !chars[new_cursor - 1].is_whitespace() {
+            new_cursor -= 1;
+        }
+        let start = self.char_to_byte_index(new_cursor);
+        let end = self.char_to_byte_index(self.cursor);
+        self.input.replace_range(start..end, "");
+        self.cursor = new_cursor;
+        self.slash_selected = 0;
+    }
+
+    pub(super) fn kill_to_start(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let end = self.char_to_byte_index(self.cursor);
+        self.input.replace_range(0..end, "");
+        self.cursor = 0;
+        self.slash_selected = 0;
+    }
+
+    pub(super) fn kill_to_end(&mut self) {
+        let start = self.char_to_byte_index(self.cursor);
+        if start < self.input.len() {
+            self.input.truncate(start);
+            self.slash_selected = 0;
+        }
+    }
+
+    pub(super) fn move_word_left(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let mut pos = self.cursor.min(chars.len());
+        while pos > 0 && chars[pos - 1].is_whitespace() {
+            pos -= 1;
+        }
+        while pos > 0 && !chars[pos - 1].is_whitespace() {
+            pos -= 1;
+        }
+        self.cursor = pos;
+    }
+
+    pub(super) fn move_word_right(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let len = chars.len();
+        let mut pos = self.cursor.min(len);
+        while pos < len && chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        while pos < len && !chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        self.cursor = pos;
     }
 
     fn char_to_byte_index(&self, char_idx: usize) -> usize {
@@ -344,6 +530,18 @@ impl App {
 
     pub fn scroll_to_bottom(&mut self) {
         self.scroll_state = ScrollState::FollowBottom;
+        self.unread_below = false;
+    }
+
+    pub(super) fn scroll_to_top(&mut self) {
+        self.selection = None;
+        if self.max_scroll > 0 {
+            self.scroll_state = ScrollState::Manual(0);
+        }
+    }
+
+    pub(super) fn half_page_lines(&self) -> u16 {
+        (self.transcript_viewport_height / 2).max(5)
     }
 
     pub(super) fn scroll_up(&mut self, lines: u16) {
@@ -364,13 +562,13 @@ impl App {
             let next = offset.saturating_add(lines).min(self.max_scroll);
             if next >= self.max_scroll {
                 self.scroll_state = ScrollState::FollowBottom;
+                self.unread_below = false;
             } else {
                 self.scroll_state = ScrollState::Manual(next);
             }
         }
     }
 
-    #[cfg(test)]
     pub fn extract_selection_text(&self, sel: MouseSelection) -> String {
         let a = self.transcript_area;
         if a.width == 0 || a.height == 0 || self.visible_cells.is_empty() {
@@ -414,8 +612,26 @@ impl App {
             for sym in &row_cells[c_start..=c_end] {
                 line.push_str(sym);
             }
-            out_lines.push(line.trim_end().to_string());
+            let trimmed = line.trim_end();
+            let cleaned = if c_start == 0 {
+                strip_transcript_gutter(trimmed)
+            } else {
+                trimmed
+            };
+            out_lines.push(cleaned.to_string());
         }
         out_lines.join("\n").trim_end().to_string()
+    }
+}
+
+/// Strips transcript rendering gutters (`  │ `, `│ `) from full-line selections so copied
+/// code blocks and tool outputs paste cleanly.
+fn strip_transcript_gutter(line: &str) -> &str {
+    if let Some(rest) = line.strip_prefix("  │ ") {
+        rest
+    } else if let Some(rest) = line.strip_prefix("│ ") {
+        rest
+    } else {
+        line
     }
 }
