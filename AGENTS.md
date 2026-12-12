@@ -30,9 +30,63 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+## Versioning & Changelog
+
+This project follows **[Semantic Versioning](https://semver.org/)** (MAJOR.MINOR.PATCH) and **[Keep a Changelog](https://keepachangelog.com/en/1.1.0/)**.
+
+### Semantic Versioning
+
+- **MAJOR** — incompatible API changes (breaking changes).
+- **MINOR** — backwards-compatible functionality (new features).
+- **PATCH** — backwards-compatible bug fixes.
+
+When bumping the version:
+- Bump **MAJOR** when removing or changing public API signatures.
+- Bump **MINOR** when adding new functionality.
+- Bump **PATCH** when fixing bugs with no API surface change.
+
+### Keep a Changelog
+
+Maintain a `CHANGELOG.md` at the repository root with these rules:
+
+- Each release gets its own versioned section with a link to the git tag and the release date.
+- Group changes into categories: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`.
+- Keep an `[Unreleased]` section at the top for changes not yet shipped.
+- Write entries for humans: if a change is interesting or notable enough to mention, include it.
+- Reference the relevant git commit hash next to each entry (e.g., `[#abc1234]`).
+
+Example:
+
+```markdown
+## [0.2.0] – 2025-01-15
+### Added
+- Goal mode for multi-step tasks [#def5678]
+- Headless `--goal` CLI mode [#ghi9012]
+
+### Changed
+- Reduced memory usage in conversation compaction [#jkl3456]
+
+### Fixed
+- Panic on empty tool responses [#mno7890]
+
+## [0.1.0] – 2024-12-01
+### Added
+- Initial release
+```
+
+### Relationship between Conventional Commits and Semver
+
+- **`feat(...)`** → MINOR bump (new feature).
+- **`fix(...)`** → PATCH bump (bug fix).
+- **Breaking `fix(...)!` or `feat(...)!`** → MAJOR bump.
+- **`chore(...)`, `docs(...)`, `refactor(...)`, `style(...)`, `test(...)`** → no version bump (no public API change).
+
+Use `cargo semver-checks` (via [`cargo-semver-checks`](https://crates.io/crates/cargo-semver-checks)) after API surface changes to verify version bump correctness.
+
 ## Design & Coding Rules
 
 - **Always use `rg` (ripgrep) for codebase search**; fall back to `grep` only when `rg` is unavailable. Use `rg "pattern" src/` for fast, readable, color-highlighted results. Add `--no-heading` for pathless output on simple searches.
+- **Conventional Commits:** Always format git commit messages using [Conventional Commits](https://www.conventionalcommits.org/) (e.g., `feat(tui): ...`, `fix(ui): ...`, `refactor(agent): ...`, `docs: ...`).
 - **Two-tool design:** Keep `bash` (files/processes) and `execute_code` (stateful Python 3 REPL) as the two LLM tools unless explicitly asked to introduce another tool.
 - **Make illegal states unrepresentable:** Prefer Rust enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync (e.g., message roles, tool exit/timeout state, UI modal/streaming states).
 - **Delete dead code:** Remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with `#[allow(dead_code)]`.
