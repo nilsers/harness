@@ -13,7 +13,10 @@ use crate::agent::ExecutionMode;
 use crate::theme::Palette;
 use crate::tui::{matching_slash_commands, AgentStatus, App};
 
-use overlays::{render_approval_modal, render_session_selection, render_slash_autocomplete};
+use overlays::{
+    render_approval_modal, render_session_selection, render_session_sidebar,
+    render_slash_autocomplete,
+};
 use transcript::render_transcript;
 
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -44,12 +47,23 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         .split(area);
 
     render_header(frame, chunks[0], app, palette);
-    render_transcript(frame, chunks[1], app, palette);
+    if app.session_sidebar.is_some() && chunks[1].width >= 60 {
+        let split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(30), Constraint::Length(36)])
+            .split(chunks[1]);
+        render_transcript(frame, split[0], app, palette);
+        if let Some(ref sidebar) = app.session_sidebar {
+            render_session_sidebar(frame, split[1], sidebar, palette);
+        }
+    } else {
+        render_transcript(frame, chunks[1], app, palette);
+    }
     if queue_height > 0 {
         render_queue_banner(frame, chunks[2], app, palette);
     }
     render_input(frame, chunks[3], app, palette);
-    render_footer(frame, chunks[4], app);
+    render_footer(frame, chunks[4], app, palette);
 
     if app.pending_approval.is_none()
         && app.session_selection.is_none()
@@ -92,7 +106,7 @@ pub(super) fn muted_style() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
-fn format_compact_tokens(n: u64) -> String {
+pub(super) fn format_compact_tokens(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
     } else if n >= 10_000 {
@@ -102,6 +116,13 @@ fn format_compact_tokens(n: u64) -> String {
     } else {
         n.to_string()
     }
+}
+
+fn format_progress_bar(pct: u64, width: usize) -> String {
+    let filled = ((pct.min(100) as usize) * width + 50) / 100;
+    let filled = filled.min(width);
+    let empty = width - filled;
+    format!("[{}{}]", "█".repeat(filled), "░".repeat(empty))
 }
 
 fn render_header(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
@@ -118,18 +139,23 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
             .checked_div(app.compact_tokens)
         {
             let pct = pct.min(999);
-            let style = if pct >= 90 {
+            let bar = format_progress_bar(pct, 10);
+            let style = if pct > 95 {
+                Style::default()
+                    .fg(palette.red)
+                    .add_modifier(Modifier::BOLD | Modifier::SLOW_BLINK)
+            } else if pct >= 80 {
                 Style::default()
                     .fg(palette.red)
                     .add_modifier(Modifier::BOLD)
-            } else if pct >= 70 {
+            } else if pct >= 50 {
                 Style::default().fg(palette.yellow)
             } else {
-                muted_style()
+                Style::default().fg(palette.green)
             };
             Span::styled(
                 format!(
-                    " | {}/{} ({pct}%) ",
+                    " | {bar} {pct}% ({}/{}) ",
                     format_compact_tokens(app.total_tokens),
                     format_compact_tokens(app.compact_tokens)
                 ),
@@ -338,6 +364,7 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
 
     if app.pending_approval.is_none()
         && app.session_selection.is_none()
+        && app.session_sidebar.is_none()
         && chunks[1].width > 0
         && chunks[1].height > 0
     {
@@ -347,28 +374,67 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     }
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let is_idle = matches!(app.status, AgentStatus::Idle);
-    let details_hint = if app.expand_details {
-        "Ctrl+E: Collapse"
+fn push_shortcut(
+    spans: &mut Vec<Span<'static>>,
+    key: &'static str,
+    label: &'static str,
+    accent: Option<Color>,
+) {
+    if !spans.is_empty() {
+        spans.push(Span::raw("  "));
+    }
+    let key_style = match accent {
+        Some(c) => badge_style(c),
+        None => Style::default().add_modifier(Modifier::BOLD),
+    };
+    spans.push(Span::styled(key, key_style));
+    spans.push(Span::styled(format!(" {label}"), muted_style()));
+}
+
+fn render_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let details_label = if app.expand_details {
+        "Collapse"
     } else {
-        "Ctrl+E: Expand"
+        "Expand"
     };
 
-    let hints = if is_idle {
-        match app.mode {
-            ExecutionMode::Plan => format!(
-                " Enter: Plan | Shift+Enter: Newline | Shift+Tab: Exit Plan | /execute | {details_hint} | /help "
-            ),
-            _ => format!(
-                " Enter: Send | Shift+Enter: Newline | Shift+Tab: Plan | Ctrl+A: Auto | {details_hint} | Ctrl+Y: Copy | /help "
-            ),
-        }
+    if app.session_sidebar.is_some() {
+        push_shortcut(&mut spans, " j/k ", "Navigate", Some(palette.cyan));
+        push_shortcut(&mut spans, " Enter ", "Resume", Some(palette.green));
+        push_shortcut(&mut spans, " Esc/Ctrl+S ", "Close Sidebar", None);
+    } else if app.rename_mode.is_some() {
+        push_shortcut(&mut spans, " Enter ", "Save Title", Some(palette.yellow));
+        push_shortcut(&mut spans, " Esc ", "Cancel", None);
+    } else if matches!(app.status, AgentStatus::AwaitingApproval) {
+        push_shortcut(&mut spans, " y/Enter ", "Approve", Some(palette.green));
+        push_shortcut(&mut spans, " n/Esc ", "Decline", Some(palette.red));
+        push_shortcut(&mut spans, " a ", "Approve All", Some(palette.cyan));
+    } else if !matches!(app.status, AgentStatus::Idle) {
+        push_shortcut(&mut spans, " Enter ", "Queue", Some(palette.yellow));
+        push_shortcut(&mut spans, " Ctrl+C ", "Cancel", Some(palette.red));
+        push_shortcut(&mut spans, " Ctrl+E ", details_label, None);
+        push_shortcut(&mut spans, " Ctrl+S ", "Sessions", None);
+        push_shortcut(&mut spans, " PgUp/Dn ", "Scroll", None);
+    } else if matches!(app.mode, ExecutionMode::Plan) {
+        push_shortcut(&mut spans, " /execute ", "Implement", Some(palette.blue));
+        push_shortcut(&mut spans, " Shift+Tab ", "Exit Plan", Some(palette.cyan));
+        push_shortcut(&mut spans, " Shift+Enter ", "Newline", None);
+        push_shortcut(&mut spans, " Ctrl+S ", "Sessions", None);
+        push_shortcut(&mut spans, " Ctrl+E ", details_label, None);
     } else {
-        format!(
-            " Enter: Queue | Ctrl+C: Cancel | {details_hint} | PgUp/PgDn: Scroll | Ctrl+A: Auto | Ctrl+D: Quit "
-        )
-    };
+        let mode_label = match app.mode {
+            ExecutionMode::Auto => "Confirm",
+            ExecutionMode::Confirm => "Auto",
+            ExecutionMode::Plan => "Plan",
+        };
+        push_shortcut(&mut spans, " Enter ", "Send", Some(palette.cyan));
+        push_shortcut(&mut spans, " Shift+Tab ", "Plan", None);
+        push_shortcut(&mut spans, " Ctrl+A ", mode_label, None);
+        push_shortcut(&mut spans, " Ctrl+S ", "Sessions", None);
+        push_shortcut(&mut spans, " Ctrl+E ", details_label, None);
+        push_shortcut(&mut spans, " Ctrl+Y ", "Copy", None);
+    }
 
-    frame.render_widget(Paragraph::new(hints).style(muted_style()), area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

@@ -22,7 +22,7 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
 ) {
     app.history.push(input.clone());
     app.history_idx = None;
-    app.transcript.push(TranscriptItem::User(input.clone()));
+    app.push_transcript(TranscriptItem::User(input.clone()));
     app.session.set_title_from_prompt_if_default(&input);
     app.session_dirty = true;
     app.scroll_to_bottom();
@@ -75,7 +75,20 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     }
 
     if app.session_selection.is_some() {
-        handle_session_selection_key(app, key);
+        if let Some(chosen_id) = handle_session_picker_key(&mut app.session_selection, key) {
+            load_selected_session(app, &chosen_id, agent).await;
+        }
+        return;
+    }
+
+    if app.session_sidebar.is_some() {
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('s') {
+            app.session_sidebar = None;
+            return;
+        }
+        if let Some(chosen_id) = handle_session_picker_key(&mut app.session_sidebar, key) {
+            load_selected_session(app, &chosen_id, agent).await;
+        }
         return;
     }
 
@@ -243,6 +256,9 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => {
             app.expand_details = !app.expand_details;
         }
+        KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {
+            app.toggle_session_sidebar();
+        }
         KeyCode::Char('y') if key.modifiers == KeyModifiers::CONTROL => {
             if let Some(sel) = app.selection.filter(|s| s.anchor != s.focus) {
                 let text = app.extract_selection_text(sel);
@@ -364,30 +380,63 @@ fn handle_approval_key(app: &mut App, key: KeyEvent) {
     }
 }
 
-fn handle_session_selection_key(app: &mut App, key: KeyEvent) {
-    let Some(ref mut sel) = app.session_selection else {
-        return;
-    };
+fn handle_session_picker_key(
+    picker: &mut Option<super::state::SessionSelection>,
+    key: KeyEvent,
+) -> Option<String> {
+    let sel = picker.as_mut()?;
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             if sel.selected_index > 0 {
                 sel.selected_index -= 1;
             }
+            None
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if sel.selected_index + 1 < sel.sessions.len() {
                 sel.selected_index += 1;
             }
+            None
         }
         KeyCode::Enter => {
-            if sel.selected_index < sel.sessions.len() {
-                app.session_selection = None;
-            }
+            let chosen = sel.sessions.get(sel.selected_index).map(|s| s.id.clone());
+            *picker = None;
+            chosen
         }
         KeyCode::Esc => {
-            app.session_selection = None;
+            *picker = None;
+            None
         }
-        _ => {}
+        _ => None,
+    }
+}
+
+async fn load_selected_session<C: LlmClient + 'static>(
+    app: &mut App,
+    session_id: &str,
+    agent: &Arc<Mutex<Agent<C>>>,
+) {
+    if session_id == app.session.id {
+        return;
+    }
+    let Some(ref store) = app.session_store else {
+        app.push_transcript(TranscriptItem::Error(
+            "Session storage is unavailable.".to_string(),
+        ));
+        return;
+    };
+    match store.load(session_id) {
+        Ok(loaded) => {
+            let mut guard = agent.lock().await;
+            guard.load_messages(loaded.messages.clone());
+            guard.set_cumulative_tokens(loaded.usage.total_tokens);
+            drop(guard);
+            app.apply_loaded_session(loaded);
+        }
+        Err(err) => {
+            app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+            app.scroll_to_bottom();
+        }
     }
 }
 
@@ -417,7 +466,7 @@ pub(super) fn handle_agent_event(
             app.flush_streaming();
         }
         AgentEvent::AssistantMessage(text) => {
-            app.transcript.push(TranscriptItem::Assistant(text));
+            app.push_transcript(TranscriptItem::Assistant(text));
             app.mark_unread_if_manual();
         }
         AgentEvent::RequestApproval {
@@ -450,7 +499,7 @@ pub(super) fn handle_agent_event(
                 .take()
                 .map(|t| t.elapsed().as_millis() as u64);
             app.set_status(AgentStatus::Idle);
-            app.transcript.push(TranscriptItem::ToolResult {
+            app.push_transcript(TranscriptItem::ToolResult {
                 kind,
                 command,
                 output,
@@ -461,8 +510,7 @@ pub(super) fn handle_agent_event(
         AgentEvent::ToolDeclined { kind, command } => {
             app.tool_started_at = None;
             app.set_status(AgentStatus::Idle);
-            app.transcript
-                .push(TranscriptItem::ToolDeclined { kind, command });
+            app.push_transcript(TranscriptItem::ToolDeclined { kind, command });
             app.mark_unread_if_manual();
         }
         AgentEvent::ToolBlockedInPlanMode {
@@ -472,7 +520,7 @@ pub(super) fn handle_agent_event(
         } => {
             app.tool_started_at = None;
             app.set_status(AgentStatus::Idle);
-            app.transcript.push(TranscriptItem::ToolBlocked {
+            app.push_transcript(TranscriptItem::ToolBlocked {
                 kind,
                 command,
                 reason,
@@ -512,8 +560,7 @@ pub(super) fn handle_agent_event(
             app.set_status(AgentStatus::Thinking);
         }
         AgentEvent::ContextCompacted { before, after } => {
-            app.transcript
-                .push(TranscriptItem::Compacted { before, after });
+            app.push_transcript(TranscriptItem::Compacted { before, after });
             app.mark_unread_if_manual();
         }
         AgentEvent::GoalVerifying => {
@@ -525,15 +572,13 @@ pub(super) fn handle_agent_event(
         AgentEvent::GoalCompleted(summary) => {
             app.set_status(AgentStatus::Idle);
             app.active_goal = None;
-            app.transcript
-                .push(TranscriptItem::System(format!("Goal completed: {summary}")));
+            app.push_transcript(TranscriptItem::System(format!("Goal completed: {summary}")));
             app.mark_unread_if_manual();
         }
         AgentEvent::GoalBlocked(reason) => {
             app.set_status(AgentStatus::Idle);
             app.active_goal = None;
-            app.transcript
-                .push(TranscriptItem::Error(format!("Goal blocked: {reason}")));
+            app.push_transcript(TranscriptItem::Error(format!("Goal blocked: {reason}")));
             app.mark_unread_if_manual();
         }
         AgentEvent::TurnFinished => {
@@ -547,7 +592,7 @@ pub(super) fn handle_agent_event(
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
             app.reasoning_started_at = None;
-            app.transcript.push(TranscriptItem::Error(err));
+            app.push_transcript(TranscriptItem::Error(err));
             app.mark_unread_if_manual();
         }
     }

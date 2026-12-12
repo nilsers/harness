@@ -588,11 +588,12 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
     let collapsed = buffer_to_string(&terminal);
-    assert!(collapsed.contains("▸ Thought (2.3s) · 3 lines"));
+    assert!(collapsed.contains("▸ Thought (2.3s) · 20 chars (~5 tok)"));
     assert!(!collapsed.contains("Step 2"));
     assert!(collapsed.contains("exit 0"));
     assert!(collapsed.contains("1.5s"));
-    assert!(collapsed.contains("10 more lines — Ctrl+E to expand"));
+    assert!(collapsed.contains("line_1"));
+    assert!(collapsed.contains("+19 more lines · ↕ Ctrl+E to expand"));
     assert!(!collapsed.contains("line_10"));
 
     app.expand_details = true;
@@ -637,7 +638,10 @@ fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    assert!(rendered.contains("75k/100k (75%)"), "header:\n{rendered}");
+    assert!(
+        rendered.contains("[████████░░] 75% (75k/100k)"),
+        "header:\n{rendered}"
+    );
     assert!(rendered.contains("QUEUED (1)"), "queue:\n{rendered}");
     assert!(rendered.contains("follow up prompt"), "queue:\n{rendered}");
     assert!(
@@ -706,4 +710,273 @@ fn renders_explicit_multiline_input_and_positions_cursor() {
     // 2 lines -> input box height 4 (y=11..=14), line 1 is y=13, "line two" is 8 chars after "> " (x=3).
     assert_eq!(cursor.x, 1 + 2 + 8);
     assert_eq!(cursor.y, 13);
+}
+
+#[test]
+fn transcript_cache_reuses_committed_and_streaming_renders() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::User("hello".to_string()));
+    app.transcript
+        .push(TranscriptItem::Assistant("first **response**".to_string()));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+    assert_eq!(app.transcript_cache.streaming_renders, 0);
+
+    // Typing / redrawing while idle reuses cached committed lines without re-parsing.
+    app.input.push('x');
+    app.cursor = 1;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+
+    // Streaming only parses the streaming buffer, not committed items.
+    app.status = AgentStatus::Streaming;
+    app.streaming_content = "streaming **chunk**".to_string();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+    assert_eq!(app.transcript_cache.streaming_renders, 1);
+
+    // Spinner tick / keystroke while streaming content is unchanged reuses streaming cache too.
+    app.spinner_tick = 1;
+    app.input.push('y');
+    app.cursor = 2;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+    assert_eq!(app.transcript_cache.streaming_renders, 1);
+
+    // Pushing a new committed item renders only that 1 new item.
+    app.transcript
+        .push(TranscriptItem::Assistant("second response".to_string()));
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 3);
+
+    // Toggling expand_details invalidates and rebuilds all 3 items.
+    app.expand_details = true;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 6);
+
+    // Resizing width invalidates and rebuilds all 3 items.
+    let mut wider = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    wider
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 9);
+
+    // Changing palette invalidates and rebuilds all 3 items.
+    wider
+        .draw(|f| render(f, &mut app, &Palette::dark()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 12);
+
+    // Replacing transcript with same length invalidates and renders the new content.
+    app.transcript = vec![
+        TranscriptItem::User("replaced".to_string()),
+        TranscriptItem::Assistant("fresh_one".to_string()),
+        TranscriptItem::Assistant("fresh_two".to_string()),
+    ];
+    app.streaming_content.clear();
+    app.status = AgentStatus::Idle;
+    wider
+        .draw(|f| render(f, &mut app, &Palette::dark()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 15);
+    let rendered = buffer_to_string(&wider);
+    assert!(rendered.contains("fresh_two"));
+    assert!(!rendered.contains("second response"));
+}
+
+#[test]
+fn skips_visible_cells_snapshot_when_selection_inactive() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::Assistant("Select me".to_string()));
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert!(app.visible_cells.is_empty());
+
+    // Activating selection populates visible_cells.
+    app.selection = Some(MouseSelection {
+        anchor: (3, 3),
+        focus: (8, 3),
+    });
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert!(!app.visible_cells.is_empty());
+    assert_eq!(app.extract_selection_text(app.selection.unwrap()), "Select");
+
+    // Clearing selection clears visible_cells on next frame.
+    app.selection = None;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert!(app.visible_cells.is_empty());
+}
+
+#[test]
+fn viewport_slicing_renders_committed_and_long_streaming_across_scroll_positions() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::User("TOP_COMMITTED".to_string()));
+    for i in 0..10 {
+        app.transcript
+            .push(TranscriptItem::Assistant(format!("Committed item {i}")));
+    }
+    app.status = AgentStatus::Streaming;
+    app.streaming_content = (0..12)
+        .map(|i| format!("Stream line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+
+    // FollowBottom should show the tail of the streaming content and status line.
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let bottom = buffer_to_string(&terminal);
+    assert!(bottom.contains("Stream line 11▌"), "bottom:\n{bottom}");
+    assert!(bottom.contains("Streaming..."), "bottom:\n{bottom}");
+
+    // Manual(0) should show the very top of the committed transcript.
+    app.scroll_state = ScrollState::Manual(0);
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let top = buffer_to_string(&terminal);
+    assert!(top.contains("TOP_COMMITTED"), "top:\n{top}");
+    assert!(!top.contains("Stream line 11"));
+}
+
+#[test]
+fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript_timestamps.clear();
+    app.transcript
+        .push(TranscriptItem::User("Check status".to_string()));
+    app.transcript_timestamps.push(14 * 3600 + 32 * 60); // 14:32 UTC
+    app.transcript.push(TranscriptItem::Error(
+        "Connection refused to local server".to_string(),
+    ));
+    app.transcript_timestamps.push(14 * 3600 + 33 * 60);
+    app.status = AgentStatus::Streaming;
+    app.streaming_reasoning = "Checking the connection error".to_string();
+    app.streaming_content = "Here is the final answer.".to_string();
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 26)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+
+    assert!(rendered.contains("You") && rendered.contains("[14:32]"));
+    assert!(rendered.contains("▎ Check status"));
+    assert!(rendered.contains("⚠ ERROR"));
+    assert!(rendered.contains("Connection refused"));
+    assert!(rendered.contains("Try: Verify your LLM server"));
+    assert!(rendered.contains("┄ Checking the connection error"));
+    assert!(rendered.contains("Here is the final answer.▌"));
+}
+
+#[test]
+fn renders_session_sidebar_and_context_aware_footer() {
+    use crate::session::SessionSummary;
+    use crate::tui::SessionSelection;
+    use std::path::PathBuf;
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Plan,
+        Theme::Ansi,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let plan_rendered = buffer_to_string(&terminal);
+    assert!(plan_rendered.contains("/execute"));
+    assert!(plan_rendered.contains("Shift+Tab"));
+    assert!(plan_rendered.contains("Exit Plan"));
+
+    let sessions = vec![
+        SessionSummary {
+            id: "1700000000-ab12".to_string(),
+            title: "Refactor parser".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: PathBuf::from("/tmp/test"),
+            message_count: 14,
+            total_tokens: 12_400,
+        },
+        SessionSummary {
+            id: "1700000000-cd34".to_string(),
+            title: "Fix tests".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: PathBuf::from("/tmp/test"),
+            message_count: 4,
+            total_tokens: 800,
+        },
+    ];
+    app.session_sidebar = Some(SessionSelection::new(
+        sessions,
+        "1700000000-cd34".to_string(),
+    ));
+
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let sidebar_rendered = buffer_to_string(&terminal);
+    assert!(sidebar_rendered.contains("Sessions (Ctrl+S)"));
+    assert!(sidebar_rendered.contains("#ab12"));
+    assert!(sidebar_rendered.contains("Refactor parser"));
+    assert!(sidebar_rendered.contains("14 msgs · 12k tok"));
+    assert!(sidebar_rendered.contains("Close Sidebar"));
 }

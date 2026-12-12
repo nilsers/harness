@@ -187,13 +187,18 @@ fn flush_code_block(
     closed: bool,
     palette: &Palette,
 ) {
-    let header = if lang.is_empty() {
-        "┌─ code".to_string()
-    } else {
-        format!("┌─ {lang}")
-    };
+    let label = if lang.is_empty() { "code" } else { lang };
     let chrome_style = Style::default().add_modifier(Modifier::DIM);
-    lines.push(Line::from(Span::styled(header, chrome_style)));
+    lines.push(Line::from(vec![
+        Span::styled("┌─ ", chrome_style),
+        Span::styled(
+            format!("[{label}]"),
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ────────", chrome_style),
+    ]));
 
     for code_line in code_lines {
         let mut spans = vec![Span::styled("│ ", chrome_style)];

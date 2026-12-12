@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use crate::agent::{ApprovalDecision, ExecutionMode};
 use crate::config::ReasoningEffort;
 use crate::llm::{Message, Usage};
-use crate::session::{Session, SessionStore, SessionSummary, TranscriptItem};
+use crate::session::{unix_now, Session, SessionStore, SessionSummary, TranscriptItem};
 use crate::theme::{Palette, Theme};
 use crate::tool::ToolKind;
 
@@ -158,6 +158,7 @@ pub struct App {
     pub session_store: Option<SessionStore>,
     pub session_dirty: bool,
     pub transcript: Vec<TranscriptItem>,
+    pub transcript_timestamps: Vec<u64>,
     pub streaming_content: String,
     pub streaming_reasoning: String,
     pub input: String,
@@ -185,6 +186,7 @@ pub struct App {
     /// stores its ID. The user types the new title into the input bar.
     pub rename_mode: Option<String>,
     pub session_selection: Option<SessionSelection>,
+    pub session_sidebar: Option<SessionSelection>,
     pub active_goal: Option<ActiveGoal>,
     pub max_goal_iterations: usize,
     pub compact_tokens: u64,
@@ -233,6 +235,7 @@ impl App {
             session_store: None,
             session_dirty: false,
             transcript: vec![TranscriptItem::System(welcome)],
+            transcript_timestamps: vec![unix_now()],
             streaming_content: String::new(),
             streaming_reasoning: String::new(),
             input: String::new(),
@@ -258,6 +261,7 @@ impl App {
             pending_approval: None,
             rename_mode: None,
             session_selection: None,
+            session_sidebar: None,
             active_goal: None,
             max_goal_iterations: 30,
             compact_tokens: 96_000,
@@ -291,6 +295,38 @@ impl App {
         }
     }
 
+    pub(super) fn push_transcript(&mut self, item: TranscriptItem) {
+        self.transcript.push(item);
+        while self.transcript_timestamps.len() + 1 < self.transcript.len() {
+            self.transcript_timestamps.push(0);
+        }
+        self.transcript_timestamps.push(unix_now());
+    }
+
+    pub(super) fn toggle_session_sidebar(&mut self) {
+        if self.session_sidebar.is_some() {
+            self.session_sidebar = None;
+            return;
+        }
+        let Some(ref store) = self.session_store else {
+            self.push_transcript(TranscriptItem::Error(
+                "Session storage is unavailable.".to_string(),
+            ));
+            self.scroll_to_bottom();
+            return;
+        };
+        match store.list() {
+            Ok(mut list) => {
+                list.truncate(10);
+                self.session_sidebar = Some(SessionSelection::new(list, self.session.id.clone()));
+            }
+            Err(err) => {
+                self.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+                self.scroll_to_bottom();
+            }
+        }
+    }
+
     pub(super) fn flush_streaming(&mut self) {
         let reasoning_ms = self
             .reasoning_started_at
@@ -298,7 +334,7 @@ impl App {
             .map(|t| t.elapsed().as_millis() as u64);
         if !self.streaming_reasoning.trim().is_empty() {
             let text = std::mem::take(&mut self.streaming_reasoning);
-            self.transcript.push(TranscriptItem::Reasoning {
+            self.push_transcript(TranscriptItem::Reasoning {
                 text,
                 duration_ms: reasoning_ms,
             });
@@ -308,7 +344,7 @@ impl App {
         }
         if !self.streaming_content.trim().is_empty() {
             let text = std::mem::take(&mut self.streaming_content);
-            self.transcript.push(TranscriptItem::Assistant(text));
+            self.push_transcript(TranscriptItem::Assistant(text));
             self.mark_unread_if_manual();
         } else {
             self.streaming_content.clear();
@@ -320,7 +356,8 @@ impl App {
         self.completion_tokens = session.usage.completion_tokens;
         self.total_tokens = session.usage.total_tokens;
         self.transcript = session.transcript.clone();
-        self.transcript.push(TranscriptItem::System(format!(
+        self.transcript_timestamps = session.transcript_timestamps.clone();
+        self.push_transcript(TranscriptItem::System(format!(
             "Resumed session {} — \"{}\"",
             session.id, session.title
         )));
@@ -377,6 +414,7 @@ impl App {
         };
         self.session.messages = messages;
         self.session.transcript = self.transcript.clone();
+        self.session.transcript_timestamps = self.transcript_timestamps.clone();
         self.session.usage = Usage {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,

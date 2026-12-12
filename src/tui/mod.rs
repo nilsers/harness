@@ -35,7 +35,7 @@ use events::{dispatch_user_prompt, handle_agent_event, handle_key_event, handle_
 #[cfg(test)]
 pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
-pub use state::{AgentStatus, App, ScrollState, SessionSelection};
+pub use state::{AgentStatus, App, ScrollState, SessionSelection, TranscriptCache};
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
 
@@ -179,7 +179,18 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                 }
             }
             Some(ev) = event_rx.recv() => {
-                if handle_agent_event(&mut app, ev, &mut active_task) {
+                let mut turn_finished = handle_agent_event(&mut app, ev, &mut active_task);
+                for _ in 0..256 {
+                    match event_rx.try_recv() {
+                        Ok(next_ev) => {
+                            if handle_agent_event(&mut app, next_ev, &mut active_task) {
+                                turn_finished = true;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if turn_finished {
                     let snapshot = agent.lock().await.messages().to_vec();
                     app.persist_session(snapshot);
                     if active_task.is_none() {

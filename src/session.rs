@@ -58,6 +58,8 @@ pub struct Session {
     pub workdir: PathBuf,
     pub messages: Vec<Message>,
     pub transcript: Vec<TranscriptItem>,
+    #[serde(default)]
+    pub transcript_timestamps: Vec<u64>,
     pub usage: Usage,
 }
 
@@ -69,6 +71,7 @@ pub struct SessionSummary {
     pub model: String,
     pub workdir: PathBuf,
     pub message_count: usize,
+    pub total_tokens: u64,
 }
 
 impl Session {
@@ -83,6 +86,7 @@ impl Session {
             workdir,
             messages: Vec::new(),
             transcript: Vec::new(),
+            transcript_timestamps: Vec::new(),
             usage: Usage::default(),
         }
     }
@@ -191,6 +195,7 @@ impl SessionStore {
                     model: session.model,
                     workdir: session.workdir,
                     message_count: session.messages.len(),
+                    total_tokens: session.usage.total_tokens,
                 });
             }
         }
@@ -241,11 +246,19 @@ fn read_session_file(path: &Path) -> Result<Session> {
         .with_context(|| format!("Failed to parse session file {}", path.display()))
 }
 
-fn unix_now() -> u64 {
+pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Formats a Unix timestamp (seconds) as `HH:MM` (UTC).
+pub fn format_hhmm(unix_secs: u64) -> String {
+    let secs_in_day = unix_secs % 86_400;
+    let hours = secs_in_day / 3_600;
+    let minutes = (secs_in_day % 3_600) / 60;
+    format!("{hours:02}:{minutes:02}")
 }
 
 fn generate_session_id(now_secs: u64) -> String {

@@ -9,7 +9,7 @@ use crate::theme::Palette;
 use crate::tool::ToolKind;
 use crate::tui::{SessionSelection, SlashCommandSpec};
 
-use super::{badge_style, muted_style};
+use super::{badge_style, format_compact_tokens, muted_style};
 
 pub(super) fn render_session_selection(
     frame: &mut Frame,
@@ -223,6 +223,86 @@ pub(super) fn render_slash_autocomplete(
             .title(" Commands (Tab to complete) "),
     );
     frame.render_widget(modal, popup);
+}
+
+pub(super) fn render_session_sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    sel: &SessionSelection,
+    palette: &Palette,
+) {
+    frame.render_widget(Clear, area);
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    if sel.sessions.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (no saved sessions)",
+            muted_style(),
+        )));
+    } else {
+        for (idx, summary) in sel.sessions.iter().enumerate() {
+            let is_selected = idx == sel.selected_index;
+            let is_current = summary.id == sel.current_session_id;
+            let marker = if is_selected {
+                "▸"
+            } else if is_current {
+                "*"
+            } else {
+                " "
+            };
+            let short_id = summary.id.rsplit('-').next().unwrap_or(&summary.id);
+            let age = format_relative_age(summary.updated_at);
+            let tok = format_compact_tokens(summary.total_tokens);
+            let title_raw = if summary.title == "Untitled session" {
+                "(no title)"
+            } else {
+                &summary.title
+            };
+            let max_title = inner_w.saturating_sub(4).max(8);
+            let title: String = if title_raw.chars().count() > max_title {
+                let head: String = title_raw
+                    .chars()
+                    .take(max_title.saturating_sub(1))
+                    .collect();
+                format!("{head}…")
+            } else {
+                title_raw.to_string()
+            };
+
+            let header_text = format!("{marker} #{short_id} · {age}");
+            let header_style = if is_selected {
+                badge_style(palette.cyan)
+            } else if is_current {
+                Style::default()
+                    .fg(palette.green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().add_modifier(Modifier::BOLD)
+            };
+            lines.push(Line::from(Span::styled(header_text, header_style)));
+            lines.push(Line::from(Span::styled(
+                format!("   {title}"),
+                if is_selected {
+                    Style::default().fg(palette.cyan)
+                } else {
+                    Style::default()
+                },
+            )));
+            lines.push(Line::from(Span::styled(
+                format!("   {} msgs · {tok} tok", summary.message_count),
+                muted_style(),
+            )));
+        }
+    }
+
+    let sidebar = Paragraph::new(lines).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(palette.cyan))
+            .title(" Sessions (Ctrl+S) "),
+    );
+    frame.render_widget(sidebar, area);
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {

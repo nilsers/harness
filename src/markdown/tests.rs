@@ -66,7 +66,7 @@ fn renders_lists_links_and_fenced_code_blocks() {
     let lines = render_markdown(md, 80, &palette);
     assert_eq!(line_text(&lines[0]), "• First item");
     assert_eq!(line_text(&lines[1]), "1. Second docs (https://example.com)");
-    assert_eq!(line_text(&lines[2]), "┌─ python");
+    assert_eq!(line_text(&lines[2]), "┌─ [python] ────────");
     assert_eq!(line_text(&lines[3]), "│ print('hi')");
     assert_eq!(line_text(&lines[4]), "└─");
 }

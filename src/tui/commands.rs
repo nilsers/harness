@@ -43,6 +43,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/sessions",
+        args: "",
+        description: "Toggle recent sessions sidebar (Ctrl+S)",
+        takes_args: false,
+    },
+    SlashCommandSpec {
         name: "/new",
         args: "",
         description: "Start a new session",
@@ -122,9 +128,12 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
 
     match cmd.as_str() {
         "/help" => {
-            let help = "Commands:\n  /plan [on|off|<task>]  — Enter/exit Plan Mode (read-only research)\n  /execute [notes]     — Exit Plan Mode and implement the plan\n  /goal <objective>    — Run autonomous goal mode\n  /resume [id]         — List or resume saved sessions\n  /new                 — Start a new session\n  /rename <title>      — Rename current session\n  /clear               — Clear conversation history\n  /compact             — Compact conversation history\n  /copy [code|tool|all]— Copy response, code block, tool output, or transcript\n  /auto                — Toggle auto-approve (Ctrl+A)\n  /stats               — Show message count and token usage\n  /quit, /exit         — Quit harness\nShortcuts: Shift+Enter/Alt+Enter newline | Ctrl+E expand/collapse | Ctrl+Y copy | Tab complete".to_string();
-            app.transcript.push(TranscriptItem::System(help));
+            let help = "Commands:\n  /plan [on|off|<task>]  — Enter/exit Plan Mode (read-only research)\n  /execute [notes]     — Exit Plan Mode and implement the plan\n  /goal <objective>    — Run autonomous goal mode\n  /sessions            — Toggle recent sessions sidebar (Ctrl+S)\n  /resume [id]         — List or resume saved sessions\n  /new                 — Start a new session\n  /rename <title>      — Rename current session\n  /clear               — Clear conversation history\n  /compact             — Compact conversation history\n  /copy [code|tool|all]— Copy response, code block, tool output, or transcript\n  /auto                — Toggle auto-approve (Ctrl+A)\n  /stats               — Show message count and token usage\n  /quit, /exit         — Quit harness\nShortcuts: Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Tab complete".to_string();
+            app.push_transcript(TranscriptItem::System(help));
             app.scroll_to_bottom();
+        }
+        "/sessions" => {
+            app.toggle_session_sidebar();
         }
         "/copy" => {
             let target = match rest.trim().to_ascii_lowercase().as_str() {
@@ -295,11 +304,12 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.session = Session::new(app.model.clone(), app.workdir.clone());
             app.session_dirty = false;
             app.transcript.clear();
+            app.transcript_timestamps.clear();
             app.scroll_to_bottom();
             app.prompt_tokens = 0;
             app.completion_tokens = 0;
             app.total_tokens = 0;
-            app.transcript.push(TranscriptItem::System(format!(
+            app.push_transcript(TranscriptItem::System(format!(
                 "Started new session {}.",
                 app.session.id
             )));
@@ -325,9 +335,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         "/clear" => {
             agent.lock().await.clear_history();
             app.transcript.clear();
+            app.transcript_timestamps.clear();
             app.scroll_to_bottom();
-            app.transcript
-                .push(TranscriptItem::System("Conversation cleared.".to_string()));
+            app.push_transcript(TranscriptItem::System("Conversation cleared.".to_string()));
         }
         "/compact" => {
             app.set_status(AgentStatus::Thinking);

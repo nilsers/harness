@@ -8,45 +8,58 @@ use ratatui::Frame;
 use std::time::Instant;
 
 use crate::markdown::render_markdown;
+use crate::session::format_hhmm;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
-use crate::tui::{AgentStatus, App, ScrollState, TranscriptItem};
+use crate::tui::{AgentStatus, App, ScrollState, TranscriptCache, TranscriptItem};
 
 use super::{badge_style, muted_style, SPINNER_FRAMES};
 
 const COLLAPSE_TOOL_THRESHOLD: usize = 12;
-const COLLAPSE_TOOL_HEAD: usize = 6;
-const COLLAPSE_TOOL_TAIL: usize = 4;
 
 pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(muted_style());
     let inner = block.inner(area);
-    let mut lines = build_transcript_lines(
+    let wrap_width = inner.width.max(1);
+
+    update_committed_cache(
+        &mut app.transcript_cache,
         &app.transcript,
-        Some(inner.width),
+        &app.transcript_timestamps,
+        inner.width,
         app.expand_details,
         palette,
     );
-    append_streaming_lines(
-        &mut lines,
+    update_streaming_cache(
+        &mut app.transcript_cache,
         &app.streaming_reasoning,
         &app.streaming_content,
         inner.width,
         palette,
     );
+
+    let mut status_lines = Vec::new();
     append_status_lines(
-        &mut lines,
+        &mut status_lines,
         &app.status,
         app.status_started_at,
         app.spinner_tick,
         palette,
     );
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let total_lines = paragraph
-        .line_count(inner.width.max(1))
-        .min(u16::MAX as usize) as u16;
+    let status_rows: usize = status_lines
+        .iter()
+        .map(|l| wrapped_line_height(l, wrap_width))
+        .sum();
+
+    let committed_rows = *app.transcript_cache.prefix_heights.last().unwrap_or(&0);
+    let streaming_rows = *app
+        .transcript_cache
+        .streaming_prefix_heights
+        .last()
+        .unwrap_or(&0);
+    let total_lines = (committed_rows + streaming_rows + status_rows).min(u16::MAX as usize) as u16;
 
     let visible_height = inner.height;
     let max_scroll = total_lines.saturating_sub(visible_height);
@@ -65,32 +78,49 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         }
     };
 
-    let scrolled = paragraph.block(block).scroll((scroll_offset, 0));
+    let view_start = scroll_offset as usize;
+    let view_end = view_start + visible_height as usize;
+    let (visible_lines, local_scroll) = slice_visible_lines(
+        &app.transcript_cache,
+        status_lines,
+        committed_rows,
+        streaming_rows,
+        status_rows,
+        view_start,
+        view_end,
+    );
+
+    let scrolled = Paragraph::new(visible_lines)
+        .wrap(Wrap { trim: false })
+        .block(block)
+        .scroll((local_scroll, 0));
     frame.render_widget(scrolled, area);
 
-    // Snapshot visible transcript cells for mouse selection copying, and paint active highlight.
+    // Snapshot visible transcript cells only when mouse selection is active.
     app.transcript_area = inner;
-    let buf = frame.buffer_mut();
-    let mut visible_cells = Vec::with_capacity(inner.height as usize);
-    let sel_style = Style::default().add_modifier(Modifier::REVERSED);
-    for y in inner.y..inner.y + inner.height {
-        let mut row_cells = Vec::with_capacity(inner.width as usize);
-        for x in inner.x..inner.x + inner.width {
-            let cell = &mut buf[(x, y)];
-            row_cells.push(if cell.skip {
-                String::new()
-            } else {
-                cell.symbol().to_string()
-            });
-            if let Some(sel) = app.selection {
+    if let Some(sel) = app.selection {
+        let buf = frame.buffer_mut();
+        let mut visible_cells = Vec::with_capacity(inner.height as usize);
+        let sel_style = Style::default().add_modifier(Modifier::REVERSED);
+        for y in inner.y..inner.y + inner.height {
+            let mut row_cells = Vec::with_capacity(inner.width as usize);
+            for x in inner.x..inner.x + inner.width {
+                let cell = &mut buf[(x, y)];
+                row_cells.push(if cell.skip {
+                    String::new()
+                } else {
+                    cell.symbol().to_string()
+                });
                 if sel.anchor != sel.focus && sel.contains(x, y) {
                     cell.set_style(sel_style);
                 }
             }
+            visible_cells.push(row_cells);
         }
-        visible_cells.push(row_cells);
+        app.visible_cells = visible_cells;
+    } else if !app.visible_cells.is_empty() {
+        app.visible_cells.clear();
     }
-    app.visible_cells = visible_cells;
 
     if max_scroll > 0 {
         let mut scrollbar_state =
@@ -126,6 +156,193 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     }
 }
 
+fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usize {
+    Paragraph::new(vec![line.clone()])
+        .wrap(Wrap { trim: false })
+        .line_count(wrap_width)
+}
+
+fn update_committed_cache(
+    cache: &mut TranscriptCache,
+    items: &[TranscriptItem],
+    timestamps: &[u64],
+    width: u16,
+    expand_details: bool,
+    palette: &Palette,
+) {
+    let invalid = cache.palette != Some(*palette)
+        || cache.width != width
+        || cache.expand_details != expand_details
+        || items.len() < cache.rendered_count
+        || cache.prefix_heights.len() != cache.lines.len() + 1
+        || (cache.rendered_count > 0
+            && (items.first() != cache.first_item.as_ref()
+                || items.get(cache.rendered_count - 1) != cache.last_item.as_ref()));
+
+    if invalid {
+        cache.reset_committed(width, expand_details, *palette);
+    }
+
+    if cache.rendered_count == items.len() {
+        return;
+    }
+
+    let wrap_width = width.max(1);
+    let rule_width = (width as usize).saturating_sub(2).clamp(12, 64);
+    let start_idx = cache.rendered_count;
+    let mut running_height = *cache.prefix_heights.last().unwrap_or(&0);
+
+    for (offset, item) in items[start_idx..].iter().enumerate() {
+        let item_idx = start_idx + offset;
+        let prev_len = cache.lines.len();
+        append_transcript_item(
+            &mut cache.lines,
+            item_idx,
+            item,
+            timestamps.get(item_idx).copied(),
+            width,
+            rule_width,
+            expand_details,
+            palette,
+        );
+        for line in &cache.lines[prev_len..] {
+            running_height += wrapped_line_height(line, wrap_width);
+            cache.prefix_heights.push(running_height);
+        }
+        #[cfg(test)]
+        {
+            cache.items_rendered += 1;
+        }
+    }
+
+    cache.rendered_count = items.len();
+    cache.first_item = items.first().cloned();
+    cache.last_item = items.last().cloned();
+}
+
+fn update_streaming_cache(
+    cache: &mut TranscriptCache,
+    reasoning: &str,
+    content: &str,
+    width: u16,
+    palette: &Palette,
+) {
+    if reasoning.is_empty() && content.is_empty() {
+        if !cache.streaming_lines.is_empty()
+            || !cache.streaming_reasoning.is_empty()
+            || !cache.streaming_content.is_empty()
+            || cache.streaming_prefix_heights.is_empty()
+        {
+            cache.clear_streaming(width, *palette);
+        }
+        return;
+    }
+
+    let up_to_date = cache.streaming_palette == Some(*palette)
+        && cache.streaming_width == width
+        && cache.streaming_reasoning == reasoning
+        && cache.streaming_content == content
+        && cache.streaming_prefix_heights.len() == cache.streaming_lines.len() + 1;
+
+    if up_to_date {
+        return;
+    }
+
+    cache.streaming_width = width;
+    cache.streaming_palette = Some(*palette);
+    cache.streaming_reasoning.clear();
+    cache.streaming_reasoning.push_str(reasoning);
+    cache.streaming_content.clear();
+    cache.streaming_content.push_str(content);
+    cache.streaming_lines.clear();
+    cache.streaming_prefix_heights.clear();
+    cache.streaming_prefix_heights.push(0);
+
+    append_streaming_lines(
+        &mut cache.streaming_lines,
+        reasoning,
+        content,
+        width,
+        palette,
+    );
+
+    let wrap_width = width.max(1);
+    let mut running_height = 0;
+    for line in &cache.streaming_lines {
+        running_height += wrapped_line_height(line, wrap_width);
+        cache.streaming_prefix_heights.push(running_height);
+    }
+
+    #[cfg(test)]
+    {
+        cache.streaming_renders += 1;
+    }
+}
+
+fn slice_visible_lines(
+    cache: &TranscriptCache,
+    status_lines: Vec<Line<'static>>,
+    committed_rows: usize,
+    streaming_rows: usize,
+    status_rows: usize,
+    view_start: usize,
+    view_end: usize,
+) -> (Vec<Line<'static>>, u16) {
+    if view_start >= view_end {
+        return (Vec::new(), 0);
+    }
+
+    let mut visible_lines: Vec<Line<'static>> = Vec::new();
+    let mut local_scroll: usize = 0;
+    let mut started = false;
+
+    if committed_rows > 0 && view_start < committed_rows {
+        let s = cache
+            .prefix_heights
+            .partition_point(|&h| h <= view_start)
+            .saturating_sub(1);
+        let e = cache
+            .prefix_heights
+            .partition_point(|&h| h < view_end)
+            .min(cache.lines.len());
+        local_scroll = view_start - cache.prefix_heights[s];
+        started = true;
+        visible_lines.extend_from_slice(&cache.lines[s..e]);
+    }
+
+    let streaming_end = committed_rows + streaming_rows;
+    if streaming_rows > 0 && view_start < streaming_end && view_end > committed_rows {
+        let seg_start = view_start.saturating_sub(committed_rows);
+        let seg_end = view_end.saturating_sub(committed_rows);
+        let s = if started {
+            0
+        } else {
+            cache
+                .streaming_prefix_heights
+                .partition_point(|&h| h <= seg_start)
+                .saturating_sub(1)
+        };
+        let e = cache
+            .streaming_prefix_heights
+            .partition_point(|&h| h < seg_end)
+            .min(cache.streaming_lines.len());
+        if !started {
+            local_scroll = seg_start - cache.streaming_prefix_heights[s];
+            started = true;
+        }
+        visible_lines.extend_from_slice(&cache.streaming_lines[s..e]);
+    }
+
+    if status_rows > 0 && view_end > streaming_end {
+        if !started {
+            local_scroll = view_start.saturating_sub(streaming_end);
+        }
+        visible_lines.extend(status_lines);
+    }
+
+    (visible_lines, local_scroll.min(u16::MAX as usize) as u16)
+}
+
 fn format_duration_ms(ms: u64) -> String {
     if ms < 1_000 {
         format!("{ms}ms")
@@ -137,252 +354,337 @@ fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-fn build_transcript_lines(
-    items: &[TranscriptItem],
-    transcript_width: Option<u16>,
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{head}…")
+    }
+}
+
+fn suggest_error_remediation(err: &str) -> Option<&'static str> {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("session") {
+        Some("Check ~/.harness/sessions/ permissions and disk space")
+    } else if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("api key")
+    {
+        Some("Check your API key environment variable (e.g. OPENAI_API_KEY)")
+    } else if lower.contains("429") || lower.contains("rate limit") {
+        Some("Wait a moment and retry, or switch to a lower-rate model")
+    } else if lower.contains("connection")
+        || lower.contains("refused")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("dns")
+    {
+        Some("Verify your LLM server is running and check --base-url")
+    } else if lower.contains("plan mode") {
+        Some("Run /plan <task> or press Shift+Tab to enter Plan Mode")
+    } else if lower.contains("unknown command") {
+        Some("Type / to browse available slash commands or run /help")
+    } else if lower.contains("clipboard") {
+        Some("Ensure pbcopy (macOS) or wl-copy/xclip (Linux) is installed")
+    } else if lower.contains("git") {
+        Some("Run `git status` to inspect repository state")
+    } else {
+        None
+    }
+}
+
+fn push_timestamp_span(spans: &mut Vec<Span<'static>>, ts: Option<u64>) {
+    if let Some(secs) = ts.filter(|&s| s > 0) {
+        spans.push(Span::styled(
+            format!("  [{}]", format_hhmm(secs)),
+            muted_style(),
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_transcript_item(
+    lines: &mut Vec<Line<'static>>,
+    item_idx: usize,
+    item: &TranscriptItem,
+    timestamp: Option<u64>,
+    transcript_width: u16,
+    rule_width: usize,
     expand_details: bool,
     palette: &Palette,
-) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let rule_width = (transcript_width.unwrap_or(60) as usize)
-        .saturating_sub(2)
-        .clamp(12, 64);
-
-    for (item_idx, item) in items.iter().enumerate() {
-        match item {
-            TranscriptItem::User(text) => {
-                if item_idx > 0 {
-                    lines.push(Line::from(Span::styled(
-                        "─".repeat(rule_width),
-                        muted_style(),
-                    )));
-                }
+) {
+    match item {
+        TranscriptItem::User(text) => {
+            if item_idx > 0 {
                 lines.push(Line::from(Span::styled(
-                    "You",
-                    Style::default()
-                        .fg(palette.cyan)
-                        .add_modifier(Modifier::BOLD),
-                )));
-                for l in text.lines() {
-                    lines.push(Line::from(format!("  {l}")));
-                }
-                lines.push(Line::raw(""));
-            }
-            TranscriptItem::Assistant(text) => {
-                lines.push(Line::from(Span::styled(
-                    "Assistant",
-                    Style::default()
-                        .fg(palette.green)
-                        .add_modifier(Modifier::BOLD),
-                )));
-                let md_width = transcript_width.unwrap_or(80).saturating_sub(4);
-                for mut md_line in render_markdown(text, md_width, palette) {
-                    md_line.spans.insert(0, Span::raw("  "));
-                    lines.push(md_line);
-                }
-                lines.push(Line::raw(""));
-            }
-            TranscriptItem::Reasoning { text, duration_ms } => {
-                let line_count = text.lines().count().max(1);
-                let dur_suffix = duration_ms
-                    .map(|ms| format!(" ({})", format_duration_ms(ms)))
-                    .unwrap_or_default();
-                if expand_details {
-                    lines.push(Line::from(Span::styled(
-                        format!("▾ Thought{dur_suffix} — Ctrl+E to collapse"),
-                        muted_style().add_modifier(Modifier::ITALIC),
-                    )));
-                    for l in text.lines() {
-                        lines.push(Line::from(Span::styled(
-                            format!("  │ {l}"),
-                            muted_style().add_modifier(Modifier::ITALIC),
-                        )));
-                    }
-                } else {
-                    lines.push(Line::from(Span::styled(
-                        format!("▸ Thought{dur_suffix} · {line_count} lines (Ctrl+E to expand)"),
-                        muted_style().add_modifier(Modifier::ITALIC),
-                    )));
-                }
-                lines.push(Line::raw(""));
-            }
-            TranscriptItem::ToolResult {
-                kind,
-                command,
-                output,
-                duration_ms,
-            } => {
-                let badge = if output.timed_out {
-                    Span::styled(" TIMED OUT ", badge_style(palette.red))
-                } else if output.exit_code == Some(0) {
-                    Span::styled(" exit 0 ", badge_style(palette.green))
-                } else {
-                    let code = output
-                        .exit_code
-                        .map(|c| c.to_string())
-                        .unwrap_or_else(|| "signal".to_string());
-                    Span::styled(format!(" exit {code} "), badge_style(palette.red))
-                };
-
-                let mut header_spans = vec![
-                    Span::styled(
-                        format!("{} ", kind.name()),
-                        Style::default()
-                            .fg(palette.yellow)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    badge,
-                ];
-                if let Some(ms) = duration_ms {
-                    header_spans.push(Span::styled(
-                        format!(" · {}", format_duration_ms(*ms)),
-                        muted_style(),
-                    ));
-                }
-                lines.push(Line::from(header_spans));
-                for (idx, cmd_line) in command.lines().enumerate() {
-                    let prefix = match (kind, idx) {
-                        (ToolKind::Bash, 0) => "  $ ",
-                        (ToolKind::Bash, _) => "    ",
-                        (ToolKind::ExecuteCode, 0) => "  >>> ",
-                        (ToolKind::ExecuteCode, _) => "  ... ",
-                    };
-                    lines.push(Line::from(Span::styled(
-                        format!("{prefix}{cmd_line}"),
-                        Style::default().fg(palette.yellow),
-                    )));
-                }
-
-                let mut output_rows: Vec<(bool, &str)> = Vec::new();
-                for l in output.stdout.lines() {
-                    output_rows.push((false, l));
-                }
-                for l in output.stderr.lines() {
-                    output_rows.push((true, l));
-                }
-
-                if output_rows.is_empty() {
-                    lines.push(Line::from(Span::styled("  │ (no output)", muted_style())));
-                } else if !expand_details && output_rows.len() > COLLAPSE_TOOL_THRESHOLD {
-                    let omitted = output_rows.len() - COLLAPSE_TOOL_HEAD - COLLAPSE_TOOL_TAIL;
-                    for &(is_err, l) in &output_rows[..COLLAPSE_TOOL_HEAD] {
-                        let style = if is_err {
-                            Style::default().fg(palette.red)
-                        } else {
-                            muted_style()
-                        };
-                        lines.push(Line::from(Span::styled(format!("  │ {l}"), style)));
-                    }
-                    lines.push(Line::from(Span::styled(
-                        format!("  │ … ({omitted} more lines — Ctrl+E to expand)"),
-                        Style::default()
-                            .fg(palette.cyan)
-                            .add_modifier(Modifier::DIM | Modifier::ITALIC),
-                    )));
-                    for &(is_err, l) in &output_rows[output_rows.len() - COLLAPSE_TOOL_TAIL..] {
-                        let style = if is_err {
-                            Style::default().fg(palette.red)
-                        } else {
-                            muted_style()
-                        };
-                        lines.push(Line::from(Span::styled(format!("  │ {l}"), style)));
-                    }
-                } else {
-                    for (is_err, l) in output_rows {
-                        let style = if is_err {
-                            Style::default().fg(palette.red)
-                        } else {
-                            muted_style()
-                        };
-                        lines.push(Line::from(Span::styled(format!("  │ {l}"), style)));
-                    }
-                }
-                lines.push(Line::raw(""));
-            }
-            TranscriptItem::ToolDeclined { kind, command } => {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("{} ", kind.name()),
-                        Style::default()
-                            .fg(palette.yellow)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(" DECLINED ", badge_style(palette.yellow)),
-                ]));
-                let prefix = match kind {
-                    ToolKind::Bash => "  $ ",
-                    ToolKind::ExecuteCode => "  >>> ",
-                };
-                lines.push(Line::from(Span::styled(
-                    format!("{prefix}{command}"),
+                    "─".repeat(rule_width),
                     muted_style(),
                 )));
-                lines.push(Line::raw(""));
             }
-            TranscriptItem::ToolBlocked {
-                kind,
-                command,
-                reason,
-            } => {
+            let mut header = vec![Span::styled(
+                "👤 You",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            )];
+            push_timestamp_span(&mut header, timestamp);
+            lines.push(Line::from(header));
+            for l in text.lines() {
                 lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("{} ", kind.name()),
-                        Style::default()
-                            .fg(palette.yellow)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(" BLOCKED (PLAN) ", badge_style(palette.blue)),
+                    Span::styled("▎ ", Style::default().fg(palette.cyan)),
+                    Span::raw(l.to_string()),
                 ]));
-                let prefix = match kind {
-                    ToolKind::Bash => "  $ ",
-                    ToolKind::ExecuteCode => "  >>> ",
-                };
-                lines.push(Line::from(Span::styled(
-                    format!("{prefix}{command}"),
-                    Style::default().fg(palette.blue),
-                )));
-                lines.push(Line::from(Span::styled(
-                    format!("    Reason: {reason}"),
-                    Style::default()
-                        .fg(palette.blue)
-                        .add_modifier(Modifier::DIM),
-                )));
-                lines.push(Line::raw(""));
             }
-            TranscriptItem::Compacted { before, after } => {
-                lines.push(Line::from(Span::styled(
-                    format!("── Context compacted: {before} → {after} messages ──"),
-                    Style::default()
-                        .fg(palette.magenta)
-                        .add_modifier(Modifier::DIM),
-                )));
-                lines.push(Line::raw(""));
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::Assistant(text) => {
+            let mut header = vec![Span::styled(
+                "🤖 Assistant",
+                Style::default()
+                    .fg(palette.green)
+                    .add_modifier(Modifier::BOLD),
+            )];
+            push_timestamp_span(&mut header, timestamp);
+            lines.push(Line::from(header));
+            let md_width = transcript_width.saturating_sub(4);
+            for mut md_line in render_markdown(text, md_width, palette) {
+                md_line.spans.insert(0, Span::raw("  "));
+                lines.push(md_line);
             }
-            TranscriptItem::System(text) => {
-                for l in text.lines() {
-                    lines.push(Line::from(Span::styled(l.to_string(), muted_style())));
-                }
-                lines.push(Line::raw(""));
-            }
-            TranscriptItem::Error(text) => {
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::Reasoning { text, duration_ms } => {
+            let char_count = text.chars().count();
+            let est_tokens = (char_count / 4).max(1);
+            let dur_suffix = duration_ms
+                .map(|ms| format!(" ({})", format_duration_ms(ms)))
+                .unwrap_or_default();
+            if expand_details {
                 lines.push(Line::from(Span::styled(
-                    "Error",
-                    Style::default()
-                        .fg(palette.red)
-                        .add_modifier(Modifier::BOLD),
+                    format!(
+                        "▾ Thought{dur_suffix} · {char_count} chars (~{est_tokens} tok) — Ctrl+E to collapse"
+                    ),
+                    muted_style().add_modifier(Modifier::ITALIC),
                 )));
                 for l in text.lines() {
                     lines.push(Line::from(Span::styled(
-                        format!("  {l}"),
-                        Style::default().fg(palette.red),
+                        format!("  ┄ {l}"),
+                        muted_style().add_modifier(Modifier::ITALIC),
                     )));
                 }
-                lines.push(Line::raw(""));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "▸ Thought{dur_suffix} · {char_count} chars (~{est_tokens} tok) — ↕ Ctrl+E to expand"
+                    ),
+                    muted_style().add_modifier(Modifier::ITALIC),
+                )));
             }
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::ToolResult {
+            kind,
+            command,
+            output,
+            duration_ms,
+        } => {
+            let badge = if output.timed_out {
+                Span::styled(" TIMED OUT ", badge_style(palette.red))
+            } else if output.exit_code == Some(0) {
+                Span::styled(" exit 0 ", badge_style(palette.green))
+            } else {
+                let code = output
+                    .exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".to_string());
+                Span::styled(format!(" exit {code} "), badge_style(palette.red))
+            };
+
+            let mut header_spans = vec![
+                Span::styled(
+                    format!("⚙ {} ", kind.name()),
+                    Style::default()
+                        .fg(palette.yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                badge,
+            ];
+            if let Some(ms) = duration_ms {
+                header_spans.push(Span::styled(
+                    format!(" · {}", format_duration_ms(*ms)),
+                    muted_style(),
+                ));
+            }
+            push_timestamp_span(&mut header_spans, timestamp);
+            lines.push(Line::from(header_spans));
+            for (idx, cmd_line) in command.lines().enumerate() {
+                let prefix = match (kind, idx) {
+                    (ToolKind::Bash, 0) => "  $ ",
+                    (ToolKind::Bash, _) => "    ",
+                    (ToolKind::ExecuteCode, 0) => "  >>> ",
+                    (ToolKind::ExecuteCode, _) => "  ... ",
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("{prefix}{cmd_line}"),
+                    Style::default().fg(palette.yellow),
+                )));
+            }
+
+            let mut output_rows: Vec<(bool, &str)> = Vec::new();
+            for l in output.stdout.lines() {
+                output_rows.push((false, l));
+            }
+            for l in output.stderr.lines() {
+                output_rows.push((true, l));
+            }
+
+            if output_rows.is_empty() {
+                lines.push(Line::from(Span::styled("  │ (no output)", muted_style())));
+            } else if !expand_details && output_rows.len() > COLLAPSE_TOOL_THRESHOLD {
+                let (first_is_err, first_line) = output_rows
+                    .iter()
+                    .copied()
+                    .find(|(_, l)| !l.trim().is_empty())
+                    .unwrap_or(output_rows[0]);
+                let preview_budget = (transcript_width as usize).saturating_sub(10).clamp(20, 72);
+                let preview = truncate_preview(first_line, preview_budget);
+                let remaining = output_rows.len().saturating_sub(1);
+                let preview_style = if first_is_err {
+                    Style::default().fg(palette.red)
+                } else {
+                    muted_style()
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("  │ {preview}"),
+                    preview_style,
+                )));
+                lines.push(Line::from(Span::styled(
+                    format!("  │ … (+{remaining} more lines · ↕ Ctrl+E to expand)"),
+                    Style::default()
+                        .fg(palette.cyan)
+                        .add_modifier(Modifier::DIM | Modifier::ITALIC),
+                )));
+            } else {
+                for (is_err, l) in output_rows {
+                    let style = if is_err {
+                        Style::default().fg(palette.red)
+                    } else {
+                        muted_style()
+                    };
+                    lines.push(Line::from(Span::styled(format!("  │ {l}"), style)));
+                }
+            }
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::ToolDeclined { kind, command } => {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{} ", kind.name()),
+                    Style::default()
+                        .fg(palette.yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" DECLINED ", badge_style(palette.yellow)),
+            ]));
+            let prefix = match kind {
+                ToolKind::Bash => "  $ ",
+                ToolKind::ExecuteCode => "  >>> ",
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{prefix}{command}"),
+                muted_style(),
+            )));
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::ToolBlocked {
+            kind,
+            command,
+            reason,
+        } => {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{} ", kind.name()),
+                    Style::default()
+                        .fg(palette.yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" BLOCKED (PLAN) ", badge_style(palette.blue)),
+            ]));
+            let prefix = match kind {
+                ToolKind::Bash => "  $ ",
+                ToolKind::ExecuteCode => "  >>> ",
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{prefix}{command}"),
+                Style::default().fg(palette.blue),
+            )));
+            lines.push(Line::from(Span::styled(
+                format!("    Reason: {reason}"),
+                Style::default()
+                    .fg(palette.blue)
+                    .add_modifier(Modifier::DIM),
+            )));
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::Compacted { before, after } => {
+            lines.push(Line::from(Span::styled(
+                format!("── Context compacted: {before} → {after} messages ──"),
+                Style::default()
+                    .fg(palette.magenta)
+                    .add_modifier(Modifier::DIM),
+            )));
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::System(text) => {
+            for (idx, l) in text.lines().enumerate() {
+                let prefix = if idx == 0 { "⚡ " } else { "   " };
+                lines.push(Line::from(Span::styled(
+                    format!("{prefix}{l}"),
+                    muted_style(),
+                )));
+            }
+            lines.push(Line::raw(""));
+        }
+        TranscriptItem::Error(text) => {
+            let border_style = Style::default().fg(palette.red);
+            let box_rule = "─".repeat(rule_width.saturating_sub(14).clamp(4, 48));
+            lines.push(Line::from(vec![
+                Span::styled("┌─ ", border_style),
+                Span::styled(" ⚠ ERROR ", badge_style(palette.red)),
+                Span::styled(format!(" {box_rule}"), border_style),
+            ]));
+            for l in text.lines() {
+                lines.push(Line::from(vec![
+                    Span::styled("│ ", border_style),
+                    Span::styled(
+                        l.to_string(),
+                        Style::default()
+                            .fg(palette.red)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            }
+            if let Some(hint) = suggest_error_remediation(text) {
+                lines.push(Line::from(vec![
+                    Span::styled("│ ", border_style),
+                    Span::styled(
+                        format!("💡 Try: {hint}"),
+                        Style::default()
+                            .fg(palette.cyan)
+                            .add_modifier(Modifier::ITALIC),
+                    ),
+                ]));
+            }
+            lines.push(Line::from(Span::styled(
+                format!("└{}", "─".repeat(rule_width.min(48))),
+                border_style,
+            )));
+            lines.push(Line::raw(""));
         }
     }
-
-    lines
 }
 
 fn append_streaming_lines(
@@ -396,17 +698,24 @@ fn append_streaming_lines(
         return;
     }
     lines.push(Line::from(Span::styled(
-        "Assistant",
+        "🤖 Assistant",
         Style::default()
             .fg(palette.green)
             .add_modifier(Modifier::BOLD),
     )));
     if !reasoning.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  ┄ Thinking…",
+            muted_style().add_modifier(Modifier::ITALIC),
+        )));
         for l in reasoning.lines() {
             lines.push(Line::from(Span::styled(
-                format!("  [thinking] {l}"),
+                format!("  ┄ {l}"),
                 muted_style().add_modifier(Modifier::ITALIC),
             )));
+        }
+        if !content.is_empty() {
+            lines.push(Line::raw(""));
         }
     }
     if !content.is_empty() {
