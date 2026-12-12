@@ -32,7 +32,7 @@ cargo test
 
 ## Design & Coding Rules
 
-- **Search with `rg` (ripgrep) instead of `grep`**: When searching within the codebase, prefer `rg` over `grep`. Use `rg "pattern" src/` for faster, more readable results with colored output. Add `--no-heading` if you need pathless output for simple searches.
+- **Always use `rg` (ripgrep) for codebase search**; fall back to `grep` only when `rg` is unavailable. Use `rg "pattern" src/` for fast, readable, color-highlighted results. Add `--no-heading` for pathless output on simple searches.
 - **Two-tool design:** Keep `bash` (files/processes) and `execute_code` (stateful Python 3 REPL) as the two LLM tools unless explicitly asked to introduce another tool.
 - **Make illegal states unrepresentable:** Prefer Rust enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync (e.g., message roles, tool exit/timeout state, UI modal/streaming states).
 - **Delete dead code:** Remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with `#[allow(dead_code)]`.

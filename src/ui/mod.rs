@@ -159,22 +159,10 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     } else {
         muted_style()
     };
-    let title = if is_idle {
-        match app.mode {
-            ExecutionMode::Plan => {
-                " Plan Mode (read-only — /execute to implement, Shift+Tab to exit) "
-            }
-            _ => " Input (Enter to send, /help for commands) ",
-        }
-    } else {
-        " Input (agent busy — Ctrl+C to cancel) "
-    };
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(border_style)
-        .title(title);
-
+        .border_style(border_style);
     let inner = block.inner(area);
     let prefix = if matches!(app.mode, ExecutionMode::Plan) && is_idle {
         "plan> "
@@ -188,7 +176,11 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     } else {
         Style::default()
     };
-    let available = inner.width.saturating_sub(prefix.len() as u16) as usize;
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(prefix.len() as u16), Constraint::Min(1)])
+        .split(inner);
+    let available = chunks[1].width as usize;
 
     // Horizontal scroll window so long single-line inputs stay visible around the cursor.
     let chars: Vec<char> = app.input.chars().collect();
@@ -198,22 +190,25 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     } else {
         cursor + 1 - available
     };
-    let cursor_pos = (cursor.saturating_sub(start) as u16).min(inner.width.saturating_sub(1));
     let text: String = chars[start..].iter().collect();
 
-    let input = Paragraph::new(Span::styled(text, Style::default())).scroll((0, cursor_pos));
+    let input = Paragraph::new(Span::styled(text, Style::default()));
 
     frame.render_widget(block, area);
-    let chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(prefix.len() as u16), Constraint::Min(1)])
-        .split(inner);
-
     frame.render_widget(
         Paragraph::new(Span::styled(prefix, prefix_style)),
         chunks[0],
     );
     frame.render_widget(input, chunks[1]);
+
+    if app.pending_approval.is_none()
+        && app.session_selection.is_none()
+        && chunks[1].width > 0
+        && chunks[1].height > 0
+    {
+        let cursor_offset = (cursor.saturating_sub(start) as u16).min(chunks[1].width - 1);
+        frame.set_cursor_position((chunks[1].x + cursor_offset, chunks[1].y));
+    }
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {

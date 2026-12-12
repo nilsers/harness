@@ -83,7 +83,6 @@ fn renders_plan_mode_header_and_input() {
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("HARNESS"));
     assert!(rendered.contains("PLAN"));
-    assert!(rendered.contains("Plan Mode"));
     assert!(rendered.contains("plan>"));
 }
 
@@ -279,7 +278,6 @@ fn manual_scroll_stays_pinned_when_new_items_arrive() {
         .unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("TOP_SENTINEL_LINE"));
-    assert!(rendered.contains("scrolled"));
 
     // New output arrives while the agent is working.
     app.transcript
@@ -354,4 +352,88 @@ fn uses_only_terminal_theme_colors() {
             cell.bg
         );
     }
+}
+
+#[test]
+fn renders_typed_input_and_positions_cursor() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "hello world".to_string();
+    app.cursor = app.input.chars().count();
+
+    let backend = TestBackend::new(60, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("> hello world"),
+        "Expected typed input to be visible in input box:\n{rendered}"
+    );
+    // Input box inner area starts at x=1, prefix "> " is 2 cols, "hello world" is 11 chars.
+    let cursor = terminal.get_cursor_position().unwrap();
+    assert_eq!(cursor.x, 1 + 2 + 11);
+    // Layout: header(1) + transcript(7) + input(3: border y=8, inner y=9, border y=10) + footer(1: y=11).
+    assert_eq!(cursor.y, 9);
+}
+
+#[test]
+fn renders_horizontally_scrolled_long_input_around_cursor() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "abcdefghijklmnopqrstuvwxyz".to_string();
+    app.cursor = app.input.chars().count();
+
+    // Width 20 -> inner width 18 -> prefix "> " takes 2 -> 16 columns available for text.
+    let backend = TestBackend::new(20, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("> lmnopqrstuvwxyz"),
+        "Expected tail of long input to stay visible:\n{rendered}"
+    );
+    let cursor = terminal.get_cursor_position().unwrap();
+    assert_eq!(cursor.x, 1 + 2 + 15);
+    assert_eq!(cursor.y, 9);
+}
+
+#[test]
+fn renders_non_ascii_input_without_clipping_or_panic() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "héllo 世界".to_string();
+    app.cursor = app.input.chars().count();
+
+    let backend = TestBackend::new(60, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("> héllo") && rendered.contains('世') && rendered.contains('界'),
+        "Expected UTF-8 input to be visible:\n{rendered}"
+    );
 }

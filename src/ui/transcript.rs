@@ -14,15 +14,9 @@ use crate::tui::{App, ScrollState, TranscriptItem};
 use super::{badge_style, muted_style};
 
 pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) {
-    let title = match app.scroll_state {
-        ScrollState::FollowBottom => " Conversation ",
-        ScrollState::Manual(_) => " Conversation (scrolled — scroll down to follow) ",
-    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(muted_style())
-        .title(title);
-
+        .border_style(muted_style());
     let inner = block.inner(area);
     let mut lines = build_transcript_lines(&app.transcript, Some(inner.width), palette);
     append_streaming_lines(
