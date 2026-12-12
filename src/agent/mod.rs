@@ -138,7 +138,8 @@ pub struct Agent<C: LlmClient> {
     pub(super) default_timeout: u64,
     pub(super) max_turns: usize,
     pub(super) max_output_bytes: usize,
-    pub(super) compact_threshold: usize,
+    pub(super) compact_tokens: u64,
+    pub(super) compact_message_count: usize,
     pub(super) max_tokens: Option<u64>,
     pub(super) cumulative_tokens: u64,
     pub(super) stream: bool,
@@ -162,7 +163,8 @@ impl<C: LlmClient> Agent<C> {
             default_timeout: config.timeout,
             max_turns: config.max_turns,
             max_output_bytes: config.max_output_bytes,
-            compact_threshold: config.compact_threshold,
+            compact_tokens: config.compact_tokens,
+            compact_message_count: config.compact_message_count,
             max_tokens: config.max_tokens,
             cumulative_tokens: 0,
             stream: config.streaming_enabled(),
@@ -196,6 +198,31 @@ impl<C: LlmClient> Agent<C> {
         self.messages = vec![Message::system(self.system_prompt.clone())];
         self.cumulative_tokens = 0;
         self.python.reset();
+        self.compact_tokens = 96_000;
+        self.compact_message_count = 0;
+    }
+
+    /// Checks whether the conversation needs compaction based on token budget or message count.
+    fn needs_compaction(&self) -> bool {
+        // Token-based compaction (primary, always on by default at 32K)
+        let token_triggered =
+            self.compact_tokens > 0 && self.cumulative_tokens >= self.compact_tokens;
+        // Message count fallback (only when token budget is disabled via 0)
+        let message_triggered = self.compact_tokens == 0
+            && self.compact_message_count > 0
+            && self.messages.len() >= self.compact_message_count;
+        token_triggered || message_triggered
+    }
+
+    /// Version of `needs_compaction` that accepts runtime compact thresholds (used by goal mode).
+    fn needs_compaction_helper(&self, compact_tokens: u64, compact_message_count: usize) -> bool {
+        // Token-based compaction (primary, always on by default at 32K)
+        let token_triggered = compact_tokens > 0 && self.cumulative_tokens >= compact_tokens;
+        // Message count fallback (only when token budget is disabled via 0)
+        let message_triggered = compact_tokens == 0
+            && compact_message_count > 0
+            && self.messages.len() >= compact_message_count;
+        token_triggered || message_triggered
     }
 
     pub fn set_cumulative_tokens(&mut self, total: u64) {
@@ -248,7 +275,7 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub async fn run_turn(&mut self, user_input: &str, events: mpsc::UnboundedSender<AgentEvent>) {
-        if self.compact_threshold > 0 && self.messages.len() >= self.compact_threshold {
+        if self.needs_compaction() {
             self.compact_conversation(&events).await;
         }
         let _ = self.run_turn_inner(user_input, &events).await;
@@ -299,7 +326,8 @@ impl<C: LlmClient> Agent<C> {
         objective: &str,
         verify_code: Option<&str>,
         max_iterations: usize,
-        compact_threshold: usize,
+        compact_tokens: u64,
+        compact_message_count: usize,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> GoalOutcome {
         let _ = events.send(AgentEvent::GoalStarted {
@@ -315,7 +343,7 @@ impl<C: LlmClient> Agent<C> {
                 max_iterations,
             });
 
-            if compact_threshold > 0 && self.messages.len() >= compact_threshold {
+            if self.needs_compaction_helper(compact_tokens, compact_message_count) {
                 let _ = events.send(AgentEvent::GoalCompacting);
                 self.repair_dangling_tool_calls();
                 let before = self.messages.len();

@@ -124,9 +124,14 @@ pub struct Config {
     #[arg(long, default_value_t = 30)]
     pub max_goal_iterations: usize,
 
-    /// Compact conversation history once message count reaches this threshold (0 to disable).
+    /// Compact conversation history once the context window nears this token budget (0 to disable).
+    #[arg(long, default_value_t = 96_000)]
+    pub compact_tokens: u64,
+
+    /// Fallback: compact when message count reaches this threshold (0 to disable).
+    /// Used when `--compact-tokens` is not set or when the context window is unknown.
     #[arg(long, default_value_t = 24)]
-    pub compact_threshold: usize,
+    pub compact_message_count: usize,
 
     /// Optional cumulative token budget; stops execution once total tokens reach this limit.
     #[arg(long)]
@@ -301,7 +306,8 @@ mod tests {
             goal: None,
             verify: None,
             max_goal_iterations: 30,
-            compact_threshold: 24,
+            compact_tokens: 96_000,
+            compact_message_count: 24,
             max_tokens: None,
             continue_session: false,
             resume: None,
