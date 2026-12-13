@@ -44,6 +44,7 @@ This project follows **[Semantic Versioning](https://semver.org/)** (MAJOR.MINOR
 - **PATCH** — backwards-compatible bug fixes.
 
 When bumping the version:
+
 - Bump **MAJOR** when removing or changing public API signatures.
 - Bump **MINOR** when adding new functionality.
 - Bump **PATCH** when fixing bugs with no API surface change.
@@ -62,18 +63,24 @@ Example:
 
 ```markdown
 ## [0.2.0] – 2025-01-15
+
 ### Added
+
 - Goal mode for multi-step tasks [#def5678]
 - Headless `--goal` CLI mode [#ghi9012]
 
 ### Changed
+
 - Reduced memory usage in conversation compaction [#jkl3456]
 
 ### Fixed
+
 - Panic on empty tool responses [#mno7890]
 
 ## [0.1.0] – 2024-12-01
+
 ### Added
+
 - Initial release
 ```
 
