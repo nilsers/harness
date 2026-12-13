@@ -225,6 +225,35 @@ impl SessionSelection {
     }
 }
 
+#[expect(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpgradeSelectionState {
+    /// Show version info and "Upgrade" action
+    Available {
+        current_version: String,
+        latest_version: String,
+    },
+    /// Upgrade is in progress
+    Running,
+}
+
+#[allow(dead_code)]
+pub struct UpgradeSelection {
+    pub state: UpgradeSelectionState,
+}
+
+#[allow(dead_code)]
+impl UpgradeSelection {
+    pub fn new_available(current: &str, latest: &str) -> Self {
+        Self {
+            state: UpgradeSelectionState::Available {
+                current_version: current.to_string(),
+                latest_version: latest.to_string(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollState {
     FollowBottom,
@@ -357,6 +386,9 @@ pub struct App {
     pub collapsible_header_rows: Vec<(u16, usize)>,
     pub should_quit: bool,
     pub upgrade_pending: bool,
+    pub upgrade_selection: Option<UpgradeSelection>,
+    pub upgrade_rx:
+        Option<tokio::sync::oneshot::Receiver<anyhow::Result<crate::upgrade::UpgradeOutcome>>>,
 }
 
 impl App {
@@ -440,6 +472,8 @@ impl App {
             collapsible_header_rows: Vec::new(),
             should_quit: false,
             upgrade_pending: false,
+            upgrade_selection: None,
+            upgrade_rx: None,
         }
     }
 

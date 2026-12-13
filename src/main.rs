@@ -421,7 +421,8 @@ async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::ToolOutputChunk(_)
             | AgentEvent::UsageUpdated(_)
             | AgentEvent::AutoApproveChanged(_)
-            | AgentEvent::Message(_) => {}
+            | AgentEvent::Message(_)
+            | AgentEvent::UpgradeAvailable { .. } => {}
         }
     }
 

@@ -559,56 +559,29 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.scroll_to_bottom();
         }
         "/upgrade" => {
+            if app.upgrade_pending {
+                app.push_transcript(TranscriptItem::Error(
+                    "Upgrade already in progress.".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            }
             let install = rest.trim().eq_ignore_ascii_case("--install");
             if install {
-                if app.upgrade_pending {
-                    app.push_transcript(TranscriptItem::Error(
-                        "Upgrade already in progress.".to_string(),
-                    ));
-                    app.scroll_to_bottom();
-                    return;
-                }
+                // Direct install: same as popup upgrade
                 app.upgrade_pending = true;
                 app.push_transcript(TranscriptItem::System(
                     "Downloading and installing update…".to_string(),
                 ));
                 app.scroll_to_bottom();
-                let tx_clone = event_tx.clone();
-                let handle = tokio::spawn(async move {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
                     let result = crate::upgrade::run_upgrade(false, None, false).await;
-                    match result {
-                        Ok(crate::upgrade::UpgradeOutcome::Upgraded { from, to, .. }) => {
-                            let _ = tx_clone.send(AgentEvent::Message(format!(
-                                "Upgraded from v{from} to v{to}. Relaunching…",
-                            )));
-                            let _ = tx_clone.send(AgentEvent::TurnFinished);
-                            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                            let _ = crate::upgrade::self_relaunch();
-                        }
-                        Ok(crate::upgrade::UpgradeOutcome::AlreadyUpToDate {
-                            current,
-                            latest: _,
-                        }) => {
-                            let _ = tx_clone.send(AgentEvent::Message(format!(
-                                "You are up to date — v{current} is the latest.",
-                            )));
-                            let _ = tx_clone.send(AgentEvent::TurnFinished);
-                        }
-                        Ok(crate::upgrade::UpgradeOutcome::UpdateAvailable { current, latest }) => {
-                            let _ = tx_clone.send(AgentEvent::Message(format!(
-                                "Update available: v{latest} (current v{current}).",
-                            )));
-                            let _ = tx_clone.send(AgentEvent::TurnFinished);
-                        }
-                        Err(err) => {
-                            let _ = tx_clone
-                                .send(AgentEvent::Error(format!("Upgrade failed: {err:#}",)));
-                            let _ = tx_clone.send(AgentEvent::TurnFinished);
-                        }
-                    }
+                    let _ = tx.send(result);
                 });
-                *active_task = Some(handle);
+                app.upgrade_rx = Some(rx);
             } else {
+                // Check-only: open the popup if update is available
                 app.set_status(AgentStatus::Thinking);
                 let tx_clone = event_tx.clone();
                 let handle = tokio::spawn(async move {
@@ -617,10 +590,10 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                         Ok(latest) => {
                             let current = crate::upgrade::SemVer::current();
                             if latest > current {
-                                let _ = tx_clone.send(AgentEvent::Message(format!(
-                                    "Update available: v{latest} (current v{current}).
-Run `/upgrade --install` or `harness upgrade` to install.",
-                                )));
+                                let _ = tx_clone.send(AgentEvent::UpgradeAvailable {
+                                    current: current.to_string(),
+                                    latest: latest.to_string(),
+                                });
                             } else {
                                 let _ = tx_clone.send(AgentEvent::Message(format!(
                                     "You are up to date — v{current} is the latest.",

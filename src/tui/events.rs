@@ -13,6 +13,7 @@ use super::clipboard::CopyTarget;
 use super::commands::{handle_slash_command, matching_slash_commands};
 use super::state::{
     ActiveGoal, AgentStatus, App, MouseSelection, PendingApproval, ScrollState, ToastLevel,
+    UpgradeSelection, UpgradeSelectionState,
 };
 
 pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
@@ -196,6 +197,24 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         && app.rename_mode.is_none()
     {
         app.insert_char('\n');
+        return;
+    }
+
+    if app.upgrade_selection.is_some() {
+        if handle_upgrade_selection_key(&mut app.upgrade_selection, key) {
+            app.upgrade_pending = true;
+            app.push_transcript(TranscriptItem::System(
+                "Downloading and installing update…".to_string(),
+            ));
+            app.scroll_to_bottom();
+            // Spawn upgrade task via oneshot
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let result = crate::upgrade::run_upgrade(false, None, false).await;
+                let _ = tx.send(result);
+            });
+            app.upgrade_rx = Some(rx);
+        }
         return;
     }
 
@@ -1021,6 +1040,16 @@ pub(super) fn handle_agent_event(
             app.push_transcript(TranscriptItem::Error(format!("Goal blocked: {reason}")));
             app.mark_unread_if_manual();
         }
+        AgentEvent::UpgradeAvailable { current, latest } => {
+            app.upgrade_selection = Some(crate::tui::UpgradeSelection::new_available(
+                &current, &latest,
+            ));
+            app.push_transcript(TranscriptItem::System(format!(
+                "Update available: v{latest} (current v{current}).
+Press Enter or 'u' in the popup to upgrade.",
+            )));
+            app.mark_unread_if_manual();
+        }
         AgentEvent::Message(text) => {
             app.push_transcript(TranscriptItem::System(text));
             app.mark_unread_if_manual();
@@ -1031,6 +1060,37 @@ pub(super) fn handle_agent_event(
             app.reasoning_started_at = None;
             app.clear_live_tool_output();
             active_task.take();
+            // Poll upgrade task result
+            if let Some(mut rx) = app.upgrade_rx.take() {
+                match rx.try_recv() {
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::Upgraded { from, to, .. })) => {
+                        app.push_transcript(TranscriptItem::System(format!(
+                            "Upgraded from v{from} to v{to}. Relaunching…",
+                        )));
+                        app.upgrade_pending = true;
+                        return true;
+                    }
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::AlreadyUpToDate { current, .. })) => {
+                        app.push_transcript(TranscriptItem::System(format!(
+                            "You are up to date — v{current} is the latest.",
+                        )));
+                    }
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::UpdateAvailable { current, latest })) => {
+                        app.push_transcript(TranscriptItem::System(format!(
+                            "Update available: v{latest} (current v{current}).",
+                        )));
+                    }
+                    Ok(Err(err)) => {
+                        app.push_transcript(TranscriptItem::Error(format!(
+                            "Upgrade failed: {err:#}",
+                        )));
+                    }
+                    Err(_) => {
+                        // Task not yet complete; it will be polled again
+                        app.upgrade_rx = Some(rx);
+                    }
+                }
+            }
             return true;
         }
         AgentEvent::Error(err) => {
@@ -1125,5 +1185,30 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             }
         }
         _ => {}
+    }
+}
+
+fn handle_upgrade_selection_key(picker: &mut Option<UpgradeSelection>, key: KeyEvent) -> bool {
+    let sel = match picker.as_mut() {
+        Some(s) => s,
+        None => return false,
+    };
+
+    match sel.state {
+        UpgradeSelectionState::Available { .. } => match key.code {
+            KeyCode::Enter | KeyCode::Char('u') => {
+                *picker = None;
+                true
+            }
+            KeyCode::Esc => {
+                *picker = None;
+                true
+            }
+            _ => false,
+        },
+        UpgradeSelectionState::Running => {
+            // Block all keys during upgrade
+            true
+        }
     }
 }

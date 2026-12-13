@@ -39,7 +39,7 @@ pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
 pub use state::{
     AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection, ToastLevel,
-    TranscriptCache, EFFORT_OPTIONS,
+    TranscriptCache, UpgradeSelection, UpgradeSelectionState, EFFORT_OPTIONS,
 };
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
@@ -268,13 +268,11 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
             } => {
                 update_rx = None;
                 if let Some(latest) = maybe_update {
-                    app.show_toast(
-                        format!(
-                            "Update available: v{latest} (current v{}) — `/upgrade --install` or `harness upgrade`",
-                            env!("CARGO_PKG_VERSION")
-                        ),
-                        ToastLevel::Info,
-                    );
+                    let current = env!("CARGO_PKG_VERSION");
+                    app.upgrade_selection = Some(crate::tui::UpgradeSelection::new_available(
+                        current,
+                        &latest.to_string(),
+                    ));
                     needs_redraw = true;
                 }
             }

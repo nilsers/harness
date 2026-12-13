@@ -10,7 +10,8 @@ use crate::session::format_relative_age;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
 use crate::tui::{
-    App, EffortSelection, ModelSelection, SessionSelection, SlashCommandSpec, EFFORT_OPTIONS,
+    App, EffortSelection, ModelSelection, SessionSelection, SlashCommandSpec, UpgradeSelection,
+    UpgradeSelectionState, EFFORT_OPTIONS,
 };
 
 use super::{badge_style, format_compact_tokens, muted_style};
@@ -825,4 +826,95 @@ pub(super) fn render_system_prompt_modal(
         ]),
     ];
     frame.render_widget(Paragraph::new(footer), sections[2]);
+}
+
+pub(super) fn render_upgrade_selection(
+    frame: &mut Frame,
+    area: Rect,
+    sel: &UpgradeSelection,
+    palette: &Palette,
+) {
+    let popup_w = 52u16.min(area.width.saturating_sub(4)).max(28);
+    let popup_h = match sel.state {
+        UpgradeSelectionState::Available { .. } => 8,
+        UpgradeSelectionState::Running => 4,
+    };
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(popup_w) / 2,
+        y: area.y + area.height.saturating_sub(popup_h) / 2,
+        width: popup_w,
+        height: popup_h,
+    };
+    frame.render_widget(Clear, popup);
+
+    let block = Block::default().borders(Borders::ALL).border_style(
+        Style::default()
+            .fg(palette.green)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    match sel.state {
+        UpgradeSelectionState::Available {
+            ref current_version,
+            ref latest_version,
+        } => {
+            let block = block.title(" Update Available ");
+            let inner = block.inner(popup);
+            frame.render_widget(block, popup);
+
+            let sections = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(1), Constraint::Length(1)])
+                .split(inner);
+
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled("  Current:  v", muted_style()),
+                    Span::styled(current_version, Style::default().fg(palette.yellow)),
+                ]),
+                Line::from(vec![
+                    Span::styled("  Latest:   v", muted_style()),
+                    Span::styled(latest_version, Style::default().fg(palette.green)),
+                ]),
+                Line::raw(""),
+                Line::from(vec![
+                    Span::styled("  ", muted_style()),
+                    Span::styled("Press Enter to upgrade", badge_style(palette.green)),
+                ]),
+            ];
+            frame.render_widget(Paragraph::new(lines), sections[0]);
+
+            let footer = Line::from(vec![
+                Span::styled(" Esc ", Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled("Close", muted_style()),
+            ]);
+            frame.render_widget(Paragraph::new(footer), sections[1]);
+        }
+        UpgradeSelectionState::Running => {
+            let block = block.title(" Upgrading ");
+            let inner = block.inner(popup);
+            frame.render_widget(block, popup);
+
+            let sections = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(1)])
+                .split(inner);
+
+            let lines = vec![
+                Line::from(vec![Span::styled(
+                    "  Downloading and installing…",
+                    muted_style(),
+                )]),
+                Line::raw(""),
+                Line::from(vec![
+                    Span::styled("  ", muted_style()),
+                    Span::styled(
+                        "Do not close the terminal",
+                        Style::default().fg(palette.yellow),
+                    ),
+                ]),
+            ];
+            frame.render_widget(Paragraph::new(lines), sections[0]);
+        }
+    }
 }

@@ -23,7 +23,7 @@ use crate::tui::{matching_slash_commands, AgentStatus, App, ToastLevel};
 use overlays::{
     render_approval_modal, render_effort_selection, render_model_selection,
     render_session_selection, render_session_sidebar, render_slash_autocomplete,
-    render_system_prompt_modal,
+    render_system_prompt_modal, render_upgrade_selection,
 };
 use transcript::render_transcript;
 pub use transcript_item::is_read_tool_command;
@@ -149,6 +149,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     }
     if app.show_system_prompt_modal {
         render_system_prompt_modal(frame, area, app, palette);
+    }
+    if let Some(ref sel) = app.upgrade_selection {
+        render_upgrade_selection(frame, area, sel, palette);
     }
 }
 
