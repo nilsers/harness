@@ -95,7 +95,7 @@ Use `cargo semver-checks` (via [`cargo-semver-checks`](https://crates.io/crates/
 
 ## Release
 
-Run `./release.sh <version>` (e.g. `./release.sh 0.2.0`). The script:
+Run `./scripts/release.sh <version>` (e.g. `./scripts/release.sh 0.2.0`). The script:
 
 - Validates the version, clean working tree, and `CHANGELOG.md` `[Unreleased]` section.
 - Moves `[Unreleased]` entries to a new versioned section with today's date.

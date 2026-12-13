@@ -2,8 +2,10 @@
 set -euo pipefail
 
 # Release script for harness
-# Usage: ./release.sh <version>
-# Example: ./release.sh 0.2.0
+# Usage: ./scripts/release.sh <version>
+# Example: ./scripts/release.sh 0.2.0
+
+cd "$(dirname "$0")/.."
 
 VERSION="$1"
 
