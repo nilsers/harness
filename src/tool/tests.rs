@@ -1,6 +1,10 @@
+use std::fs;
 use std::path::PathBuf;
 
-use super::{execute_bash, execute_code, tool_definitions, truncate_output, PythonSession};
+use super::{
+    execute_bash, execute_code, sanitize_terminal_output, tool_definitions, truncate_output,
+    PythonSession, ToolOutput,
+};
 
 #[tokio::test]
 async fn executes_bash_command() {
@@ -106,7 +110,13 @@ async fn bounded_pipe_read_truncates_large_bash_output() {
     assert_eq!(output.exit_code, Some(0));
     assert!(output.stdout.starts_with("HHHH"));
     assert!(output.stdout.contains("[truncated "));
+    assert!(output.stdout.contains("full output: "));
     assert!(output.stdout.trim_end().ends_with("TTTT"));
+
+    let spill_path = extract_spill_path(&output.stdout).expect("expected spill path in output");
+    let full = fs::read_to_string(&spill_path).expect("spill file should exist");
+    assert!(full.contains(&"M".repeat(2000)));
+    let _ = fs::remove_file(spill_path);
 }
 
 #[tokio::test]
@@ -119,5 +129,47 @@ async fn python_session_bounds_large_output() {
     assert_eq!(output.exit_code, Some(0));
     assert!(output.stdout.starts_with("HHHH"));
     assert!(output.stdout.contains("[truncated "));
+    assert!(output.stdout.contains("full output: "));
     assert!(output.stdout.trim_end().ends_with("TTTT"));
+
+    let spill_path = extract_spill_path(&output.stdout).expect("expected spill path in output");
+    let full = fs::read_to_string(&spill_path).expect("spill file should exist");
+    assert!(full.contains(&"M".repeat(2000)));
+    let _ = fs::remove_file(spill_path);
+}
+
+fn extract_spill_path(text: &str) -> Option<PathBuf> {
+    let after = text.split("full output: ").nth(1)?;
+    let path_str = after.split(']').next()?.trim();
+    Some(PathBuf::from(path_str))
+}
+
+#[test]
+fn sanitizes_ansi_escapes_and_cr_progress_with_utf8() {
+    let input = concat!(
+        "\x1b[1;32mCompiling\x1b[0m café 🚀\r\n",
+        "Downloading 10%\rDownloading 50%\rDownloading 100%\n",
+        "\x1b]8;;https://example.com\x07link\x1b]8;;\x07\n",
+        "bad esc \x1b(é still valid\n",
+    );
+    let cleaned = sanitize_terminal_output(input);
+    assert_eq!(
+        cleaned,
+        "Compiling café 🚀\nDownloading 100%\nlink\nbad esc é still valid\n"
+    );
+}
+
+#[test]
+fn format_for_llm_sanitizes_ansi_and_progress_bars() {
+    let out = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "step 1\rstep 2\n\x1b[32mok\x1b[0m\n".to_string(),
+        stderr: "\x1b[33mwarn\x1b[0m\n".to_string(),
+    };
+    let formatted = out.format_for_llm();
+    assert!(formatted.contains("step 2\nok\n"));
+    assert!(!formatted.contains("step 1"));
+    assert!(!formatted.contains('\x1b'));
+    assert!(formatted.contains("warn\n"));
 }

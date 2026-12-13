@@ -268,16 +268,32 @@ fn matches_word_prefix(cmd: &str, prefix: &str) -> bool {
 }
 
 fn match_builtin_command(normalized: &str) -> Option<BuiltinFilter> {
-    if normalized.contains('|') {
+    if normalized.contains('|') || normalized.contains(';') || normalized.contains('\n') {
         return None;
     }
-    let last_cmd = normalized
-        .rsplit("&&")
-        .next()
-        .map(strip_leading_env_vars)
-        .unwrap_or(normalized);
+
+    let last_cmd = if normalized.contains("&&") {
+        let mut parts = normalized.split("&&").map(str::trim).peekable();
+        let mut last = "";
+        while let Some(part) = parts.next() {
+            if parts.peek().is_some() {
+                let cleaned = strip_leading_env_vars(part);
+                if !matches_word_prefix(cleaned, "cd") {
+                    return None;
+                }
+            } else {
+                last = strip_leading_env_vars(part);
+            }
+        }
+        last
+    } else {
+        normalized
+    };
 
     if matches_word_prefix(last_cmd, "cargo test") {
+        if has_any_token(last_cmd, &["--nocapture", "--show-output"]) {
+            return None;
+        }
         Some(BuiltinFilter::CargoTest)
     } else if matches_word_prefix(last_cmd, "cargo clippy")
         || matches_word_prefix(last_cmd, "cargo check")
@@ -287,12 +303,35 @@ fn match_builtin_command(normalized: &str) -> Option<BuiltinFilter> {
         || matches_word_prefix(last_cmd, "python -m pytest")
         || matches_word_prefix(last_cmd, "python3 -m pytest")
     {
+        if has_pytest_nocapture_flag(last_cmd) {
+            return None;
+        }
         Some(BuiltinFilter::Pytest)
     } else if matches_word_prefix(last_cmd, "go test") {
+        if has_any_token(last_cmd, &["-v"]) {
+            return None;
+        }
         Some(BuiltinFilter::GoTest)
     } else {
         None
     }
+}
+
+fn has_any_token(cmd: &str, targets: &[&str]) -> bool {
+    cmd.split_whitespace().any(|tok| targets.contains(&tok))
+}
+
+fn has_pytest_nocapture_flag(cmd: &str) -> bool {
+    cmd.split_whitespace().any(|tok| {
+        tok == "-s"
+            || tok == "--capture=no"
+            || tok == "--capture=tee-sys"
+            || (tok.starts_with('-')
+                && !tok.starts_with("--")
+                && !tok.contains('=')
+                && tok[1..].chars().all(|c| c.is_ascii_alphabetic())
+                && tok[1..].contains('s'))
+    })
 }
 
 fn load_components_file(path: &Path, target: &mut BTreeMap<String, ComponentSpec>) {

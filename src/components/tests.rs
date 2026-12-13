@@ -322,6 +322,83 @@ fn command_filter_matching_and_raw_opt_out() {
     );
     assert_eq!(reg.match_filter_for_command("cargo test | rg FAILED"), None);
     assert_eq!(reg.match_filter_for_command("harness run test"), None);
+
+    // Verbose/debug flags should opt out of automatic filtering.
+    assert_eq!(
+        reg.match_filter_for_command("cargo test -- --nocapture"),
+        None
+    );
+    assert_eq!(
+        reg.match_filter_for_command("cargo test -- --show-output"),
+        None
+    );
+    assert_eq!(reg.match_filter_for_command("pytest -s"), None);
+    assert_eq!(reg.match_filter_for_command("pytest -sv tests/"), None);
+    assert_eq!(reg.match_filter_for_command("pytest --capture=no"), None);
+    assert_eq!(reg.match_filter_for_command("go test -v ./..."), None);
+
+    // Chained commands should only auto-filter when preceding steps are pure `cd`.
+    assert_eq!(
+        reg.match_filter_for_command("cd crates/foo && cargo test"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::CargoTest
+        })
+    );
+    assert_eq!(
+        reg.match_filter_for_command("echo setup && cargo test"),
+        None
+    );
+    assert_eq!(reg.match_filter_for_command("cargo fmt; cargo test"), None);
+    assert_eq!(reg.match_filter_for_command("cargo test || true"), None);
+}
+
+#[test]
+fn rustc_diagnostics_filter_preserves_warnings_on_pass_and_handles_ansi() {
+    let pass_with_warnings = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: String::new(),
+        stderr: concat!(
+            "\x1b[1;32m    Checking\x1b[0m harness v0.1.0\n",
+            "\x1b[1;33mwarning\x1b[0m: unused variable: `foo`\n",
+            " --> src/lib.rs:12:9\n",
+            "\x1b[1;32m    Finished\x1b[0m `dev` profile\n",
+        )
+        .to_string(),
+    };
+    let res = filter_rustc_diagnostics("cargo check", &pass_with_warnings);
+    assert!(res.llm_text.contains("[rustc] PASS: 1 warning(s)"));
+    assert!(res.llm_text.contains("warning: unused variable: `foo`"));
+    assert!(res.llm_text.contains("src/lib.rs:12:9"));
+    assert!(!res.llm_text.contains("Checking harness"));
+    assert!(!res.llm_text.contains('\x1b'));
+    assert!(res.llm_text.contains("[full output:"));
+    if let Some(path) = res.raw_log_path {
+        assert!(path.exists());
+        let _ = fs::remove_file(path);
+    }
+
+    let fail_ansi = ToolOutput {
+        exit_code: Some(101),
+        timed_out: false,
+        stdout: String::new(),
+        stderr: concat!(
+            "\x1b[1;32m    Checking\x1b[0m harness v0.1.0\n",
+            "\x1b[1;31merror[E0425]\x1b[0m: cannot find value `x`\n",
+        )
+        .to_string(),
+    };
+    let res_fail = filter_rustc_diagnostics("cargo clippy", &fail_ansi);
+    assert!(res_fail
+        .llm_text
+        .contains("[rustc] FAIL: 1 error(s), 0 warning(s)"));
+    assert!(res_fail
+        .llm_text
+        .contains("error[E0425]: cannot find value `x`"));
+    assert!(!res_fail.llm_text.contains('\x1b'));
+    if let Some(path) = res_fail.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[test]

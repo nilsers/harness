@@ -3,6 +3,10 @@ mod subprocess;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -18,6 +22,35 @@ pub use subprocess::{execute_bash_with_options, BashExecOptions};
 pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";
 pub const MAX_TIMEOUT_SECS: u64 = 300;
+pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
+
+static SPILL_LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub fn spill_log_dir() -> PathBuf {
+    std::env::temp_dir().join("harness-logs")
+}
+
+pub fn next_spill_log_path(label: &str) -> Option<PathBuf> {
+    let dir = spill_log_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let seq = SPILL_LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let safe_label: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    Some(dir.join(format!("{ts}-{pid}-{seq}-{safe_label}.log")))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolKind {
@@ -79,21 +112,23 @@ impl ToolOutput {
                 .unwrap_or_else(|| "terminated_by_signal".to_string());
             out.push_str(&format!("exit_code: {code}\n"));
         }
-        if !self.stdout.is_empty() {
+        let stdout = sanitize_terminal_output(&self.stdout);
+        let stderr = sanitize_terminal_output(&self.stderr);
+        if !stdout.is_empty() {
             out.push_str("--- stdout ---\n");
-            out.push_str(&self.stdout);
-            if !self.stdout.ends_with('\n') {
+            out.push_str(&stdout);
+            if !stdout.ends_with('\n') {
                 out.push('\n');
             }
         }
-        if !self.stderr.is_empty() {
+        if !stderr.is_empty() {
             out.push_str("--- stderr ---\n");
-            out.push_str(&self.stderr);
-            if !self.stderr.ends_with('\n') {
+            out.push_str(&stderr);
+            if !stderr.ends_with('\n') {
                 out.push('\n');
             }
         }
-        if self.stdout.is_empty() && self.stderr.is_empty() {
+        if stdout.is_empty() && stderr.is_empty() {
             out.push_str("(no output)\n");
         }
         out
@@ -190,4 +225,116 @@ pub fn truncate_output(text: &str, max_bytes: usize) -> String {
         omitted,
         &text[tail_start..]
     )
+}
+
+/// Strips ANSI escape sequences (CSI, OSC, and simple ESC codes) and collapses
+/// carriage-return (`\r`) progress overwrites while preserving UTF-8 and `\n`.
+pub fn sanitize_terminal_output(text: &str) -> String {
+    if !text.contains('\x1b') && !text.contains('\r') {
+        return text.to_string();
+    }
+    let no_ansi = strip_ansi_escapes(text);
+    collapse_carriage_returns(&no_ansi)
+}
+
+fn strip_ansi_escapes(text: &str) -> String {
+    if !text.contains('\x1b') {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+    let mut copy_start = 0;
+
+    while i < len {
+        if bytes[i] != 0x1b {
+            i += 1;
+            continue;
+        }
+        out.push_str(&text[copy_start..i]);
+        i += 1;
+        if i >= len {
+            copy_start = i;
+            break;
+        }
+        match bytes[i] {
+            b'[' => {
+                // CSI: ESC [ params (0x30..=0x3F)* intermediates (0x20..=0x2F)* final (0x40..=0x7E)
+                i += 1;
+                while i < len && (0x20..=0x3F).contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i < len && (0x40..=0x7E).contains(&bytes[i]) {
+                    i += 1;
+                }
+            }
+            b']' => {
+                // OSC: ESC ] ... (BEL or ESC \)
+                i += 1;
+                while i < len {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0x1b && i + 1 < len && bytes[i + 1] == b'\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' | b')' | b'*' | b'+' => {
+                // Character set designation: ESC ( <ascii-byte>
+                i += 1;
+                if i < len && bytes[i].is_ascii() {
+                    i += 1;
+                }
+            }
+            b if (0x40..=0x7E).contains(&b) => {
+                // 2-byte ESC sequence (e.g. ESC =, ESC >, ESC M)
+                i += 1;
+            }
+            _ => {
+                // Lone/unrecognized ESC: drop just the ESC byte
+            }
+        }
+        copy_start = i;
+    }
+
+    if copy_start < len {
+        out.push_str(&text[copy_start..]);
+    }
+    out
+}
+
+fn collapse_carriage_returns(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    let normalized = text.replace("\r\n", "\n");
+    if !normalized.contains('\r') {
+        return normalized;
+    }
+
+    let mut out = String::with_capacity(normalized.len());
+    for segment in normalized.split_inclusive('\n') {
+        let (line, has_nl) = match segment.strip_suffix('\n') {
+            Some(l) => (l, true),
+            None => (segment, false),
+        };
+        if line.contains('\r') {
+            let kept = line
+                .rsplit('\r')
+                .find(|part| !part.is_empty())
+                .unwrap_or("");
+            out.push_str(kept);
+        } else {
+            out.push_str(line);
+        }
+        if has_nl {
+            out.push('\n');
+        }
+    }
+    out
 }

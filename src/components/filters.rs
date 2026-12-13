@@ -1,15 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::tool::{truncate_output, ToolOutput};
-
-static LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
+use crate::tool::{next_spill_log_path, sanitize_terminal_output, truncate_output, ToolOutput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -130,24 +127,7 @@ fn save_raw_log(label: &str, command: &str, raw: &ToolOutput) -> Option<PathBuf>
     if raw.stdout.is_empty() && raw.stderr.is_empty() {
         return None;
     }
-    let dir = std::env::temp_dir().join("harness-logs");
-    std::fs::create_dir_all(&dir).ok()?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let seq = LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let safe_label: String = label
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let path = dir.join(format!("{ts}-{seq}-{safe_label}.log"));
+    let path = next_spill_log_path(label)?;
     let mut content = format!("$ {command}\n{}\n", format_status_header(raw));
     if !raw.stdout.is_empty() {
         content.push_str("--- stdout ---\n");
@@ -185,12 +165,15 @@ fn filter_summary_only(raw: &ToolOutput, on_pass: Option<&str>) -> FilteredOutpu
 }
 
 pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
+    let clean_stdout = sanitize_terminal_output(&raw.stdout);
+    let clean_stderr = sanitize_terminal_output(&raw.stderr);
+
     let mut total_passed: u64 = 0;
     let mut total_failed: u64 = 0;
     let mut total_ignored: u64 = 0;
     let mut suites: u64 = 0;
 
-    for line in raw.stdout.lines().chain(raw.stderr.lines()) {
+    for line in clean_stdout.lines().chain(clean_stderr.lines()) {
         if let Some((p, f, i)) = parse_cargo_test_result_line(line) {
             total_passed += p;
             total_failed += f;
@@ -226,7 +209,7 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
     let summary = format!(
         "[cargo-test] FAIL: {total_passed} passed, {total_failed} failed, {total_ignored} ignored ({suites} suite(s))"
     );
-    let failure_blocks = extract_cargo_test_failures(&raw.stdout);
+    let failure_blocks = extract_cargo_test_failures(&clean_stdout);
     let raw_log_path = save_raw_log("cargo-test", command, raw);
 
     let mut out = format!("{status}\n{summary}\n");
@@ -237,16 +220,16 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
             out.push('\n');
         }
     } else {
-        let diag = extract_rustc_diagnostics(&raw.stderr);
+        let diag = extract_rustc_diagnostics(&clean_stderr);
         if !diag.is_empty() {
             out.push_str("\n--- errors ---\n");
             out.push_str(&diag);
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-        } else if !raw.stdout.is_empty() {
+        } else if !clean_stdout.is_empty() {
             out.push_str("\n--- stdout ---\n");
-            out.push_str(&raw.stdout);
+            out.push_str(&clean_stdout);
             if !out.ends_with('\n') {
                 out.push('\n');
             }
@@ -321,29 +304,45 @@ fn extract_cargo_test_failures(stdout: &str) -> String {
 }
 
 pub fn filter_rustc_diagnostics(command: &str, raw: &ToolOutput) -> FilteredOutput {
-    let warning_count = raw
-        .stderr
+    let clean_stderr = sanitize_terminal_output(&raw.stderr);
+    let warning_count = clean_stderr
         .lines()
         .filter(|l| l.starts_with("warning:") || l.starts_with("warning["))
         .count();
 
     if is_success(raw) {
-        let summary = if warning_count == 0 {
-            "[rustc] PASS: clean (0 warnings)".to_string()
-        } else {
-            format!("[rustc] PASS: {warning_count} warning(s)")
-        };
+        if warning_count == 0 {
+            let summary = "[rustc] PASS: clean (0 warnings)".to_string();
+            return FilteredOutput {
+                llm_text: format!("exit_code: 0\n{summary}\n"),
+                summary: Some(summary),
+                raw_log_path: None,
+            };
+        }
+        let summary = format!("[rustc] PASS: {warning_count} warning(s)");
+        let diag = extract_rustc_diagnostics(&clean_stderr);
+        let raw_log_path = save_raw_log("rustc", command, raw);
+        let mut out = format!("exit_code: 0\n{summary}\n");
+        if !diag.is_empty() {
+            out.push_str("\n--- diagnostics ---\n");
+            out.push_str(&diag);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        if let Some(ref path) = raw_log_path {
+            out.push_str(&format!("[full output: {}]\n", path.display()));
+        }
         return FilteredOutput {
-            llm_text: format!("exit_code: 0\n{summary}\n"),
+            llm_text: out,
             summary: Some(summary),
-            raw_log_path: None,
+            raw_log_path,
         };
     }
 
     let status = format_status_header(raw);
-    let diag = extract_rustc_diagnostics(&raw.stderr);
-    let error_count = raw
-        .stderr
+    let diag = extract_rustc_diagnostics(&clean_stderr);
+    let error_count = clean_stderr
         .lines()
         .filter(|l| l.starts_with("error:") || l.starts_with("error["))
         .count();
@@ -398,12 +397,14 @@ fn extract_rustc_diagnostics(stderr: &str) -> String {
 }
 
 pub fn filter_pytest(command: &str, raw: &ToolOutput) -> FilteredOutput {
-    let combined = if raw.stderr.is_empty() {
-        raw.stdout.clone()
-    } else if raw.stdout.is_empty() {
-        raw.stderr.clone()
+    let clean_stdout = sanitize_terminal_output(&raw.stdout);
+    let clean_stderr = sanitize_terminal_output(&raw.stderr);
+    let combined = if clean_stderr.is_empty() {
+        clean_stdout
+    } else if clean_stdout.is_empty() {
+        clean_stderr
     } else {
-        format!("{}\n{}", raw.stdout, raw.stderr)
+        format!("{clean_stdout}\n{clean_stderr}")
     };
 
     let summary_line = combined
@@ -479,10 +480,12 @@ fn extract_pytest_failures(output: &str) -> String {
 }
 
 pub fn filter_go_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
+    let clean_stdout = sanitize_terminal_output(&raw.stdout);
+    let clean_stderr = sanitize_terminal_output(&raw.stderr);
     let mut ok_pkgs = 0usize;
     let mut fail_pkgs = 0usize;
 
-    for line in raw.stdout.lines() {
+    for line in clean_stdout.lines() {
         if line.starts_with("ok\t") || line.starts_with("ok  \t") || line.starts_with("ok ") {
             ok_pkgs += 1;
         } else if line.starts_with("FAIL\t") || line.starts_with("FAIL ") {
@@ -505,7 +508,7 @@ pub fn filter_go_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
 
     let status = format_status_header(raw);
     let summary = format!("[go-test] FAIL: {ok_pkgs} package(s) passed, {fail_pkgs} failed");
-    let failures = extract_go_test_failures(&raw.stdout);
+    let failures = extract_go_test_failures(&clean_stdout);
     let raw_log_path = save_raw_log("go-test", command, raw);
 
     let mut out = format!("{status}\n{summary}\n");
@@ -515,9 +518,9 @@ pub fn filter_go_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
         if !out.ends_with('\n') {
             out.push('\n');
         }
-    } else if !raw.stderr.is_empty() {
+    } else if !clean_stderr.is_empty() {
         out.push_str("\n--- stderr ---\n");
-        out.push_str(&raw.stderr);
+        out.push_str(&clean_stderr);
         if !out.ends_with('\n') {
             out.push('\n');
         }

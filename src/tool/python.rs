@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use super::subprocess::{configure_sandboxed_command, kill_process_group};
-use super::{truncate_output, ToolOutput, MAX_TIMEOUT_SECS};
+use super::{spill_log_dir, truncate_output, ToolOutput, MAX_SPILL_BYTES, MAX_TIMEOUT_SECS};
 
 pub struct PythonSession {
     workdir: PathBuf,
@@ -39,13 +39,19 @@ struct WorkerReply {
     exit_code: i32,
     stdout: String,
     stderr: String,
+    #[serde(default)]
+    stdout_spill_path: Option<String>,
+    #[serde(default)]
+    stderr_spill_path: Option<String>,
 }
 
 const PYTHON_DRIVER: &str = r#"
-import contextlib, io, json, sys, traceback
+import contextlib, io, json, os, sys, time, traceback
+
+_spill_seq = 0
 
 class _BoundedStream(io.TextIOBase):
-    def __init__(self, limit):
+    def __init__(self, limit, spill_dir=None, spill_label="python", max_spill_bytes=10485760):
         self._limit = max(64, int(limit))
         self._head_limit = self._limit // 2
         self._tail_limit = self._limit - self._head_limit
@@ -53,12 +59,64 @@ class _BoundedStream(io.TextIOBase):
         self._head_len = 0
         self._tail = ""
         self._total = 0
+        self._spill_dir = spill_dir
+        self._spill_label = spill_label
+        self._max_spill_bytes = int(max_spill_bytes)
+        self._spill_file = None
+        self._spill_path = None
+        self._spill_attempted = False
+        self._spill_written = 0
+        self._spill_capped = False
+
+    def _write_spill(self, s):
+        if self._spill_file is None or self._spill_capped or not s:
+            return
+        data = s.encode("utf-8", errors="replace")
+        rem = self._max_spill_bytes - self._spill_written
+        if rem <= 0:
+            self._spill_file.write(b"\n... [spill log capped at 10 MiB] ...\n")
+            self._spill_capped = True
+            return
+        if len(data) <= rem:
+            self._spill_file.write(data)
+            self._spill_written += len(data)
+        else:
+            self._spill_file.write(data[:rem])
+            self._spill_written += rem
+            self._spill_file.write(b"\n... [spill log capped at 10 MiB] ...\n")
+            self._spill_capped = True
+
+    def _open_spill(self):
+        global _spill_seq
+        self._spill_attempted = True
+        if not self._spill_dir:
+            return
+        try:
+            os.makedirs(self._spill_dir, exist_ok=True)
+            _spill_seq += 1
+            fname = f"{int(time.time())}-{os.getpid()}-{_spill_seq}-{self._spill_label}.log"
+            path = os.path.join(self._spill_dir, fname)
+            self._spill_file = open(path, "wb")
+            self._spill_path = path
+        except OSError:
+            self._spill_file = None
+            self._spill_path = None
 
     def write(self, s):
         if not isinstance(s, str):
             s = str(s)
         n = len(s)
-        self._total += n
+        next_total = self._total + n
+        if next_total > self._limit:
+            if self._spill_file is not None:
+                self._write_spill(s)
+            elif not self._spill_attempted:
+                self._open_spill()
+                if self._spill_file is not None:
+                    self._write_spill("".join(self._head))
+                    self._write_spill(self._tail)
+                    self._write_spill(s)
+        self._total = next_total
         if self._head_len < self._head_limit:
             rem = self._head_limit - self._head_len
             take = s[:rem]
@@ -74,13 +132,27 @@ class _BoundedStream(io.TextIOBase):
         return n
 
     def flush(self):
-        pass
+        if self._spill_file is not None:
+            try:
+                self._spill_file.flush()
+            except OSError:
+                pass
+
+    def close_spill(self):
+        if self._spill_file is not None:
+            try:
+                self._spill_file.close()
+            except OSError:
+                pass
+            self._spill_file = None
 
     def getvalue(self):
         head = "".join(self._head)
         if self._total <= self._limit:
             return head + self._tail
         omitted = max(0, self._total - len(head) - len(self._tail))
+        if self._spill_path:
+            return f"{head}\n... [truncated {omitted} chars; full output: {self._spill_path}] ...\n{self._tail}"
         return f"{head}\n... [truncated {omitted} chars] ...\n{self._tail}"
 
 _real_stdout = sys.stdout
@@ -93,8 +165,10 @@ for _raw in sys.stdin:
     _req = json.loads(_raw)
     _code = _req.get("code", "")
     _limit = _req.get("max_output_bytes", 32768)
-    _out = _BoundedStream(_limit)
-    _err = _BoundedStream(_limit)
+    _spill_dir = _req.get("spill_dir")
+    _max_spill = _req.get("max_spill_bytes", 10485760)
+    _out = _BoundedStream(_limit, _spill_dir, "python-stdout", _max_spill)
+    _err = _BoundedStream(_limit, _spill_dir, "python-stderr", _max_spill)
     _exit_code = 0
     try:
         with contextlib.redirect_stdout(_out), contextlib.redirect_stderr(_err):
@@ -110,10 +184,14 @@ for _raw in sys.stdin:
     except BaseException:
         traceback.print_exc(file=_err)
         _exit_code = 1
+    _out.close_spill()
+    _err.close_spill()
     _resp = json.dumps({
         "exit_code": _exit_code,
         "stdout": _out.getvalue(),
         "stderr": _err.getvalue(),
+        "stdout_spill_path": _out._spill_path,
+        "stderr_spill_path": _err._spill_path,
     })
     _real_stdout.write(_resp + "\n")
     _real_stdout.flush()
@@ -172,6 +250,8 @@ impl PythonSession {
             serde_json::to_string(&json!({
                 "code": code,
                 "max_output_bytes": max_output_bytes,
+                "spill_dir": spill_log_dir().to_string_lossy(),
+                "max_spill_bytes": MAX_SPILL_BYTES,
             }))?
         );
 
@@ -200,11 +280,21 @@ impl PythonSession {
             Ok(Ok(_)) => {
                 let parsed: WorkerReply = serde_json::from_str(reply_line.trim())
                     .with_context(|| format!("Invalid worker reply: {reply_line}"))?;
+                let stdout = finalize_python_stream(
+                    &parsed.stdout,
+                    parsed.stdout_spill_path.as_deref(),
+                    max_output_bytes,
+                );
+                let stderr = finalize_python_stream(
+                    &parsed.stderr,
+                    parsed.stderr_spill_path.as_deref(),
+                    max_output_bytes,
+                );
                 Ok(ToolOutput {
                     exit_code: Some(parsed.exit_code),
                     timed_out: false,
-                    stdout: truncate_output(&parsed.stdout, max_output_bytes),
-                    stderr: truncate_output(&parsed.stderr, max_output_bytes),
+                    stdout,
+                    stderr,
                 })
             }
             Ok(Err(err)) => {
@@ -224,4 +314,24 @@ impl PythonSession {
             }
         }
     }
+}
+
+fn finalize_python_stream(text: &str, spill_path: Option<&str>, max_output_bytes: usize) -> String {
+    let needs_truncate = match spill_path {
+        Some(_) => text.len() > max_output_bytes.saturating_add(256),
+        None => text.len() > max_output_bytes,
+    };
+    if !needs_truncate {
+        return text.to_string();
+    }
+    let mut truncated = truncate_output(text, max_output_bytes);
+    if let Some(path) = spill_path {
+        if !truncated.contains(path) {
+            if !truncated.ends_with('\n') {
+                truncated.push('\n');
+            }
+            truncated.push_str(&format!("[full output: {path}]\n"));
+        }
+    }
+    truncated
 }

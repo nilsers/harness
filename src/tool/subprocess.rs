@@ -3,13 +3,13 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
 use crate::guardrails::sensitive_env_vars_to_scrub;
 
-use super::{truncate_output, ToolOutput, MAX_TIMEOUT_SECS};
+use super::{next_spill_log_path, truncate_output, ToolOutput, MAX_SPILL_BYTES, MAX_TIMEOUT_SECS};
 
 pub struct BashExecOptions {
     pub timeout_secs: u64,
@@ -96,10 +96,61 @@ pub(super) async fn kill_process_group(child: &mut Child) {
     let _ = child.wait().await;
 }
 
+struct SpillWriter {
+    path: PathBuf,
+    file: tokio::fs::File,
+    written: usize,
+    capped: bool,
+}
+
+impl SpillWriter {
+    async fn create(label: &str) -> Option<Self> {
+        let path = next_spill_log_path(label)?;
+        let file = tokio::fs::File::create(&path).await.ok()?;
+        Some(Self {
+            path,
+            file,
+            written: 0,
+            capped: false,
+        })
+    }
+
+    async fn write_bytes(&mut self, bytes: &[u8]) {
+        if self.capped || bytes.is_empty() {
+            return;
+        }
+        let rem = MAX_SPILL_BYTES.saturating_sub(self.written);
+        if rem == 0 {
+            let _ = self
+                .file
+                .write_all(b"\n... [spill log capped at 10 MiB] ...\n")
+                .await;
+            self.capped = true;
+            return;
+        }
+        let take = bytes.len().min(rem);
+        if self.file.write_all(&bytes[..take]).await.is_ok() {
+            self.written = self.written.saturating_add(take);
+            if take < bytes.len() {
+                let _ = self
+                    .file
+                    .write_all(b"\n... [spill log capped at 10 MiB] ...\n")
+                    .await;
+                self.capped = true;
+            }
+        }
+    }
+
+    async fn flush(&mut self) {
+        let _ = self.file.flush().await;
+    }
+}
+
 async fn read_bounded_output<R: AsyncRead + Unpin>(
     mut reader: R,
     max_bytes: usize,
     chunk_tx: Option<mpsc::UnboundedSender<String>>,
+    spill_label: String,
 ) -> String {
     if max_bytes < 64 {
         let mut buf = Vec::with_capacity(max_bytes);
@@ -127,17 +178,37 @@ async fn read_bounded_output<R: AsyncRead + Unpin>(
     let mut head = Vec::with_capacity(head_budget.min(65_536));
     let mut tail: VecDeque<u8> = VecDeque::with_capacity(tail_budget.min(65_536));
     let mut total_bytes: usize = 0;
+    let mut spill: Option<SpillWriter> = None;
+    let mut spill_attempted = false;
     let mut chunk = [0u8; 8192];
 
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                total_bytes = total_bytes.saturating_add(n);
                 let data = &chunk[..n];
+                let next_total = total_bytes.saturating_add(n);
                 if let Some(ref tx) = chunk_tx {
                     let _ = tx.send(String::from_utf8_lossy(data).into_owned());
                 }
+
+                if next_total > max_bytes {
+                    if let Some(ref mut writer) = spill {
+                        writer.write_bytes(data).await;
+                    } else if !spill_attempted {
+                        spill_attempted = true;
+                        if let Some(mut writer) = SpillWriter::create(&spill_label).await {
+                            writer.write_bytes(&head).await;
+                            let (s1, s2) = tail.as_slices();
+                            writer.write_bytes(s1).await;
+                            writer.write_bytes(s2).await;
+                            writer.write_bytes(data).await;
+                            spill = Some(writer);
+                        }
+                    }
+                }
+
+                total_bytes = next_total;
 
                 let head_rem = head_budget.saturating_sub(head.len());
                 let to_head = head_rem.min(data.len());
@@ -162,6 +233,10 @@ async fn read_bounded_output<R: AsyncRead + Unpin>(
         }
     }
 
+    if let Some(ref mut writer) = spill {
+        writer.flush().await;
+    }
+
     if total_bytes <= max_bytes {
         head.extend(tail);
         return String::from_utf8_lossy(&head).into_owned();
@@ -171,7 +246,14 @@ async fn read_bounded_output<R: AsyncRead + Unpin>(
     let head_str = String::from_utf8_lossy(&head);
     let tail_vec: Vec<u8> = tail.into_iter().collect();
     let tail_str = String::from_utf8_lossy(&tail_vec);
-    format!("{head_str}\n... [truncated {omitted} bytes] ...\n{tail_str}")
+    if let Some(ref writer) = spill {
+        format!(
+            "{head_str}\n... [truncated {omitted} bytes; full output: {}] ...\n{tail_str}",
+            writer.path.display()
+        )
+    } else {
+        format!("{head_str}\n... [truncated {omitted} bytes] ...\n{tail_str}")
+    }
 }
 
 async fn run_subprocess(
@@ -221,8 +303,14 @@ async fn run_subprocess(
         stdout_pipe,
         max_output_bytes,
         chunk_tx.clone(),
+        format!("{program}-stdout"),
     ));
-    let stderr_task = tokio::spawn(read_bounded_output(stderr_pipe, max_output_bytes, chunk_tx));
+    let stderr_task = tokio::spawn(read_bounded_output(
+        stderr_pipe,
+        max_output_bytes,
+        chunk_tx,
+        format!("{program}-stderr"),
+    ));
 
     let wait_result =
         tokio::time::timeout(Duration::from_secs(clamped_timeout), child.wait()).await;
