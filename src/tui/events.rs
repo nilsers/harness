@@ -46,7 +46,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<JoinHandle<()>>,
 ) {
-    // Cancel active task on Ctrl+C (unless in a modal).
     if key.modifiers == KeyModifiers::CONTROL
         && key.code == KeyCode::Char('c')
         && app.pending_approval.is_none()
@@ -70,7 +69,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
-    // Handle modals first.
     if app.pending_approval.is_some() {
         handle_approval_key(app, key);
         return;
@@ -191,7 +189,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         }
     }
 
-    // Multi-line newline insertion (Shift+Enter, Alt+Enter, or Ctrl+J).
     if ((key.code == KeyCode::Enter
         && (key.modifiers.contains(KeyModifiers::SHIFT)
             || key.modifiers.contains(KeyModifiers::ALT)))
@@ -202,7 +199,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
-    // Slash command autocomplete navigation & Tab completion.
     let slash_matches = if app.rename_mode.is_none() {
         matching_slash_commands(&app.input)
     } else {
@@ -251,7 +247,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         }
     }
 
-    // Slash command mode.
     if key.code == KeyCode::Enter && app.input.starts_with('/') {
         let cmd_line = std::mem::take(&mut app.input);
         app.cursor = 0;
@@ -260,7 +255,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
-    // Normal input handling.
     match key.code {
         KeyCode::Enter => {
             if app.pending_approval.is_some() || app.session_selection.is_some() {
@@ -710,7 +704,6 @@ fn handle_session_picker_key(
         return SessionPickerAction::None;
     };
 
-    // Pending delete confirmation takes priority.
     if let Some(pending_id) = sel.confirm_delete.clone() {
         match key.code {
             KeyCode::Char('y') | KeyCode::Char('d') | KeyCode::Enter => {
@@ -724,7 +717,6 @@ fn handle_session_picker_key(
         }
     }
 
-    // Active `/` filter input mode.
     if sel.filter_active {
         match key.code {
             KeyCode::Esc => {
@@ -1081,14 +1073,12 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            // 1. Click on floating "Jump to bottom" pill.
             if let Some(pill) = app.jump_pill_area {
                 if rect_contains(pill, mouse.column, mouse.row) {
                     app.scroll_to_bottom();
                     return;
                 }
             }
-            // 2. Click on a session row inside the sidebar.
             if let Some(sb_area) = app.sidebar_area {
                 if rect_contains(sb_area, mouse.column, mouse.row) {
                     if let Some((_, filtered_idx)) = app
@@ -1110,7 +1100,6 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
                     return;
                 }
             }
-            // 3. Click on a collapsible thought/tool header row in the transcript.
             if rect_contains(app.transcript_area, mouse.column, mouse.row) {
                 if let Some(&(_, item_idx)) = app
                     .collapsible_header_rows

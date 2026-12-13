@@ -100,7 +100,6 @@ fn renders_gfm_table_with_box_borders_and_unicode_alignment() {
 | Stream | ✅ | ❌ |
 | **Bold** `code` | ok | 100% |";
     let lines = render_markdown(md, 80, &palette);
-    // top, header, mid, 2 body rows, bottom = 6 lines
     assert_eq!(lines.len(), 6);
     assert!(line_text(&lines[0]).starts_with('┌'));
     assert!(line_text(&lines[1]).contains("Feature"));
@@ -108,7 +107,6 @@ fn renders_gfm_table_with_box_borders_and_unicode_alignment() {
     assert!(line_text(&lines[3]).contains("✅"));
     assert!(line_text(&lines[4]).contains("Bold code"));
     assert!(line_text(&lines[5]).starts_with('└'));
-    // All table rows should have identical display width
     let expected_w = lines[0].width();
     for line in &lines {
         assert_eq!(line.width(), expected_w);

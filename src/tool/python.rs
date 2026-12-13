@@ -10,8 +10,6 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use super::subprocess::{configure_sandboxed_command, kill_process_group};
 use super::{truncate_output, ToolOutput, MAX_TIMEOUT_SECS};
 
-/// Persistent stateful Python 3 REPL subprocess for `execute_code`.
-/// Variables and imports survive across calls; killed and respawned cleanly on timeout or reset.
 pub struct PythonSession {
     workdir: PathBuf,
     worker: Option<PythonWorker>,
@@ -196,7 +194,6 @@ impl PythonSession {
 
         match read_res {
             Ok(Ok(0)) => {
-                // Worker exited unexpectedly (e.g. os._exit). Clear so next call respawns.
                 self.worker = None;
                 Err(anyhow!("Persistent python3 worker exited unexpectedly"))
             }

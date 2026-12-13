@@ -34,14 +34,12 @@ pub enum TranscriptItem {
         kind: ToolKind,
         command: String,
     },
-    /// A tool call was blocked in Plan Mode (read-only).
     ToolBlocked {
         #[serde(default)]
         kind: ToolKind,
         command: String,
         reason: String,
     },
-    /// Conversation context was compacted.
     Compacted {
         before: usize,
         after: usize,
@@ -107,7 +105,6 @@ impl Session {
     }
 }
 
-/// Global session store backed by JSON files in `~/.harness/sessions/`.
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     dir: PathBuf,
@@ -144,7 +141,6 @@ impl SessionStore {
         Ok(final_path)
     }
 
-    /// Loads a session by exact ID or unambiguous ID prefix.
     pub fn load(&self, id_or_prefix: &str) -> Result<Session> {
         let needle = id_or_prefix.trim();
         if needle.is_empty() {
@@ -172,7 +168,6 @@ impl SessionStore {
         }
     }
 
-    /// Lists all saved sessions sorted by `updated_at` descending (newest first).
     pub fn list(&self) -> Result<Vec<SessionSummary>> {
         if !self.dir.exists() {
             return Ok(Vec::new());
@@ -209,7 +204,6 @@ impl SessionStore {
         Ok(out)
     }
 
-    /// Finds the most recent session for `workdir`, falling back to the globally most recent session.
     pub fn load_latest_for_workdir(&self, workdir: &Path) -> Result<Session> {
         let summaries = self.list()?;
         if summaries.is_empty() {
@@ -222,7 +216,6 @@ impl SessionStore {
         read_session_file(&self.session_path(&chosen.id))
     }
 
-    /// Renames a session by ID (or prefix) to a new title, saving the update.
     pub fn rename(&self, id_or_prefix: &str, new_title: &str) -> Result<(), String> {
         match self.load(id_or_prefix) {
             Ok(mut session) => {
@@ -236,7 +229,6 @@ impl SessionStore {
         }
     }
 
-    /// Deletes a saved session file by exact ID.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let path = self.session_path(id);
         fs::remove_file(&path)
@@ -262,7 +254,6 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Formats a Unix timestamp (seconds) as `HH:MM` (UTC).
 pub fn format_hhmm(unix_secs: u64) -> String {
     let secs_in_day = unix_secs % 86_400;
     let hours = secs_in_day / 3_600;
@@ -281,7 +272,6 @@ fn generate_session_id(now_secs: u64) -> String {
     format!("{now_secs}-{suffix:04x}")
 }
 
-/// Formats an age like `just now`, `5m ago`, `2h ago`, `3d ago`.
 pub fn format_relative_age(updated_at: u64) -> String {
     let delta = unix_now().saturating_sub(updated_at);
     if delta < 60 {
@@ -319,17 +309,14 @@ mod tests {
         s2.updated_at = s1.updated_at + 10;
         store.save(&mut s2).unwrap();
 
-        // Reload by exact ID
         let loaded = store.load(&s1.id).unwrap();
         assert_eq!(loaded.title, "First task");
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.transcript.len(), 1);
 
-        // List returns both sessions
         let listed = store.list().unwrap();
         assert_eq!(listed.len(), 2);
 
-        // Latest for specific workdir prefers matching workdir
         let latest_a = store
             .load_latest_for_workdir(Path::new("/tmp/proj_a"))
             .unwrap();

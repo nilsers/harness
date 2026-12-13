@@ -126,7 +126,6 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
 ];
 
-/// Returns slash commands matching the current input prefix (active while typing the command name).
 pub fn matching_slash_commands(input: &str) -> Vec<&'static SlashCommandSpec> {
     if !input.starts_with('/') || input.contains(' ') || input.contains('\n') {
         return Vec::new();

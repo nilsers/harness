@@ -20,7 +20,6 @@ const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_READ_TIMEOUT_SECS: u64 = 120;
 const MODELS_FETCH_TIMEOUT_SECS: u64 = 15;
 
-/// HTTP client for any OpenAI-compatible `/chat/completions` endpoint (OpenAI, MLX, Ollama, etc.).
 pub struct OpenAiClient {
     http: Client,
     base_url: String,
@@ -50,7 +49,6 @@ impl OpenAiClient {
         }
     }
 
-    /// Queries `GET {base_url}/models` and returns all available model IDs.
     pub async fn fetch_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>> {
         let url = format!("{}/models", base_url.trim_end_matches('/'));
         let http = Client::builder()
@@ -103,7 +101,6 @@ impl OpenAiClient {
         Ok(ids)
     }
 
-    /// Queries `GET {base_url}/models` and returns the first available model ID.
     pub async fn fetch_first_model(base_url: &str, api_key: Option<&str>) -> Result<String> {
         let models = Self::fetch_models(base_url, api_key).await?;
         models.into_iter().next().ok_or_else(|| {
@@ -264,7 +261,6 @@ impl LlmClient for OpenAiClient {
             return Err(anyhow!("API error ({status}): {body}"));
         }
 
-        // Graceful fallback if the server ignores `stream: true` and returns plain JSON.
         let is_json = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)

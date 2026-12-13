@@ -15,7 +15,6 @@ pub(super) enum LoopAction {
 
 #[derive(Debug, Default)]
 pub(super) struct LoopDetector {
-    /// Recent tool calls: `(tool_name, input, failed)`.
     recent: Vec<(String, String, bool)>,
 }
 

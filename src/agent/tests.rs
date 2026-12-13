@@ -116,11 +116,8 @@ fn drain_events(rx: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent>
 #[tokio::test]
 async fn mid_turn_proactive_compaction_resumes_work() {
     let client = Arc::new(MockLlmClient::new(vec![
-        // Step 1: triggers a bash tool call and reports context >= compact_tokens (1000).
         bash_tool_response("call_1", "echo step1", 1_200),
-        // Compaction summarization call triggered mid-turn before step 2.
         text_response("Completed step 1 (echoed step1). Next: finish task.", 150),
-        // Step 2: resumes with compacted context and finishes.
         text_response("All done after compaction!", 300),
     ]));
 
@@ -151,7 +148,6 @@ async fn mid_turn_proactive_compaction_resumes_work() {
         "should not emit an error"
     );
 
-    // Verify the resumed request (3rd LLM call) carries the original user request + summary.
     let seen = client.seen_requests();
     assert_eq!(seen.len(), 3);
     assert_eq!(seen[2].len(), 2);
@@ -159,7 +155,6 @@ async fn mid_turn_proactive_compaction_resumes_work() {
     let resume_prompt = seen[2][1].content.as_deref().unwrap_or("");
     assert!(resume_prompt.contains("Do multi-step work"));
     assert!(resume_prompt.contains("Completed step 1"));
-    // context_tokens should now reflect the resumed request (300), not cumulative (1650).
     assert_eq!(agent.context_tokens, 300);
     assert_eq!(agent.cumulative_tokens, 1_650);
 }
@@ -167,15 +162,11 @@ async fn mid_turn_proactive_compaction_resumes_work() {
 #[tokio::test]
 async fn mid_turn_reactive_overflow_compacts_and_retries() {
     let client = Arc::new(MockLlmClient::new(vec![
-        // Step 1: below proactive threshold (compact_tokens = 10_000), runs tool.
         bash_tool_response("call_1", "echo hello", 500),
-        // Step 2: server rejects with hard context-length error.
         Err(anyhow!(
             "API error (400 Bad Request): {{\"error\":{{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}}"
         )),
-        // Reactive compaction summary call succeeds.
         text_response("Ran echo hello. Ready to answer.", 100),
-        // Retried Step 2 succeeds.
         text_response("Recovered and completed!", 250),
     ]));
 
@@ -208,23 +199,18 @@ async fn mid_turn_reactive_overflow_compacts_and_retries() {
 #[tokio::test]
 async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
     let client = Arc::new(MockLlmClient::new(vec![
-        // Step 1 & Step 2 build up several message groups.
         bash_tool_response("call_1", "echo one", 200),
         bash_tool_response("call_2", "echo two", 300),
         bash_tool_response("call_3", "echo three", 400),
-        // Step 4 overflows hard limit.
         Err(anyhow!(
             "API error (400): prompt is too long for context window"
         )),
-        // Primary summary attempt also overflows.
         Err(anyhow!(
             "API error (400): prompt is too long for context window"
         )),
-        // Shrunk summary retry also overflows.
         Err(anyhow!(
             "API error (400): prompt is too long for context window"
         )),
-        // After deterministic sliding-window fallback trim, retry succeeds!
         text_response("Completed after fallback trim!", 350),
     ]));
 
@@ -247,7 +233,6 @@ async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
     });
     assert_eq!(final_msg, Some("Completed after fallback trim!"));
 
-    // Verify API invariant on the retried request: every assistant tool_call is followed by its tool response.
     let seen = client.seen_requests();
     let retried = seen.last().expect("retried request recorded");
     assert_eq!(retried[0].role, "system");
@@ -270,13 +255,9 @@ async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
 #[tokio::test]
 async fn compaction_resets_context_tokens_but_preserves_cumulative_max_tokens_budget() {
     let client = Arc::new(MockLlmClient::new(vec![
-        // Step 1: 1200 tokens >= compact_tokens (1000) -> triggers compaction before step 2.
         bash_tool_response("call_1", "echo a", 1_200),
-        // Compaction summary: 200 tokens (cumulative = 1400).
         text_response("Summary after step 1.", 200),
-        // Step 2: 400 tokens (< compact_tokens 1000, so should NOT compact again; cumulative = 1800).
         bash_tool_response("call_2", "echo b", 400),
-        // Step 3 should be blocked by max_tokens (1700) since cumulative is 1800!
         text_response("Should never be reached", 100),
     ]));
 
@@ -312,11 +293,8 @@ async fn compaction_resets_context_tokens_but_preserves_cumulative_max_tokens_bu
 #[tokio::test]
 async fn goal_mode_mid_turn_compaction_preserves_objective_and_completes() {
     let client = Arc::new(MockLlmClient::new(vec![
-        // Step 1 of goal iteration 1 triggers a tool call and exceeds compact_tokens.
         bash_tool_response("call_1", "echo progress", 1_500),
-        // Mid-turn goal compaction summary.
         text_response("Progress: ran echo progress. Next: mark complete.", 120),
-        // Resumed step 2 completes the goal.
         text_response(
             "Done!\n<GOAL_COMPLETE>Finished objective</GOAL_COMPLETE>",
             300,
@@ -371,7 +349,6 @@ fn utf8_safe_truncation_handles_multibyte_chars() {
     let truncated = truncate_utf8_head_tail(&text, 128);
     assert!(truncated.len() <= 128);
     assert!(truncated.contains("[truncated for compaction]"));
-    // Small budget edge case
     let tiny = truncate_utf8_head_tail(&text, 10);
     assert!(tiny.len() <= 10);
 }

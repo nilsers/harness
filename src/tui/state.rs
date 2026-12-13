@@ -36,7 +36,6 @@ pub struct MouseSelection {
 }
 
 impl MouseSelection {
-    /// Returns normalized `(start, end)` ordered top-to-bottom, left-to-right.
     pub fn normalized(&self) -> ((u16, u16), (u16, u16)) {
         if (self.anchor.1, self.anchor.0) <= (self.focus.1, self.focus.0) {
             (self.anchor, self.focus)
@@ -71,7 +70,6 @@ pub struct PendingApproval {
     pub reply: oneshot::Sender<ApprovalDecision>,
 }
 
-/// Severity/accent level for ephemeral toast notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastLevel {
     Info,
@@ -79,7 +77,6 @@ pub enum ToastLevel {
     Warning,
 }
 
-/// Auto-expiring toast notification shown above the input box.
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub message: String,
@@ -87,18 +84,14 @@ pub struct Toast {
     pub expires_at: Instant,
 }
 
-/// State for interactive in-transcript search (`Ctrl+F`).
 #[derive(Debug, Default, Clone)]
 pub struct SearchState {
     pub active: bool,
     pub query: String,
-    /// Visual scroll rows in the transcript that contain `query`.
     pub match_rows: Vec<usize>,
-    /// Currently focused index into `match_rows`.
     pub current_match: usize,
 }
 
-/// All selectable reasoning effort options (ordered from server default through highest).
 pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
     (None, "default", "Server default (omit reasoning_effort)"),
     (Some(ReasoningEffort::None), "none", "Disable reasoning"),
@@ -120,7 +113,6 @@ pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
     ),
 ];
 
-/// Interactive reasoning effort selector for `/effort`.
 pub struct EffortSelection {
     pub selected_index: usize,
     pub current_effort: Option<ReasoningEffort>,
@@ -139,7 +131,6 @@ impl EffortSelection {
     }
 }
 
-/// Interactive model list for `/model`.
 pub struct ModelSelection {
     pub models: Vec<String>,
     pub selected_index: usize,
@@ -185,7 +176,6 @@ impl ModelSelection {
     }
 }
 
-/// Interactive session list for `/resume` and the `Ctrl+S` sidebar.
 pub struct SessionSelection {
     pub sessions: Vec<SessionSummary>,
     pub selected_index: usize,
@@ -193,7 +183,6 @@ pub struct SessionSelection {
     pub current_session_id: String,
     pub filter: String,
     pub filter_active: bool,
-    /// Session ID pending delete confirmation (`d` twice or `y`).
     pub confirm_delete: Option<String>,
 }
 
@@ -238,9 +227,7 @@ impl SessionSelection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollState {
-    /// Pinned to the bottom of the transcript as new content arrives.
     FollowBottom,
-    /// User manually scrolled to a specific line offset from the top.
     Manual(u16),
 }
 
@@ -254,16 +241,13 @@ pub struct TranscriptCache {
     pub first_item: Option<TranscriptItem>,
     pub last_item: Option<TranscriptItem>,
     pub lines: Vec<Line<'static>>,
-    /// Prefix sums of wrapped visual row counts for `lines` (`len == lines.len() + 1`, starts at 0).
     pub prefix_heights: Vec<usize>,
-    /// Maps `(first_visual_row, item_idx)` for collapsible items (Thought & long ToolResult).
     pub collapsible_rows: Vec<(usize, usize)>,
     pub streaming_width: u16,
     pub streaming_palette: Option<Palette>,
     pub streaming_reasoning: String,
     pub streaming_content: String,
     pub streaming_lines: Vec<Line<'static>>,
-    /// Prefix sums of wrapped visual row counts for `streaming_lines`.
     pub streaming_prefix_heights: Vec<usize>,
     #[cfg(test)]
     pub items_rendered: usize,
@@ -311,11 +295,8 @@ pub struct App {
     pub is_mlx: bool,
     pub theme: Theme,
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// Current execution mode (Auto, Confirm, or Plan).
     pub mode: ExecutionMode,
-    /// Mode saved before entering Plan Mode (Auto or Confirm).
     pub pre_plan_mode: ExecutionMode,
-    /// Whether verbose debug logging mode (`/debug` or `--debug`) is currently active.
     pub debug_mode: bool,
     pub session: Session,
     pub session_store: Option<SessionStore>,
@@ -339,7 +320,6 @@ pub struct App {
     pub visible_cells: Vec<Vec<String>>,
     pub selection: Option<MouseSelection>,
     pub expand_details: bool,
-    /// Per-item expand/collapse overrides (XORed with `expand_details`).
     pub expanded_items: BTreeSet<usize>,
     pub queued_messages: VecDeque<String>,
     pub slash_selected: usize,
@@ -347,15 +327,11 @@ pub struct App {
     pub status_started_at: Option<Instant>,
     pub reasoning_started_at: Option<Instant>,
     pub tool_started_at: Option<Instant>,
-    /// Live tail of the currently executing tool's output (up to 5 recent lines).
     pub live_tool_output: VecDeque<String>,
-    /// Incomplete trailing line buffer for streaming tool output.
     pub live_tool_partial: String,
     pub spinner_tick: usize,
     pub pending_approval: Option<PendingApproval>,
     pub approval_scroll: u16,
-    /// When a session has been flagged for renaming (from session selection view),
-    /// stores its ID. The user types the new title into the input bar.
     pub rename_mode: Option<String>,
     pub session_selection: Option<SessionSelection>,
     pub session_sidebar: Option<SessionSelection>,
@@ -372,13 +348,9 @@ pub struct App {
     pub system_prompt_text: String,
     pub show_system_prompt_modal: bool,
     pub system_prompt_scroll: u16,
-    /// Auto-dismissing toast notification.
     pub toast: Option<Toast>,
-    /// In-transcript search state (`Ctrl+F`).
     pub search: SearchState,
-    /// Last rendered inner input width (used for visual-line Up/Down cursor motion).
     pub last_input_width: usize,
-    /// Clickable hit-regions populated during `ui::render`.
     pub jump_pill_area: Option<Rect>,
     pub sidebar_area: Option<Rect>,
     pub sidebar_item_rects: Vec<(Rect, usize)>,
@@ -469,7 +441,6 @@ impl App {
         }
     }
 
-    /// Shows a transient toast notification for 3 seconds.
     pub fn show_toast(&mut self, message: impl Into<String>, level: ToastLevel) {
         self.toast = Some(Toast {
             message: message.into(),
@@ -478,7 +449,6 @@ impl App {
         });
     }
 
-    /// Clears the active toast if its expiry has passed. Returns `true` if cleared.
     pub fn expire_toast(&mut self) -> bool {
         if let Some(ref toast) = self.toast {
             if Instant::now() >= toast.expires_at {
@@ -489,14 +459,12 @@ impl App {
         false
     }
 
-    /// Toggles expand/collapse for a single transcript item.
     pub fn toggle_item_expanded(&mut self, idx: usize) {
         if !self.expanded_items.remove(&idx) {
             self.expanded_items.insert(idx);
         }
     }
 
-    /// Appends a live chunk of streaming tool output, keeping up to 5 recent non-empty lines.
     pub fn push_live_tool_chunk(&mut self, chunk: &str) {
         const MAX_LIVE_LINES: usize = 5;
         for ch in chunk.chars() {
@@ -612,7 +580,6 @@ impl App {
         self.scroll_to_bottom();
     }
 
-    /// Toggles Plan Mode: if in Plan, exit it; otherwise enter Plan.
     pub fn toggle_plan_mode(&mut self) {
         if self.mode == ExecutionMode::Plan {
             self.exit_plan_mode();
@@ -621,7 +588,6 @@ impl App {
         }
     }
 
-    /// Enters Plan Mode, saving the current mode as `pre_plan_mode`.
     pub fn enter_plan_mode(&mut self) {
         if self.mode != ExecutionMode::Plan {
             self.pre_plan_mode = self.mode;
@@ -633,7 +599,6 @@ impl App {
         );
     }
 
-    /// Exits Plan Mode, restoring the saved `pre_plan_mode`.
     pub fn exit_plan_mode(&mut self) {
         let restored = self.pre_plan_mode;
         self.mode = restored;
@@ -711,9 +676,6 @@ impl App {
         self.show_toast(label, ToastLevel::Info);
     }
 
-    /// Moves the input cursor up (`delta = -1`) or down (`delta = 1`) across wrapped visual lines.
-    /// Returns `true` if the cursor moved to another visual line, or `false` if already on the
-    /// first/last visual line (allowing the caller to fall back to prompt history).
     pub fn move_cursor_vertical(&mut self, delta: isize) -> bool {
         let width = self.last_input_width.max(1);
         let visual = crate::ui::compute_visual_input_lines(&self.input, width);
@@ -954,7 +916,6 @@ impl App {
     }
 }
 
-/// Walks up from `dir` to find `.git/HEAD` and returns the current branch name (or short SHA).
 fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
     let mut cur = Some(dir);
     while let Some(d) = cur {
@@ -962,7 +923,6 @@ fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
         let head_path = if dot_git.is_dir() {
             dot_git.join("HEAD")
         } else if dot_git.is_file() {
-            // Worktree or submodule: `.git` contains `gitdir: <path>`
             let content = std::fs::read_to_string(&dot_git).ok()?;
             let gitdir = content.trim().strip_prefix("gitdir:")?.trim();
             let resolved = if std::path::Path::new(gitdir).is_absolute() {
@@ -988,8 +948,6 @@ fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
     None
 }
 
-/// Strips transcript rendering gutters (`  │ `, `│ `) from full-line selections so copied
-/// code blocks and tool outputs paste cleanly.
 fn strip_transcript_gutter(line: &str) -> &str {
     if let Some(rest) = line.strip_prefix("  │ ") {
         rest

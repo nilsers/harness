@@ -52,8 +52,6 @@ struct DeltaFunctionCall {
     arguments: Option<String>,
 }
 
-/// Stateful accumulator that parses OpenAI-compatible SSE `data:` lines into live
-/// `StreamChunk`s and a final assembled `ChatCompletionResponse`.
 #[derive(Debug, Default)]
 pub struct SseAccumulator {
     role: Option<String>,
@@ -67,7 +65,6 @@ impl SseAccumulator {
         Self::default()
     }
 
-    /// Feeds a single SSE line (with or without trailing `\r`). Returns any live text/reasoning deltas.
     pub fn feed_line(&mut self, raw_line: &str) -> Result<Vec<StreamChunk>> {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with(':') {

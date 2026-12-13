@@ -12,45 +12,34 @@ use crate::tool::ToolOutput;
 
 pub use filters::{apply_filter, BuiltinFilter, FilterSpec, FilteredOutput};
 
-/// Raw capture ceiling (2 MiB) used when a command matches an output filter,
-/// ensuring failures in the middle of large test output are never dropped before filtering.
 pub const FILTER_RAW_CAPTURE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Declarative definition of a user- or project-defined software-building component.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentSpec {
     #[serde(skip)]
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// Shell command executed via `bash -c` (optional if `depends` is non-empty).
     #[serde(default)]
     pub command: Option<String>,
-    /// Ordered list of child component names to run sequentially (stops on first failure).
     #[serde(default)]
     pub depends: Vec<String>,
-    /// Command prefixes that should automatically use this component's filter when run via `bash`.
     #[serde(default)]
     pub match_prefixes: Vec<String>,
-    /// Output filter applied to condense output for the LLM.
     #[serde(default)]
     pub filter: FilterSpec,
-    /// Whether this component is safe to run in read-only Plan Mode.
     #[serde(default)]
     pub read_only: bool,
-    /// Optional execution timeout override in seconds.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
 }
 
-/// Top-level JSON schema for `.harness/components.json` and `~/.harness/components.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ComponentsFile {
     #[serde(default)]
     components: BTreeMap<String, ComponentSpec>,
 }
 
-/// Registry of software-building components and output filters for a workspace.
 #[derive(Debug, Clone, Default)]
 pub struct ComponentRegistry {
     components: BTreeMap<String, ComponentSpec>,
@@ -58,20 +47,16 @@ pub struct ComponentRegistry {
 }
 
 impl ComponentRegistry {
-    /// Loads components from `~/.harness/` (global) and `<workdir>/.harness/` (project).
-    /// Project definitions override global definitions with the same name.
     pub fn load(workdir: &Path) -> Self {
         let global_dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".harness"));
         let project_dir = workdir.join(".harness");
         Self::load_from_paths(global_dir.as_deref(), Some(&project_dir))
     }
 
-    /// Loads components from explicit global and project `.harness` directories (testable).
     pub fn load_from_paths(global_dir: Option<&Path>, project_dir: Option<&Path>) -> Self {
         let mut components = BTreeMap::new();
         let mut extra_path_dirs = Vec::new();
 
-        // 1. Global config + bin scripts
         if let Some(dir) = global_dir {
             load_components_file(&dir.join("components.json"), &mut components);
             let bin_dir = dir.join("bin");
@@ -81,7 +66,6 @@ impl ComponentRegistry {
             }
         }
 
-        // 2. Project config + bin scripts (override global; project bin comes first in PATH)
         if let Some(dir) = project_dir {
             load_components_file(&dir.join("components.json"), &mut components);
             let bin_dir = dir.join("bin");
@@ -105,13 +89,10 @@ impl ComponentRegistry {
         self.components.values().collect()
     }
 
-    /// Directories (project `.harness/bin`, global `~/.harness/bin`) to prepend to `PATH`.
     pub fn extra_path_dirs(&self) -> &[PathBuf] {
         &self.extra_path_dirs
     }
 
-    /// Returns `true` if `name` is a registered component marked `read_only = true`
-    /// (and for composite components, all `depends` are also read-only with no cycles).
     pub fn is_read_only_component(&self, name: &str) -> bool {
         let mut visiting = HashSet::new();
         self.is_read_only_recursive(name, &mut visiting)
@@ -140,9 +121,6 @@ impl ComponentRegistry {
         true
     }
 
-    /// Finds the `FilterSpec` that should be applied to a raw `bash` command, if any.
-    /// Returns `None` if the command opts out (`HARNESS_RAW=1`), invokes `harness run`
-    /// (which already filters its own output), or has no matching filter.
     pub fn match_filter_for_command(&self, command: &str) -> Option<FilterSpec> {
         let trimmed = command.trim();
         if trimmed.is_empty() || trimmed.contains("HARNESS_RAW=1") {
@@ -151,12 +129,10 @@ impl ComponentRegistry {
 
         let normalized = strip_leading_env_vars(trimmed);
 
-        // `harness run` already handles its own output filtering.
         if is_harness_run_command(normalized) {
             return None;
         }
 
-        // 1. User/project component explicit `match_prefixes` (highest priority).
         for spec in self.components.values() {
             for prefix in &spec.match_prefixes {
                 if command_matches_prefix(normalized, prefix) {
@@ -168,7 +144,6 @@ impl ComponentRegistry {
             }
         }
 
-        // 2. Built-in default filters for common test/lint commands.
         match_builtin_command(normalized).map(|name| FilterSpec::Builtin { name })
     }
 
@@ -176,7 +151,6 @@ impl ComponentRegistry {
         self.match_filter_for_command(command).is_some()
     }
 
-    /// Filters `raw` output for `command` if a filter matches, otherwise returns raw truncated output.
     pub async fn filter_command_output(
         &self,
         command: &str,
@@ -190,8 +164,6 @@ impl ComponentRegistry {
         apply_filter(&spec, command, raw, max_output_bytes, workdir).await
     }
 
-    /// Formats a concise system-prompt section listing available project/global components.
-    /// Returns `None` if no components are registered.
     pub fn format_prompt_section(&self) -> Option<String> {
         if self.components.is_empty() {
             return None;
@@ -220,11 +192,8 @@ impl ComponentRegistry {
     }
 }
 
-/// Parses a single `harness run <component>` command (with no shell chaining or redirection)
-/// and returns `<component>` if it is a simple invocation suitable for Plan Mode checking.
 pub fn parse_simple_harness_run_component(command: &str) -> Option<&str> {
     let trimmed = command.trim();
-    // Reject any shell metacharacters or chaining so Plan Mode cannot be bypassed.
     if trimmed.contains([';', '|', '&', '>', '<', '`', '\n']) || trimmed.contains("$(") {
         return None;
     }
@@ -237,7 +206,6 @@ pub fn parse_simple_harness_run_component(command: &str) -> Option<&str> {
     if parts.next()? != "run" {
         return None;
     }
-    // Skip optional flags before component name (e.g. `--raw`)
     for token in parts {
         if token == "--raw" {
             continue;
@@ -281,7 +249,6 @@ fn command_matches_prefix(normalized: &str, prefix: &str) -> bool {
     if p.is_empty() {
         return false;
     }
-    // Check single command or last command in a `&&` chain (e.g. `cd foo && cargo test`).
     let candidate = normalized
         .rsplit("&&")
         .next()
@@ -301,8 +268,6 @@ fn matches_word_prefix(cmd: &str, prefix: &str) -> bool {
 }
 
 fn match_builtin_command(normalized: &str) -> Option<BuiltinFilter> {
-    // Only auto-filter simple commands or `&&` chains (not arbitrary piped commands where
-    // the user/agent explicitly piped into `rg`, `head`, `tail`, etc.).
     if normalized.contains('|') {
         return None;
     }
@@ -361,7 +326,6 @@ fn discover_bin_scripts(bin_dir: &Path, target: &mut BTreeMap<String, ComponentS
         if !is_executable(&path) {
             continue;
         }
-        // Do not overwrite an explicit entry from components.json.
         if target.contains_key(name) {
             continue;
         }

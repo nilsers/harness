@@ -118,7 +118,6 @@ fn classify_lang(lang: &str) -> LangKind {
     }
 }
 
-/// Highlights a single line inside a fenced code block using the active palette.
 pub(super) fn highlight_code_line(line: &str, lang: &str, palette: &Palette) -> Vec<Span<'static>> {
     match classify_lang(lang) {
         LangKind::Diff => vec![highlight_diff_line(line, palette)],
@@ -189,7 +188,6 @@ fn highlight_tokens(
             break;
         };
 
-        // String literal ("..." or '...')
         if first == '"' || first == '\'' {
             flush_plain(&mut plain_buf, &mut spans);
             let end = find_string_end(rest, first);
@@ -201,7 +199,6 @@ fn highlight_tokens(
             continue;
         }
 
-        // Identifier / keyword
         if first.is_ascii_alphabetic() || first == '_' {
             let end = rest
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -222,7 +219,6 @@ fn highlight_tokens(
             continue;
         }
 
-        // Numeric literal (only when not immediately preceded by identifier char)
         if first.is_ascii_digit() {
             let end = rest
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'))

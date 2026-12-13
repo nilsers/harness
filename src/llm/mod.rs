@@ -25,13 +25,10 @@ pub trait LlmClient: Send + Sync {
         None
     }
 
-    /// Updates the reasoning effort level for subsequent requests (`None` = server default).
     fn set_reasoning_effort(&self, _effort: Option<ReasoningEffort>) {}
 
-    /// Updates the active model name for subsequent requests.
     fn set_model(&self, _model: String) {}
 
-    /// Fetches available model IDs from the configured endpoint.
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
     }

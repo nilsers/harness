@@ -29,7 +29,6 @@ enum ApprovalOutcome {
 }
 
 impl<C: LlmClient> Agent<C> {
-    /// Builds the outgoing message slice with Plan Mode system prompt injection if active.
     fn build_messages_for_llm(&self) -> Vec<Message> {
         if self.mode.is_plan() {
             let mut msgs = self.messages.clone();
@@ -221,7 +220,6 @@ impl<C: LlmClient> Agent<C> {
         }
     }
 
-    /// Runs a single user turn (up to `max_turns` tool calls) and returns the turn outcome.
     pub(super) async fn run_turn_inner(
         &mut self,
         user_input: &str,
@@ -390,7 +388,6 @@ impl<C: LlmClient> Agent<C> {
 
                 let timeout = timeout_opt.unwrap_or(self.default_timeout);
 
-                // --- Plan Mode handling ---
                 if self.mode.is_plan() {
                     let decision = if kind == ToolKind::Bash
                         && parse_simple_harness_run_component(&payload)
@@ -444,7 +441,6 @@ impl<C: LlmClient> Agent<C> {
                     continue;
                 }
 
-                // --- Non-Plan Mode: approval check (always for HighRisk, or when in Confirm mode) ---
                 let risk_warning = match classify_command_risk(kind, &payload) {
                     CommandRisk::HighRisk { reason } => Some(reason.to_string()),
                     CommandRisk::Safe => None,

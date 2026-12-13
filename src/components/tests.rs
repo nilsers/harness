@@ -50,7 +50,6 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
     assert!(filtered
         .llm_text
         .contains("[cargo-test] PASS: 13 passed, 0 failed, 1 ignored (2 suite(s))"));
-    // Passing test names and Compiling noise should not be sent to LLM.
     assert!(!filtered.llm_text.contains("test a::one"));
     assert!(!filtered.llm_text.contains("Compiling harness"));
     assert!(filtered.raw_log_path.is_none());
@@ -93,7 +92,6 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
     assert!(filtered.llm_text.contains("UTF-8 café 🚀"));
     assert!(filtered.llm_text.contains("left: 1"));
     assert!(filtered.llm_text.contains("[full output:"));
-    // Passing tests should be omitted.
     assert!(!filtered.llm_text.contains("test ok_one"));
     assert!(!filtered.llm_text.contains("test ok_two"));
     if let Some(path) = filtered.raw_log_path {
@@ -293,7 +291,6 @@ fn layered_registry_overrides_and_discovers_bin_scripts() {
     );
     assert!(reg.is_read_only_component("test"));
     assert!(!reg.is_read_only_component("my-tool"));
-    // Project bin precedes global bin in PATH.
     assert_eq!(reg.extra_path_dirs()[0], project_dir.join("bin"));
     assert_eq!(reg.extra_path_dirs()[1], global_dir.join("bin"));
 
@@ -319,14 +316,11 @@ fn command_filter_matching_and_raw_opt_out() {
             name: BuiltinFilter::CargoTest
         })
     );
-    // Opt-out via HARNESS_RAW=1
     assert_eq!(
         reg.match_filter_for_command("HARNESS_RAW=1 cargo test"),
         None
     );
-    // Piped commands are not auto-filtered (agent already shaped output)
     assert_eq!(reg.match_filter_for_command("cargo test | rg FAILED"), None);
-    // `harness run` already filters its own output — do not double-filter
     assert_eq!(reg.match_filter_for_command("harness run test"), None);
 }
 
@@ -340,7 +334,6 @@ fn parse_simple_harness_run_for_plan_mode() {
         parse_simple_harness_run_component("harness run --raw check"),
         Some("check")
     );
-    // Shell chaining / redirections must be rejected
     assert_eq!(
         parse_simple_harness_run_component("harness run test && rm -rf /"),
         None
@@ -356,7 +349,6 @@ fn parse_simple_harness_run_for_plan_mode() {
 async fn script_filter_supports_json_plain_text_and_fallback() {
     let root = unique_tmpdir("script_filter");
 
-    // 1. JSON output script
     let json_script = root.join("json_filter.sh");
     fs::write(
         &json_script,
@@ -389,7 +381,6 @@ async fn script_filter_supports_json_plain_text_and_fallback() {
     assert_eq!(out.llm_text, "CUSTOM PASS");
     assert_eq!(out.summary.as_deref(), Some("ok"));
 
-    // 2. Missing script falls back cleanly to raw output
     let fallback = apply_filter(
         &FilterSpec::Script {
             path: root.join("does_not_exist.sh"),

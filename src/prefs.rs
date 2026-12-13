@@ -6,13 +6,10 @@ use std::path::PathBuf;
 
 use crate::config::ReasoningEffort;
 
-/// Persisted user preferences stored in `~/.harness/prefs.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPrefs {
-    /// Last selected model ID keyed by normalized `base_url`.
     #[serde(default)]
     pub models_by_base_url: BTreeMap<String, String>,
-    /// Last selected reasoning effort (`None` = server default).
     #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffort>,
 }
@@ -33,7 +30,6 @@ fn normalize_base_url(base_url: &str) -> &str {
     base_url.trim().trim_end_matches('/')
 }
 
-/// Manages atomic JSON persistence for [`UserPrefs`].
 #[derive(Debug, Clone)]
 pub struct PrefsStore {
     path: PathBuf,
@@ -54,7 +50,6 @@ impl PrefsStore {
         Self { path }
     }
 
-    /// Loads preferences from disk, returning defaults if the file does not exist yet.
     pub fn load(&self) -> Result<UserPrefs> {
         if !self.path.exists() {
             return Ok(UserPrefs::default());
@@ -65,7 +60,6 @@ impl PrefsStore {
             .with_context(|| format!("Failed to parse prefs file {}", self.path.display()))
     }
 
-    /// Saves preferences atomically via a temporary file and rename.
     pub fn save(&self, prefs: &UserPrefs) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
@@ -91,7 +85,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let store = PrefsStore::at_path(dir.join("prefs.json"));
 
-        // Missing file loads as defaults.
         let initial = store.load().unwrap();
         assert_eq!(initial, UserPrefs::default());
 
@@ -112,7 +105,6 @@ mod tests {
         );
         assert_eq!(loaded.reasoning_effort, Some(ReasoningEffort::High));
 
-        // Resetting effort to default (None) persists cleanly.
         let mut updated = loaded;
         updated.reasoning_effort = None;
         store.save(&updated).unwrap();

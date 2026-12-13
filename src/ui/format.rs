@@ -1,4 +1,3 @@
-/// Format a millisecond duration as a human-readable string.
 pub(super) fn format_duration_ms(ms: u64) -> String {
     if ms < 1_000 {
         format!("{ms}ms")
@@ -10,7 +9,6 @@ pub(super) fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-/// Truncate a string to at most `max_chars` characters, adding an ellipsis.
 pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
     if trimmed.chars().count() <= max_chars {
@@ -21,7 +19,6 @@ pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Suggest a remediation hint for common error messages.
 pub(super) fn suggest_error_remediation(err: &str) -> Option<&'static str> {
     let lower = err.to_ascii_lowercase();
     if lower.contains("session") {

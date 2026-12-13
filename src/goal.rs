@@ -13,8 +13,6 @@ pub enum GoalOutcome {
     MaxIterationsReached,
 }
 
-/// Parses `<GOAL_COMPLETE>...</GOAL_COMPLETE>` or `<GOAL_BLOCKED>...</GOAL_BLOCKED>`
-/// from an assistant message (case-insensitive tag names, multiline body supported).
 pub fn parse_goal_signal(text: &str) -> Option<GoalSignal> {
     if let Some(body) = extract_tag(text, "GOAL_COMPLETE") {
         return Some(GoalSignal::Complete(body));
@@ -36,7 +34,6 @@ fn extract_tag(text: &str, tag: &str) -> Option<String> {
         let body = text[content_start..content_start + rel_end].trim();
         Some(body.to_string())
     } else {
-        // Handle unclosed tag gracefully by taking the remainder of the text.
         let body = text[content_start..].trim();
         Some(body.to_string())
     }

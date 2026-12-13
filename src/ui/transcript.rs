@@ -22,7 +22,6 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     app.jump_pill_area = None;
     app.collapsible_header_rows.clear();
 
-    // Dedicated empty-state welcome card when no conversation has started yet.
     if app.transcript.is_empty()
         && app.streaming_content.is_empty()
         && app.streaming_reasoning.is_empty()
@@ -53,7 +52,6 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         palette,
     );
 
-    // Recompute search match rows when search is active.
     if app.search.active && !app.search.query.is_empty() {
         let needle = app.search.query.to_ascii_lowercase();
         let mut rows = Vec::new();
@@ -115,7 +113,6 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     let view_start = scroll_offset as usize;
     let view_end = view_start + visible_height as usize;
 
-    // Record screen Y positions of visible collapsible headers for click-to-toggle.
     for &(visual_row, item_idx) in &app.transcript_cache.collapsible_rows {
         if visual_row >= view_start && visual_row < view_end {
             let screen_y = inner.y + (visual_row - view_start) as u16;
@@ -146,8 +143,6 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         .scroll((local_scroll, 0));
     frame.render_widget(scrolled, area);
 
-    // Extend shaded band backgrounds (user messages and tool results) edge-to-edge across
-    // the full transcript width without trailing-space padding that can trigger extra wrapped rows.
     {
         let buf = frame.buffer_mut();
         for y in inner.y..inner.y + inner.height {
@@ -165,7 +160,6 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         }
     }
 
-    // Snapshot visible transcript cells only when mouse selection is active.
     app.transcript_area = inner;
     if let Some(sel) = app.selection {
         let buf = frame.buffer_mut();
@@ -199,7 +193,6 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
             .end_symbol(None);
         frame.render_stateful_widget(scrollbar, inner, &mut scrollbar_state);
 
-        // Floating "Jump to bottom" indicator when scrolled up.
         if matches!(app.scroll_state, ScrollState::Manual(_))
             && inner.width >= 20
             && inner.height >= 2

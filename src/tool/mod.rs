@@ -19,8 +19,6 @@ pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";
 pub const MAX_TIMEOUT_SECS: u64 = 300;
 
-/// Discriminant for the two harness tools (`bash` vs `execute_code`).
-/// Defaults to `ExecuteCode` so older saved sessions deserialize cleanly.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolKind {
     Bash,
@@ -45,7 +43,6 @@ impl ToolKind {
     }
 }
 
-/// Arguments accepted by the `bash` tool.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BashArgs {
     #[serde(alias = "code")]
@@ -54,7 +51,6 @@ pub struct BashArgs {
     pub timeout_secs: Option<u64>,
 }
 
-/// Arguments accepted by the `execute_code` (Python 3) tool.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ExecuteCodeArgs {
     #[serde(alias = "command")]
@@ -63,7 +59,6 @@ pub struct ExecuteCodeArgs {
     pub timeout_secs: Option<u64>,
 }
 
-/// Structured output returned from executing a tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOutput {
     pub exit_code: Option<i32>,
@@ -73,7 +68,6 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    /// Formats the execution result for the LLM `tool` message.
     pub fn format_for_llm(&self) -> String {
         let mut out = String::new();
         if self.timed_out {
@@ -106,7 +100,6 @@ impl ToolOutput {
     }
 }
 
-/// Returns the OpenAI function-calling schemas for both harness tools (`bash` + `execute_code`).
 pub fn tool_definitions() -> Vec<ToolDefinition> {
     vec![bash_tool_definition(), execute_code_tool_definition()]
 }
@@ -165,7 +158,6 @@ pub fn execute_code_tool_definition() -> ToolDefinition {
     }
 }
 
-/// Truncates `text` to at most `max_bytes` using head + tail preservation on valid UTF-8 boundaries.
 pub fn truncate_output(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();

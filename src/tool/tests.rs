@@ -62,7 +62,6 @@ async fn python_session_persists_state_and_recovers_after_timeout() {
     assert_eq!(r2.exit_code, Some(0));
     assert_eq!(r2.stdout.trim(), "42");
 
-    // Timeout kills worker; next call spawns a fresh worker cleanly.
     let r3 = session
         .execute("import time; time.sleep(5)", 1, 4096)
         .await

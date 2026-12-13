@@ -192,7 +192,6 @@ fn copy_to_clipboard(text: &str) -> Result<()> {
     Err(last_err.unwrap_or_else(|| anyhow!("No clipboard utility available")))
 }
 
-/// Extracts the content of the last fenced code block (` ```...``` `) from markdown text.
 fn extract_last_code_block(markdown: &str) -> Option<String> {
     let mut in_block = false;
     let mut current: Vec<&str> = Vec::new();

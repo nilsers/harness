@@ -15,9 +15,6 @@ use table::{
     is_table_row, is_table_separator, parse_table_alignments, render_table, split_table_row,
 };
 
-/// Renders Markdown text into styled `ratatui` `Line<'static>`s.
-/// Supports headings, bold, italic, strikethrough, inline code, links,
-/// fenced code blocks, unordered/ordered lists, blockquotes, and horizontal rules.
 pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut in_code_block = false;
@@ -31,7 +28,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
         let line_text = raw_lines[idx];
         let trimmed_start = line_text.trim_start();
 
-        // Fenced code blocks (```lang ... ```)
         if let Some(after_fence) = trimmed_start.strip_prefix("```") {
             if in_code_block {
                 flush_code_block(
@@ -59,7 +55,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             continue;
         }
 
-        // GFM pipe tables (header row + separator row + 0..N body rows)
         if idx + 1 < raw_lines.len()
             && is_table_row(trimmed_start)
             && is_table_separator(raw_lines[idx + 1].trim())
@@ -91,7 +86,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
         let indent_len = line_text.len() - trimmed_start.len();
         let spaces = " ".repeat(indent_len);
 
-        // Horizontal rule (---, ***, ___)
         if is_horizontal_rule(trimmed) {
             let rule_len = (width as usize).clamp(16, 60);
             lines.push(Line::from(Span::styled(
@@ -101,7 +95,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             continue;
         }
 
-        // Headings (# .. ####)
         if let Some(rest) = trimmed_start
             .strip_prefix("#### ")
             .or_else(|| trimmed_start.strip_prefix("### "))
@@ -121,7 +114,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             continue;
         }
 
-        // Blockquote (> ...)
         if let Some(content) = trimmed_start.strip_prefix("> ") {
             let mut spans = vec![Span::styled(
                 format!("{spaces}▎ "),
@@ -133,7 +125,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             continue;
         }
 
-        // Unordered list (- , * , + )
         if let Some(content) = trimmed_start
             .strip_prefix("- ")
             .or_else(|| trimmed_start.strip_prefix("* "))
@@ -148,7 +139,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             continue;
         }
 
-        // Ordered list (1. , 2. , ...)
         if let Some((num, content)) = split_ordered_list(trimmed_start) {
             let mut spans = vec![Span::styled(
                 format!("{spaces}{num}. "),
@@ -159,7 +149,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             continue;
         }
 
-        // Regular paragraph line with inline markdown
         let mut spans = Vec::new();
         if !spaces.is_empty() {
             spans.push(Span::raw(spaces));
@@ -168,7 +157,6 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
         lines.push(Line::from(spans));
     }
 
-    // Flush unclosed code block (common during live streaming)
     if in_code_block {
         flush_code_block(
             &mut lines,
@@ -194,7 +182,6 @@ fn flush_code_block(
     let label = if lang.is_empty() { "code" } else { lang };
     let chrome_style = Style::default().add_modifier(Modifier::DIM);
     let box_width = (width as usize).clamp(20, 76);
-    // "┌─ [" (4) + label + "] " (2)
     let header_used = 6 + label.chars().count();
     let top_dashes = box_width.saturating_sub(header_used).max(4);
     lines.push(Line::from(vec![

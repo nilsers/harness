@@ -28,7 +28,6 @@ pub enum ApprovalDecision {
     ApproveAll,
 }
 
-/// Execution mode for the agent (mutually exclusive — illegal combinations are unrepresentable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExecutionMode {
@@ -47,7 +46,6 @@ impl ExecutionMode {
     }
 }
 
-/// Shared execution mode backed by an atomic u8, usable across threads.
 #[derive(Debug, Clone)]
 pub struct SharedExecutionMode(Arc<AtomicU8>);
 
@@ -107,7 +105,6 @@ pub enum AgentEvent {
         kind: ToolKind,
         command: String,
     },
-    /// A tool call was blocked in Plan Mode (read-only).
     ToolBlockedInPlanMode {
         kind: ToolKind,
         command: String,
@@ -151,7 +148,6 @@ pub struct Agent<C: LlmClient> {
     pub(super) cumulative_tokens: u64,
     pub(super) stream: bool,
     pub(super) mode: SharedExecutionMode,
-    /// Pre-plan mode (Auto or Confirm) — restored when exiting Plan Mode.
     pre_plan_mode: ExecutionMode,
 }
 
@@ -182,7 +178,6 @@ impl<C: LlmClient> Agent<C> {
         }
     }
 
-    /// Enters Plan Mode, saving the current mode as `pre_plan_mode`.
     pub fn enter_plan_mode(&mut self) {
         if !self.mode.is_plan() {
             self.pre_plan_mode = self.mode.get();
@@ -190,15 +185,12 @@ impl<C: LlmClient> Agent<C> {
         self.mode.set(ExecutionMode::Plan);
     }
 
-    /// Exits Plan Mode, restoring the saved `pre_plan_mode`.
-    /// Returns the restored mode.
     pub fn exit_plan_mode(&mut self) -> ExecutionMode {
         let restored = self.pre_plan_mode;
         self.mode.set(restored);
         restored
     }
 
-    /// Returns the current execution mode.
     pub fn execution_mode(&self) -> ExecutionMode {
         self.mode.get()
     }
@@ -211,23 +203,17 @@ impl<C: LlmClient> Agent<C> {
         self.compact_message_count = 0;
     }
 
-    /// Checks whether the conversation needs compaction based on token budget or message count.
     fn needs_compaction(&self) -> bool {
-        // Token-based compaction (primary, always on by default at 32K)
         let token_triggered =
             self.compact_tokens > 0 && self.cumulative_tokens >= self.compact_tokens;
-        // Message count fallback (only when token budget is disabled via 0)
         let message_triggered = self.compact_tokens == 0
             && self.compact_message_count > 0
             && self.messages.len() >= self.compact_message_count;
         token_triggered || message_triggered
     }
 
-    /// Version of `needs_compaction` that accepts runtime compact thresholds (used by goal mode).
     fn needs_compaction_helper(&self, compact_tokens: u64, compact_message_count: usize) -> bool {
-        // Token-based compaction (primary, always on by default at 32K)
         let token_triggered = compact_tokens > 0 && self.cumulative_tokens >= compact_tokens;
-        // Message count fallback (only when token budget is disabled via 0)
         let message_triggered = compact_tokens == 0
             && compact_message_count > 0
             && self.messages.len() >= compact_message_count;
@@ -262,18 +248,14 @@ impl<C: LlmClient> Agent<C> {
         &self.messages
     }
 
-    /// Returns the estimated token count for the system prompt (base + AGENTS.md).
     pub fn system_prompt_tokens(&self) -> u64 {
         compaction::estimate_message_tokens(&Message::system(self.system_prompt.clone()))
     }
 
-    /// Returns the raw system prompt text (base + AGENTS.md).
     pub fn system_prompt_text(&self) -> &str {
         &self.system_prompt
     }
 
-    /// Restores saved conversation messages, ensuring a system prompt is present and
-    /// repairing any dangling `tool_calls` so the restored history is API-valid.
     pub fn load_messages(&mut self, messages: Vec<Message>) {
         self.python.reset();
         if messages.is_empty() {
@@ -288,8 +270,6 @@ impl<C: LlmClient> Agent<C> {
         self.repair_dangling_tool_calls();
     }
 
-    /// If a previous turn was cancelled mid-tool-call, ensure every assistant `tool_call`
-    /// has a matching `tool` response so OpenAI-compatible APIs accept the next request.
     pub fn repair_dangling_tool_calls(&mut self) {
         let missing_ids: Vec<String> = match self.messages.last() {
             Some(last) if last.role == "assistant" => last
@@ -313,7 +293,6 @@ impl<C: LlmClient> Agent<C> {
         let _ = events.send(AgentEvent::TurnFinished);
     }
 
-    /// Summarizes older interactive conversation messages to keep context within limits.
     pub async fn compact_conversation(
         &mut self,
         events: &mpsc::UnboundedSender<AgentEvent>,

@@ -11,7 +11,6 @@ use crate::guardrails::sensitive_env_vars_to_scrub;
 
 use super::{truncate_output, ToolOutput, MAX_TIMEOUT_SECS};
 
-/// Execution options for `bash -c` subprocesses.
 pub struct BashExecOptions {
     pub timeout_secs: u64,
     pub max_output_bytes: usize,
@@ -19,7 +18,6 @@ pub struct BashExecOptions {
     pub chunk_tx: Option<mpsc::UnboundedSender<String>>,
 }
 
-/// Executes a shell command via `bash -c` inside `workdir` with custom options.
 pub async fn execute_bash_with_options(
     command: &str,
     workdir: &Path,
@@ -37,7 +35,6 @@ pub async fn execute_bash_with_options(
     .await
 }
 
-/// Executes a shell command via `bash -c` inside `workdir`, enforcing `timeout_secs` and output truncation.
 #[cfg(test)]
 pub async fn execute_bash(
     command: &str,
@@ -57,7 +54,6 @@ pub async fn execute_bash(
     .await
 }
 
-/// Executes ephemeral Python 3 code via `python3 -c`.
 #[cfg(test)]
 pub async fn execute_code(
     code: &str,
@@ -83,7 +79,6 @@ pub(super) fn configure_sandboxed_command(cmd: &mut Command) {
     }
     #[cfg(unix)]
     {
-        // Place the child in its own process group so timeouts/cancels can kill grandchildren too.
         cmd.process_group(0);
     }
 }
@@ -91,7 +86,6 @@ pub(super) fn configure_sandboxed_command(cmd: &mut Command) {
 pub(super) async fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        // Send SIGKILL to the entire process group (-pgid).
         let _ = std::process::Command::new("kill")
             .args(["-KILL", &format!("-{pid}")])
             .stdout(Stdio::null())
@@ -102,8 +96,6 @@ pub(super) async fn kill_process_group(child: &mut Child) {
     let _ = child.wait().await;
 }
 
-/// Reads from `reader` using bounded memory (`O(max_bytes)`), preserving head + tail
-/// on valid UTF-8 boundaries when the stream exceeds `max_bytes`.
 async fn read_bounded_output<R: AsyncRead + Unpin>(
     mut reader: R,
     max_bytes: usize,

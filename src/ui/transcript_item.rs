@@ -43,8 +43,6 @@ pub(super) fn append_transcript_item(
             for (idx, l) in user_lines.iter().enumerate() {
                 let left = format!("  {l}");
                 let left_w = Span::raw(left.as_str()).width();
-                // Reserve 2 right-padding cols so `[HH:MM]` sits cleanly inside the right edge
-                // without trailing spaces that could wrap onto an extra line.
                 let right_margin = 2usize;
                 if idx == 0
                     && !ts_label.is_empty()
@@ -203,7 +201,6 @@ pub(super) fn append_transcript_item(
 
             if !expand_details {
                 if headline.is_read && is_ok {
-                    // Clean single-line read band (Ctrl+E expands raw contents).
                 } else if let Some(summary_text) = summary.as_deref() {
                     let summary_style = if is_ok {
                         band_style.fg(palette.green)
@@ -267,7 +264,6 @@ pub(super) fn append_transcript_item(
                     }
                 }
             } else {
-                // Expanded: show full command (if multi-line) and all output lines inside the band.
                 if command.lines().count() > 1 {
                     for cmd_line in command.lines() {
                         lines.push(
@@ -439,13 +435,10 @@ pub(super) struct ToolHeadline {
     pub is_read: bool,
 }
 
-/// Returns `true` when `command` is a simple file-read command (`sed -n`, `head`, `cat`, `nl`).
 pub fn is_read_tool_command(kind: ToolKind, command: &str) -> bool {
     parse_tool_headline(kind, command).is_read
 }
 
-/// Parses a tool invocation into a compact `(verb, target, optional_range)` headline
-/// suitable for single-line shaded tool bands (e.g. `read  ~/repo/src/main.rs:1-60`).
 pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline {
     let trimmed = command.trim();
     if kind == ToolKind::ExecuteCode {
@@ -462,10 +455,8 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
         };
     }
 
-    // Strip a redundant leading `cd <dir> && ` prefix (common when LLMs anchor commands).
     let effective = strip_leading_cd(trimmed);
 
-    // Single-line, non-piped, non-chained commands can be parsed cleanly into semantic verbs.
     let is_simple = !effective.contains('\n')
         && !effective.contains('|')
         && !effective.contains("&&")
@@ -475,7 +466,6 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
     if is_simple {
         let tokens: Vec<&str> = effective.split_whitespace().collect();
         if let Some(&first) = tokens.first() {
-            // `sed -n '1,60p' <file>` -> `read  <file>:1-60`
             if first == "sed" && tokens.len() == 4 && tokens[1] == "-n" {
                 let expr = tokens[2].trim_matches(['\'', '"']);
                 if let Some(range_raw) = expr.strip_suffix('p') {
@@ -494,7 +484,6 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
                     }
                 }
             }
-            // `head -n <N> <file>` -> `read  <file>:1-<N>`
             if first == "head" && tokens.len() == 4 && tokens[1] == "-n" {
                 if let Ok(n) = tokens[2].parse::<u64>() {
                     return ToolHeadline {
@@ -505,7 +494,6 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
                     };
                 }
             }
-            // `cat <file>` or `nl -ba <file>` -> `read  <file>`
             if first == "cat" && tokens.len() == 2 && !tokens[1].starts_with('-') {
                 return ToolHeadline {
                     verb: "read",
@@ -522,7 +510,6 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
                     is_read: true,
                 };
             }
-            // `rg ...` / `grep ...` -> `search  ...`
             if matches!(first, "rg" | "grep" | "egrep" | "fgrep") && tokens.len() >= 2 {
                 return ToolHeadline {
                     verb: "search",
@@ -531,7 +518,6 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
                     is_read: false,
                 };
             }
-            // `ls ...` / `fd ...` / `tree ...` -> `list  ...`
             if matches!(first, "ls" | "fd" | "tree") {
                 return ToolHeadline {
                     verb: "list",
@@ -544,7 +530,6 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
                     is_read: false,
                 };
             }
-            // `harness run <comp> ...` -> `run  <comp> ...`
             if (first == "harness" || first.ends_with("/harness"))
                 && tokens.get(1) == Some(&"run")
                 && tokens.len() >= 3
@@ -556,7 +541,6 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
                     is_read: false,
                 };
             }
-            // `git ...` / `cargo ...`
             if first == "git" && tokens.len() >= 2 {
                 return ToolHeadline {
                     verb: "git",

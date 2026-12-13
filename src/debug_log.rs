@@ -19,8 +19,6 @@ fn logger_slot() -> &'static Mutex<Option<DebugLogger>> {
     LOGGER.get_or_init(|| Mutex::new(None))
 }
 
-/// Computes the default debug log path (`~/.harness/logs/debug-<epoch>-<pid>.log`,
-/// falling back to the system temp directory if `HOME` is unset).
 pub fn default_log_path() -> PathBuf {
     let base = std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join(".harness").join("logs"))
@@ -33,14 +31,10 @@ pub fn default_log_path() -> PathBuf {
     base.join(format!("debug-{ts}-{pid}.log"))
 }
 
-/// Opens `path` for debug logging (creating parent dirs as needed) and enables debug mode.
 pub fn init(path: PathBuf) -> Result<PathBuf> {
     enable(Some(path))
 }
 
-/// Enables debug logging.
-/// - If `custom_path` is `Some`, opens that path (replacing any previous file).
-/// - If `custom_path` is `None`, reuses the already-opened file or creates a default one.
 pub fn enable(custom_path: Option<PathBuf>) -> Result<PathBuf> {
     let mut guard = logger_slot().lock().unwrap_or_else(|e| e.into_inner());
 
@@ -79,7 +73,6 @@ pub fn enable(custom_path: Option<PathBuf>) -> Result<PathBuf> {
     Ok(need_open)
 }
 
-/// Disables debug logging (retaining the log file path so re-enabling appends cleanly).
 pub fn disable() {
     if is_enabled() {
         log("debug", "Debug mode disabled");
@@ -87,12 +80,10 @@ pub fn disable() {
     ENABLED.store(false, Ordering::Relaxed);
 }
 
-/// Returns `true` if debug logging is currently enabled (lock-free).
 pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// Returns the active debug log file path, if debug mode is currently enabled.
 pub fn log_path() -> Option<PathBuf> {
     if !is_enabled() {
         return None;
@@ -103,8 +94,6 @@ pub fn log_path() -> Option<PathBuf> {
         .and_then(|g| g.as_ref().map(|l| l.path.clone()))
 }
 
-/// Writes a single timestamped log line (`[UTC] [category] message`) and flushes.
-/// No-op when debug mode is disabled.
 pub fn log(category: &str, message: &str) {
     if !is_enabled() {
         return;
@@ -116,8 +105,6 @@ pub fn log(category: &str, message: &str) {
     }
 }
 
-/// Writes a timestamped log header followed by a fenced multi-line body and flushes.
-/// No-op when debug mode is disabled.
 pub fn log_block(category: &str, header: &str, body: &str) {
     if !is_enabled() {
         return;
@@ -144,7 +131,6 @@ fn write_entry(writer: &mut BufWriter<File>, category: &str, header: &str, body:
     let _ = writer.flush();
 }
 
-/// Formats current UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ` without external date crates.
 fn format_timestamp_utc() -> String {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -161,7 +147,6 @@ fn format_epoch_utc(secs: u64, millis: u32) -> String {
     let min = (rem % 3_600) / 60;
     let sec = rem % 60;
 
-    // Howard Hinnant's civil-from-days algorithm (days since 1970-01-01).
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -176,7 +161,6 @@ fn format_epoch_utc(secs: u64, millis: u32) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
 }
 
-/// Helper for tests or standalone file writes to verify formatting without touching global state.
 #[cfg(test)]
 fn write_entry_to_path(path: &std::path::Path, category: &str, header: &str, body: Option<&str>) {
     let file = OpenOptions::new()
@@ -194,9 +178,7 @@ mod tests {
 
     #[test]
     fn formats_utc_epoch_accurately() {
-        // 1970-01-01T00:00:00.000Z
         assert_eq!(format_epoch_utc(0, 0), "1970-01-01T00:00:00.000Z");
-        // 2026-01-01T12:34:56.789Z = 1767270896
         assert_eq!(
             format_epoch_utc(1_767_270_896, 789),
             "2026-01-01T12:34:56.789Z"

@@ -11,7 +11,6 @@ use crate::tool::{truncate_output, ToolOutput};
 
 static LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Built-in output filters for common software-building tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BuiltinFilter {
@@ -21,21 +20,18 @@ pub enum BuiltinFilter {
     GoTest,
 }
 
-/// Filter specification attached to a component or matched against a `bash` command.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum FilterSpec {
-    /// Pass raw output through unchanged (standard `ToolOutput::format_for_llm`).
     #[default]
     None,
-    /// Use one of the built-in Rust filters.
-    Builtin { name: BuiltinFilter },
-    /// On exit code 0, return a single summary line; on failure, return full output.
+    Builtin {
+        name: BuiltinFilter,
+    },
     SummaryOnly {
         #[serde(default)]
         on_pass: Option<String>,
     },
-    /// Run a user-supplied executable script (JSON on stdin -> filtered text or JSON on stdout).
     Script {
         path: PathBuf,
         #[serde(default = "default_script_timeout_secs")]
@@ -47,18 +43,13 @@ fn default_script_timeout_secs() -> u64 {
     3
 }
 
-/// Result of applying an output filter to raw tool execution output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilteredOutput {
-    /// Compact output intended for the LLM `tool` message.
     pub llm_text: String,
-    /// Optional one-line summary badge (useful for CLI/TUI).
     pub summary: Option<String>,
-    /// Optional path where full raw output was saved for inspection.
     pub raw_log_path: Option<PathBuf>,
 }
 
-/// JSON payload written to an external filter script's stdin.
 #[derive(Debug, Serialize)]
 struct ScriptFilterInput<'a> {
     command: &'a str,
@@ -68,7 +59,6 @@ struct ScriptFilterInput<'a> {
     stderr: &'a str,
 }
 
-/// Optional JSON payload parsed from an external filter script's stdout.
 #[derive(Debug, Deserialize)]
 struct ScriptFilterOutput {
     llm_text: String,
@@ -76,7 +66,6 @@ struct ScriptFilterOutput {
     summary: Option<String>,
 }
 
-/// Applies `spec` to `raw` output and caps `llm_text` to `max_output_bytes`.
 pub async fn apply_filter(
     spec: &FilterSpec,
     command: &str,
@@ -195,9 +184,6 @@ fn filter_summary_only(raw: &ToolOutput, on_pass: Option<&str>) -> FilteredOutpu
     }
 }
 
-/// Parses `cargo test` output (including multi-binary suites and doc-tests).
-/// On pass: emits only aggregate counts.
-/// On fail: emits aggregate counts + full failure blocks (or compiler errors if compilation failed).
 pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
     let mut total_passed: u64 = 0;
     let mut total_failed: u64 = 0;
@@ -224,7 +210,6 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
         };
     }
 
-    // Compilation failure or panic before any test result lines were printed.
     if suites == 0 {
         if is_success(raw) {
             let summary = "[cargo-test] PASS: 0 tests run".to_string();
@@ -237,7 +222,6 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
         return filter_rustc_diagnostics(command, raw);
     }
 
-    // One or more test failures (or timeout/signal after some suites finished).
     let status = format_status_header(raw);
     let summary = format!(
         "[cargo-test] FAIL: {total_passed} passed, {total_failed} failed, {total_ignored} ignored ({suites} suite(s))"
@@ -253,7 +237,6 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
             out.push('\n');
         }
     } else {
-        // Fallback: include non-noise lines from stderr/stdout if failure blocks weren't found.
         let diag = extract_rustc_diagnostics(&raw.stderr);
         if !diag.is_empty() {
             out.push_str("\n--- errors ---\n");
@@ -280,8 +263,6 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
     }
 }
 
-/// Parses a line like:
-/// `test result: ok. 92 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.08s`
 fn parse_cargo_test_result_line(line: &str) -> Option<(u64, u64, u64)> {
     let trimmed = line.trim();
     if !trimmed.starts_with("test result:") {
@@ -311,8 +292,6 @@ fn parse_cargo_test_result_line(line: &str) -> Option<(u64, u64, u64)> {
     Some((passed?, failed?, ignored))
 }
 
-/// Extracts all `failures:` sections from `cargo test` stdout (both detailed failure stdout
-/// blocks and the list of failed test names).
 fn extract_cargo_test_failures(stdout: &str) -> String {
     let mut collected = String::new();
     let mut in_failures = false;
@@ -341,8 +320,6 @@ fn extract_cargo_test_failures(stdout: &str) -> String {
     collected.trim().to_string()
 }
 
-/// Filters `cargo clippy` / `cargo check` / `cargo build` / rustc compiler output.
-/// Strips `Compiling`/`Checking`/`Finished` chatter; keeps full diagnostic blocks on failure.
 pub fn filter_rustc_diagnostics(command: &str, raw: &ToolOutput) -> FilteredOutput {
     let warning_count = raw
         .stderr
@@ -420,7 +397,6 @@ fn extract_rustc_diagnostics(stderr: &str) -> String {
     kept.join("\n").trim().to_string()
 }
 
-/// Filters `pytest` output: summary line on pass, summary + FAILURES/ERRORS sections on fail.
 pub fn filter_pytest(command: &str, raw: &ToolOutput) -> FilteredOutput {
     let combined = if raw.stderr.is_empty() {
         raw.stdout.clone()
@@ -502,7 +478,6 @@ fn extract_pytest_failures(output: &str) -> String {
     kept.join("\n").trim().to_string()
 }
 
-/// Filters `go test` output: package count summary on pass, failing test blocks on fail.
 pub fn filter_go_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
     let mut ok_pkgs = 0usize;
     let mut fail_pkgs = 0usize;
@@ -581,8 +556,6 @@ fn extract_go_test_failures(stdout: &str) -> String {
     kept.join("\n").trim().to_string()
 }
 
-/// Runs a user-defined filter script with JSON on stdin and reads filtered output from stdout.
-/// Returns `None` on any error or timeout so callers gracefully fall back to raw output.
 async fn run_script_filter(
     script_path: &Path,
     timeout_secs: u64,

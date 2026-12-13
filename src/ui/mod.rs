@@ -300,8 +300,6 @@ fn input_prefix(app: &App) -> &'static str {
     }
 }
 
-/// Splits `input` into wrapped visual lines of at most `width` chars, preserving explicit `\n`.
-/// Returns `(line_text, start_char_idx, end_char_idx)` for each visual row.
 pub(crate) fn compute_visual_input_lines(input: &str, width: usize) -> Vec<(String, usize, usize)> {
     let width = width.max(1);
     let mut rows: Vec<(String, usize, usize)> = Vec::new();
@@ -375,15 +373,12 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let total_chars = app.input.chars().count();
     let cursor = app.cursor.min(total_chars);
 
-    // Locate cursor (row, col) among visual lines.
     let mut cursor_row = visual_lines.len().saturating_sub(1);
     let mut cursor_col = 0usize;
     for (idx, (_, start, end)) in visual_lines.iter().enumerate() {
         if cursor >= *start && cursor <= *end {
             cursor_row = idx;
             cursor_col = cursor - *start;
-            // If cursor sits right at a soft-wrap boundary and there is a next wrapped row
-            // starting at the same char index, place it on the start of the next row.
             if cursor_col == available
                 && idx + 1 < visual_lines.len()
                 && visual_lines[idx + 1].1 == cursor
@@ -485,7 +480,6 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    // Line 1: ~/path/to/repo (branch)  [right-aligned GOAL if active]
     let short_wd = shorten_home(&app.workdir_display);
     let branch_part = app
         .git_branch
@@ -517,7 +511,6 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
     }
     frame.render_widget(Paragraph::new(Line::from(line1_spans)), rows[0]);
 
-    // Line 2: Context-aware shortcuts during modals/special modes, otherwise quiet telemetry bar.
     let mut modal_spans: Vec<Span<'static>> = Vec::new();
     if app.effort_selection.is_some() {
         push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.blue));
@@ -579,9 +572,6 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         return;
     }
 
-    // Quiet telemetry line:
-    // Left:  ↑3.4k ↓497 1.5%/96k (auto)
-    // Right: Qwen3.6-35B-A3B-MLX-8bit • medium
     let mode_tag = match app.mode {
         ExecutionMode::Auto => "(auto)",
         ExecutionMode::Confirm => "(confirm)",
@@ -635,7 +625,6 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         ));
     }
 
-    // Right side: model • effort (and subtle mlx tag if local MLX)
     let mut right_parts = vec![app.model.clone()];
     if let Some(effort) = app.reasoning_effort {
         right_parts.push(effort.as_str().to_string());

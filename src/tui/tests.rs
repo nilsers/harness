@@ -249,7 +249,6 @@ fn extracts_last_code_block_and_strips_selection_gutters() {
     assert_eq!(lbl, "last code block");
     assert_eq!(code, "fn main() {\n    println!(\"hi\");\n}");
 
-    // Full-line selection starting at column 0 strips `  │ ` and `│ ` gutters.
     app.transcript_area = Rect::new(1, 2, 16, 2);
     app.visible_cells = vec![
         "  │ let a = 1;  ".chars().map(|c| c.to_string()).collect(),

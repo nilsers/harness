@@ -162,7 +162,6 @@ fn highlights_selected_transcript_cells_and_populates_visible_cells() {
     app.transcript.clear();
     app.transcript
         .push(TranscriptItem::Assistant("Select me".to_string()));
-    // Borderless transcript starts at (x=0, y=0); "Select me" is on y=0.
     app.selection = Some(MouseSelection {
         anchor: (0, 0),
         focus: (5, 0),
@@ -274,7 +273,6 @@ fn manual_scroll_stays_pinned_when_new_items_arrive() {
         .unwrap();
     assert!(app.max_scroll > 0);
 
-    // User scrolls all the way to the top.
     app.scroll_state = ScrollState::Manual(0);
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
@@ -282,7 +280,6 @@ fn manual_scroll_stays_pinned_when_new_items_arrive() {
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("TOP_SENTINEL_LINE"));
 
-    // New output arrives while the agent is working.
     app.transcript
         .push(TranscriptItem::Assistant("NEW_BOTTOM_MESSAGE".to_string()));
     terminal
@@ -378,10 +375,8 @@ fn renders_typed_input_and_positions_cursor() {
         rendered.contains(" hello world"),
         "Expected typed input to be visible in input box:\n{rendered}"
     );
-    // Open-sided input: prefix " " is 1 col, "hello world" is 11 chars.
     let cursor = terminal.get_cursor_position().unwrap();
     assert_eq!(cursor.x, 1 + 11);
-    // Layout: transcript(7) + input(3: top rule y=7, inner y=8, bottom rule y=9) + footer(2: y=10..=11).
     assert_eq!(cursor.y, 8);
 }
 
@@ -397,8 +392,6 @@ fn renders_wrapped_long_input_around_cursor() {
     app.input = "abcdefghijklmnopqrstuvwxyz".to_string();
     app.cursor = app.input.chars().count();
 
-    // Width 20 -> open-sided -> prefix " " takes 1 -> 19 columns available for text.
-    // 26 chars wrap into 2 visual lines: "abcdefghijklmnopqrs" (19) and "tuvwxyz" (7).
     let backend = TestBackend::new(20, 12);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
@@ -412,7 +405,6 @@ fn renders_wrapped_long_input_around_cursor() {
     );
     let cursor = terminal.get_cursor_position().unwrap();
     assert_eq!(cursor.x, 1 + 7);
-    // Input height is 4 (top rule y=6, line 0 y=7, line 1 y=8, bottom rule y=9), footer y=10..=11.
     assert_eq!(cursor.y, 8);
 }
 
@@ -694,7 +686,6 @@ fn renders_explicit_multiline_input_and_positions_cursor() {
     assert!(rendered.contains(" line one"));
     assert!(rendered.contains("line two"));
     let cursor = terminal.get_cursor_position().unwrap();
-    // 2 lines -> open-sided input height 4 (y=10..=13), line 1 is y=12, "line two" is 8 chars after " " (x=1).
     assert_eq!(cursor.x, 1 + 8);
     assert_eq!(cursor.y, 12);
 }
@@ -721,7 +712,6 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
     assert_eq!(app.transcript_cache.items_rendered, 2);
     assert_eq!(app.transcript_cache.streaming_renders, 0);
 
-    // Typing / redrawing while idle reuses cached committed lines without re-parsing.
     app.input.push('x');
     app.cursor = 1;
     terminal
@@ -729,7 +719,6 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
         .unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 2);
 
-    // Streaming only parses the streaming buffer, not committed items.
     app.status = AgentStatus::Streaming;
     app.streaming_content = "streaming **chunk**".to_string();
     terminal
@@ -738,7 +727,6 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
     assert_eq!(app.transcript_cache.items_rendered, 2);
     assert_eq!(app.transcript_cache.streaming_renders, 1);
 
-    // Spinner tick / keystroke while streaming content is unchanged reuses streaming cache too.
     app.spinner_tick = 1;
     app.input.push('y');
     app.cursor = 2;
@@ -748,7 +736,6 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
     assert_eq!(app.transcript_cache.items_rendered, 2);
     assert_eq!(app.transcript_cache.streaming_renders, 1);
 
-    // Pushing a new committed item renders only that 1 new item.
     app.transcript
         .push(TranscriptItem::Assistant("second response".to_string()));
     terminal
@@ -756,27 +743,23 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
         .unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 3);
 
-    // Toggling expand_details invalidates and rebuilds all 3 items.
     app.expand_details = true;
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 6);
 
-    // Resizing width invalidates and rebuilds all 3 items.
     let mut wider = Terminal::new(TestBackend::new(100, 20)).unwrap();
     wider
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 9);
 
-    // Changing palette invalidates and rebuilds all 3 items.
     wider
         .draw(|f| render(f, &mut app, &Palette::dark()))
         .unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 12);
 
-    // Replacing transcript with same length invalidates and renders the new content.
     app.transcript = vec![
         TranscriptItem::User("replaced".to_string()),
         TranscriptItem::Assistant("fresh_one".to_string()),
@@ -812,7 +795,6 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
         .unwrap();
     assert!(app.visible_cells.is_empty());
 
-    // Activating selection populates visible_cells (borderless transcript starts at y=0, "Select me").
     app.selection = Some(MouseSelection {
         anchor: (0, 0),
         focus: (5, 0),
@@ -823,7 +805,6 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
     assert!(!app.visible_cells.is_empty());
     assert_eq!(app.extract_selection_text(app.selection.unwrap()), "Select");
 
-    // Clearing selection clears visible_cells on next frame.
     app.selection = None;
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
@@ -855,7 +836,6 @@ fn viewport_slicing_renders_committed_and_long_streaming_across_scroll_positions
 
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
 
-    // FollowBottom should show the tail of the streaming content and status line.
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
@@ -863,7 +843,6 @@ fn viewport_slicing_renders_committed_and_long_streaming_across_scroll_positions
     assert!(bottom.contains("Stream line 11▌"), "bottom:\n{bottom}");
     assert!(bottom.contains("Streaming..."), "bottom:\n{bottom}");
 
-    // Manual(0) should show the very top of the committed transcript.
     app.scroll_state = ScrollState::Manual(0);
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
@@ -1081,7 +1060,6 @@ fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
         "live tail:\n{rendered}"
     );
 
-    // Search bar matches committed transcript.
     app.search.active = true;
     app.search.query = "secret".to_string();
     terminal
@@ -1120,7 +1098,6 @@ fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
     );
     assert!(rendered.contains("[Esc] Close"));
 
-    // Narrow terminal falls back to centered session modal when sidebar is toggled.
     app.show_system_prompt_modal = false;
     app.session_sidebar = Some(crate::tui::SessionSelection::new(
         vec![crate::session::SessionSummary {
@@ -1240,7 +1217,6 @@ fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
     terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
 
     let buf = terminal.backend().buffer();
-    // Rows 0, 1, 2 must all be contiguously shaded with user_bg across all 80 cols.
     for y in 0..3u16 {
         for x in 0..80u16 {
             assert_eq!(
@@ -1250,7 +1226,6 @@ fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
             );
         }
     }
-    // Row 3 is the unshaded blank separator after the user band.
     assert_eq!(buf[(0, 3)].bg, Color::Reset);
 }
 
@@ -1283,7 +1258,6 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
     let backend = TestBackend::new(90, 20);
     let mut terminal = Terminal::new(backend).unwrap();
 
-    // Collapsed: shows 1-line summary + raw line count hint, hides `Compiling ring`
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
@@ -1298,7 +1272,6 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
         "collapsed should hide raw compiler noise:\n{collapsed}"
     );
 
-    // Expanded: shows full raw output
     app.expand_details = true;
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
@@ -1374,7 +1347,6 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
         !collapsed.contains("fn main()"),
         "collapsed read band should hide file body:\n{collapsed}"
     );
-    // Shaded tool band background (distinct from user_bg) edge-to-edge across all 90 cols.
     let buf = terminal.backend().buffer();
     assert_ne!(palette.tool_ok_bg, palette.user_bg);
     for y in 0..3u16 {
@@ -1388,7 +1360,6 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
     }
     assert_eq!(buf[(0, 3)].bg, Color::Reset);
 
-    // Expanding shows the file contents.
     app.expand_details = true;
     terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
     let expanded = buffer_to_string(&terminal);

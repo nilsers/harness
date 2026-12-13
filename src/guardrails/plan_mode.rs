@@ -1,14 +1,12 @@
 use super::PlanModeDecision;
 
 pub(super) fn classify_bash_plan_mode(lower: &str) -> PlanModeDecision {
-    // Reject output redirections (except harmless 2>/dev/null and 2>&1).
     if has_output_redirection(lower) {
         return PlanModeDecision::BlockMutation {
             reason: "Output redirection is not allowed in Plan Mode.".to_string(),
         };
     }
 
-    // Reject command substitution and backgrounding.
     if has_command_substitution_or_background(lower) {
         return PlanModeDecision::BlockMutation {
             reason:
@@ -17,7 +15,6 @@ pub(super) fn classify_bash_plan_mode(lower: &str) -> PlanModeDecision {
         };
     }
 
-    // Split the command into segments on unquoted pipes, &&, ||, ;, newlines.
     for segment in split_pipeline_segments(lower) {
         if let PlanModeDecision::BlockMutation { reason } = validate_segment(&segment) {
             return PlanModeDecision::BlockMutation { reason };
@@ -27,7 +24,6 @@ pub(super) fn classify_bash_plan_mode(lower: &str) -> PlanModeDecision {
     PlanModeDecision::AllowReadOnly
 }
 
-/// Checks if the command contains output redirection (excluding 2>/dev/null and 2>&1).
 fn has_output_redirection(lower: &str) -> bool {
     let chars: Vec<char> = lower.chars().collect();
     let mut i = 0;
@@ -61,7 +57,6 @@ fn has_output_redirection(lower: &str) -> bool {
     false
 }
 
-/// Checks if the command contains command substitution ($(...) or backticks) or backgrounding.
 fn has_command_substitution_or_background(lower: &str) -> bool {
     if lower.contains("$(") || lower.contains('`') {
         return true;
@@ -76,7 +71,6 @@ fn has_command_substitution_or_background(lower: &str) -> bool {
     false
 }
 
-/// Splits a command string into pipeline/compound segments on unquoted |, &&, ||, ;, newlines.
 fn split_pipeline_segments(lower: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let chars: Vec<char> = lower.chars().collect();
@@ -151,7 +145,6 @@ fn split_pipeline_segments(lower: &str) -> Vec<String> {
     segments
 }
 
-/// Validates a single pipeline segment against the read-only allowlist.
 fn validate_segment(segment: &str) -> PlanModeDecision {
     if segment.is_empty() {
         return PlanModeDecision::AllowReadOnly;
@@ -167,7 +160,6 @@ fn validate_segment(segment: &str) -> PlanModeDecision {
     }
 
     match leading_cmd {
-        // Filesystem/text inspection — all safe
         "ls" | "ll" | "tree" | "pwd" | "stat" | "file" | "wc" | "du" | "df" | "realpath"
         | "readlink" | "dirname" | "basename" | "which" | "type" | "whoami" | "uname" | "env"
         | "printenv" | "echo" | "printf" | "true" | "false" | "test" | "[" | "cat" | "head"
@@ -176,7 +168,6 @@ fn validate_segment(segment: &str) -> PlanModeDecision {
         | "strings" | "hexdump" | "xxd" | "od" | "shasum" | "sha256sum" | "md5" | "md5sum"
         | "cksum" => PlanModeDecision::AllowReadOnly,
 
-        // find — allowed only if no mutating primaries
         "find" => {
             const MUTATING_PRIMS: &[&str] = &[
                 "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0",
@@ -193,7 +184,6 @@ fn validate_segment(segment: &str) -> PlanModeDecision {
             }
         }
 
-        // sed — allowed only if no in-place flags
         "sed" => {
             if segment.contains("-i") || segment.contains("--in-place") {
                 PlanModeDecision::BlockMutation {
@@ -204,7 +194,6 @@ fn validate_segment(segment: &str) -> PlanModeDecision {
             }
         }
 
-        // awk — allowed only if no system() call or internal redirection
         "awk" => {
             if segment.contains("system(") || segment.contains(">>") || segment.contains("> ") {
                 PlanModeDecision::BlockMutation {

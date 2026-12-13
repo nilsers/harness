@@ -719,7 +719,6 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
         .split(vertical[1])[1]
 }
 
-/// Renders a scrollable modal showing the system prompt text and token breakdown.
 pub(super) fn render_system_prompt_modal(
     frame: &mut Frame,
     area: Rect,

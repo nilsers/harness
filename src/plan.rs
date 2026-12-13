@@ -1,4 +1,3 @@
-/// System prompt addendum appended during Plan Mode.
 pub const PLAN_MODE_SYSTEM_ADDENDUM: &str =
     "You are in **read-only Plan Mode**. Your task is to research and plan — \
      NOT to modify anything.\n\n\
@@ -16,7 +15,6 @@ pub const PLAN_MODE_SYSTEM_ADDENDUM: &str =
        5. Verification steps\n\
      - Ask clarifying questions when requirements are ambiguous.";
 
-/// Builds the user prompt sent when `/execute [notes]` is triggered after exiting Plan Mode.
 pub fn build_execute_plan_prompt(extra_notes: Option<&str>) -> String {
     let notes = match extra_notes {
         Some(n) if !n.trim().is_empty() => format!("\nAdditional notes: {n}"),

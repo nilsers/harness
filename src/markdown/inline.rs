@@ -3,8 +3,6 @@ use ratatui::text::Span;
 
 use crate::theme::Palette;
 
-/// Parses inline markdown (`**bold**`, `__bold__`, `*italic*`, `_italic_`, `` `code` ``,
-/// `~~strike~~`, and `[label](url)`) into styled `ratatui` `Span<'static>`s.
 pub(super) fn parse_inline_spans(
     text: &str,
     base_style: Style,
@@ -25,7 +23,6 @@ pub(super) fn parse_inline_spans(
     while i < len {
         let rest = &text[i..];
 
-        // Inline code: `...`
         if let Some(after_tick) = rest.strip_prefix('`') {
             if let Some(end_rel) = after_tick.find('`') {
                 flush_plain(&mut plain, &mut spans);
@@ -39,7 +36,6 @@ pub(super) fn parse_inline_spans(
             }
         }
 
-        // Bold: **...** or __...__
         if rest.starts_with("**") || rest.starts_with("__") {
             let delim = &rest[..2];
             if let Some(end_rel) = rest[2..].find(delim) {
@@ -57,7 +53,6 @@ pub(super) fn parse_inline_spans(
             }
         }
 
-        // Strikethrough: ~~...~~
         if let Some(after_tilde) = rest.strip_prefix("~~") {
             if let Some(end_rel) = after_tilde.find("~~") {
                 if end_rel > 0 {
@@ -74,7 +69,6 @@ pub(super) fn parse_inline_spans(
             }
         }
 
-        // Italic: *...*
         if rest.starts_with('*') && !rest.starts_with("**") {
             if let Some(end_rel) = rest[1..].find('*') {
                 let inner = &rest[1..1 + end_rel];
@@ -91,7 +85,6 @@ pub(super) fn parse_inline_spans(
             }
         }
 
-        // Italic: _..._ (only at word boundaries so snake_case_identifiers stay intact)
         if rest.starts_with('_') && !rest.starts_with("__") {
             let prev_is_word = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
             if !prev_is_word {
@@ -117,7 +110,6 @@ pub(super) fn parse_inline_spans(
             }
         }
 
-        // Link: [label](url)
         if let Some(after_open) = rest.strip_prefix('[') {
             if let Some(close_bracket) = after_open.find("](") {
                 let after_mid = &after_open[close_bracket + 2..];
@@ -143,7 +135,6 @@ pub(super) fn parse_inline_spans(
             }
         }
 
-        // Advance by one full UTF-8 char
         let ch = rest.chars().next().unwrap();
         plain.push(ch);
         i += ch.len_utf8();

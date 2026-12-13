@@ -5,11 +5,8 @@ use crate::llm::{LlmClient, Message};
 
 use super::{Agent, AgentEvent};
 
-/// Maximum bytes kept per tool output when shrinking messages for a retry summarization call.
 const SHRINK_TOOL_MAX_BYTES: usize = 2_000;
-/// Maximum bytes kept per non-system message during hard fallback trimming.
 const FALLBACK_MSG_MAX_BYTES: usize = 4_000;
-/// Minimum number of recent atomic message groups to keep during shrink/fallback.
 const MIN_RECENT_GROUPS: usize = 2;
 
 #[derive(Debug, Clone, Copy)]
@@ -20,13 +17,13 @@ pub(super) struct CompactionPolicy {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum CompactionMode<'a> {
-    /// Between user turns or manual `/compact`.
     BetweenTurns,
-    /// Mid-turn during an interactive turn; keeps the active user request so work resumes.
-    MidTurnInteractive { user_input: &'a str },
-    /// Between autonomous Goal mode iterations; `run_goal` supplies the next prompt.
-    GoalBetweenIterations { objective: &'a str },
-    /// Mid-turn during autonomous Goal mode; replaces history with system + post-compaction prompt.
+    MidTurnInteractive {
+        user_input: &'a str,
+    },
+    GoalBetweenIterations {
+        objective: &'a str,
+    },
     GoalMidTurn {
         objective: &'a str,
         verify_code: Option<&'a str>,
@@ -46,8 +43,6 @@ impl CompactionOutcome {
     }
 }
 
-/// Estimates token count for a single message using a conservative ~4 chars/token heuristic
-/// plus a small per-message framing overhead.
 pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
     let mut chars = 0usize;
     if let Some(content) = &msg.content {
@@ -63,13 +58,10 @@ pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
     (chars / 4) as u64 + 8
 }
 
-/// Estimates total token count across a slice of messages.
 pub(super) fn estimate_messages_tokens(messages: &[Message]) -> u64 {
     messages.iter().map(estimate_message_tokens).sum()
 }
 
-/// Returns true if an LLM client error looks like a context-window / prompt-too-long rejection
-/// from OpenAI-compatible, vLLM, or local MLX servers.
 pub(super) fn is_context_length_error(err: &anyhow::Error) -> bool {
     let text = format!("{err:#}").to_ascii_lowercase();
     const MARKERS: &[&str] = &[
@@ -89,7 +81,6 @@ pub(super) fn is_context_length_error(err: &anyhow::Error) -> bool {
     MARKERS.iter().any(|m| text.contains(m))
 }
 
-/// Truncates `s` on valid UTF-8 char boundaries, keeping head and tail when `s.len() > max_bytes`.
 pub(super) fn truncate_utf8_head_tail(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
@@ -127,8 +118,6 @@ fn ceil_char_boundary(s: &str, idx: usize) -> usize {
     i
 }
 
-/// Splits non-system messages into atomic API-valid groups so an `assistant` message with
-/// `tool_calls` is never separated from its matching `tool` response messages.
 fn group_messages(msgs: &[Message]) -> Vec<Vec<Message>> {
     let mut groups: Vec<Vec<Message>> = Vec::new();
     let mut i = 0;
@@ -155,9 +144,6 @@ fn group_messages(msgs: &[Message]) -> Vec<Vec<Message>> {
     groups
 }
 
-/// Produces a smaller, API-valid copy of `messages` for retrying summarization when the full
-/// history exceeded the model's context window: truncates oversized tool outputs and drops the
-/// oldest half of message groups.
 fn shrink_messages_for_summary(messages: &[Message]) -> Vec<Message> {
     let (system, rest) = match messages.split_first() {
         Some((first, tail)) if first.role == "system" => (Some(first.clone()), tail),
@@ -189,9 +175,6 @@ fn shrink_messages_for_summary(messages: &[Message]) -> Vec<Message> {
     shrunk
 }
 
-/// Deterministic sliding-window trim used only when LLM summarization fails during a reactive
-/// context-overflow recovery. Preserves the system prompt, adds a resume notice, and keeps the
-/// most recent API-valid message groups (truncating oversized payloads).
 fn fallback_trim_messages(
     system_prompt: &str,
     messages: &[Message],
@@ -296,13 +279,6 @@ impl<C: LlmClient> Agent<C> {
         token_triggered || message_triggered
     }
 
-    /// Compacts conversation history according to `mode`.
-    ///
-    /// - First attempts LLM summarization of the current messages.
-    /// - If that fails (e.g. because the history is already over the model's hard limit),
-    ///   shrinks oversized tool outputs / oldest groups and retries summarization once.
-    /// - If `allow_fallback_trim` is true and summarization still fails, performs a deterministic
-    ///   sliding-window trim so reactive overflow recovery can resume work.
     pub(super) async fn compact_with_mode(
         &mut self,
         mode: CompactionMode<'_>,

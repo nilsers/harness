@@ -1,21 +1,18 @@
 use super::CommandRisk;
 
 pub(super) fn classify_bash_risk(lower: &str) -> CommandRisk {
-    // Privilege escalation
     if contains_command_token(lower, "sudo") || contains_command_token(lower, "doas") {
         return CommandRisk::HighRisk {
             reason: "Privilege escalation (`sudo`/`doas`) detected",
         };
     }
 
-    // Destructive recursive deletes
     if is_destructive_rm(lower) {
         return CommandRisk::HighRisk {
             reason: "Destructive recursive delete (`rm -rf`) detected",
         };
     }
 
-    // Disk / filesystem formatting or raw block writes
     if contains_command_token(lower, "mkfs")
         || lower.contains("mkfs.")
         || (contains_command_token(lower, "dd") && lower.contains("of="))
@@ -25,7 +22,6 @@ pub(super) fn classify_bash_risk(lower: &str) -> CommandRisk {
         };
     }
 
-    // System power / mass kill
     if contains_command_token(lower, "shutdown")
         || contains_command_token(lower, "reboot")
         || lower.contains("kill -9 -1")
@@ -36,7 +32,6 @@ pub(super) fn classify_bash_risk(lower: &str) -> CommandRisk {
         };
     }
 
-    // Remote script piped to shell
     if (lower.contains("curl ") || lower.contains("wget "))
         && (lower.contains("| sh")
             || lower.contains("| bash")
@@ -49,7 +44,6 @@ pub(super) fn classify_bash_risk(lower: &str) -> CommandRisk {
         };
     }
 
-    // Destructive git operations
     if lower.contains("git push") && (lower.contains(" --force") || lower.contains(" -f")) {
         return CommandRisk::HighRisk {
             reason: "Force-pushing git history (`git push --force`)",
@@ -66,14 +60,12 @@ pub(super) fn classify_bash_risk(lower: &str) -> CommandRisk {
         };
     }
 
-    // Overly broad permissions changes
     if lower.contains("chmod -r 777") || lower.contains("chmod 777 /") {
         return CommandRisk::HighRisk {
             reason: "Overly permissive `chmod 777` detected",
         };
     }
 
-    // Sensitive credential / key paths
     if references_sensitive_path(lower) {
         return CommandRisk::HighRisk {
             reason: "Access to sensitive credentials or key paths detected",
@@ -95,7 +87,6 @@ pub(super) fn classify_python_risk(lower: &str) -> CommandRisk {
         };
     }
     if lower.contains("os.system(") || lower.contains("subprocess.") {
-        // Also run the bash classifier on embedded shell strings.
         if let CommandRisk::HighRisk { reason } = classify_bash_risk(lower) {
             return CommandRisk::HighRisk { reason };
         }

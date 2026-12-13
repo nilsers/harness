@@ -3,17 +3,11 @@ use ratatui::style::Color;
 use std::fmt;
 use std::str::FromStr;
 
-/// TUI themes. All three use only the 16 standard ANSI colours (0–7 normal +
-/// 8–15 bright). No true-color or 256-color escapes are ever emitted, so the
-/// UI works in every terminal emulator without configuration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum Theme {
-    /// The default — 16 standard ANSI colours.
     #[default]
     Ansi,
-    /// Dark theme — bright 16-color ANSI palette tuned for dark terminals.
     Dark,
-    /// Light theme — normal 16-color ANSI palette tuned for light terminals.
     Light,
 }
 
@@ -26,7 +20,6 @@ impl Theme {
         }
     }
 
-    /// Resolve a [`Theme`] into a [`Palette`].
     pub const fn palette(self) -> Palette {
         match self {
             Theme::Ansi => Palette::ansi(),
@@ -57,8 +50,6 @@ impl FromStr for Theme {
     }
 }
 
-/// Semantic color palette for every UI element.
-/// The same palette is used by `ui.rs` and `markdown.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub cyan: Color,
@@ -73,7 +64,6 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// 16 standard ANSI foreground colours with subtle tinted backgrounds for user/tool bands.
     pub const fn ansi() -> Self {
         Self {
             cyan: Color::Cyan,
@@ -88,7 +78,6 @@ impl Palette {
         }
     }
 
-    /// Dark theme — bright 16-color ANSI palette tuned for dark terminals.
     pub const fn dark() -> Self {
         Self {
             cyan: Color::LightCyan,
@@ -103,7 +92,6 @@ impl Palette {
         }
     }
 
-    /// Light theme — normal 16-color ANSI palette tuned for light terminals.
     pub const fn light() -> Self {
         Self {
             cyan: Color::Cyan,

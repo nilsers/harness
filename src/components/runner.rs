@@ -9,15 +9,12 @@ use crate::tool::{execute_bash_with_options, BashExecOptions};
 use super::filters::{apply_filter, FilterSpec};
 use super::{shell_quote, ComponentRegistry, FILTER_RAW_CAPTURE_BYTES};
 
-/// Result of running a named component (including any `depends`).
 #[derive(Debug, Clone)]
 pub struct ComponentRunResult {
     pub exit_code: i32,
     pub output: String,
 }
 
-/// Executes a named component from `registry`, recursively resolving `depends`
-/// (with cycle detection) and stopping on the first non-zero exit.
 pub async fn run_component(
     registry: &ComponentRegistry,
     name: &str,
@@ -84,7 +81,6 @@ async fn run_component_inner(
 
     let mut combined_output = String::new();
 
-    // 1. Run dependencies in order; stop on first failure.
     for dep in &spec.depends {
         let dep_res = Box::pin(run_component_inner(
             registry,
@@ -113,7 +109,6 @@ async fn run_component_inner(
         }
     }
 
-    // 2. Run this component's own command (if present).
     if let Some(ref base_cmd) = spec.command {
         let full_cmd = if extra_args.is_empty() {
             base_cmd.clone()
