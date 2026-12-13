@@ -119,6 +119,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/history",
+        args: "[count]",
+        description: "Show recent input history",
+        takes_args: false,
+    },
+    SlashCommandSpec {
         name: "/quit",
         args: "",
         description: "Quit harness",
@@ -511,6 +517,39 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/quit" | "/exit" => {
             app.should_quit = true;
+        }
+        "/history" => {
+            let count = rest
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or(20);
+            let history_len = app.history.len();
+            let start = history_len.saturating_sub(count);
+            let entries = &app.history[start..];
+            if entries.is_empty() {
+                app.push_transcript(TranscriptItem::System("No input history yet.".to_string()));
+            } else {
+                let mut lines = Vec::new();
+                for (i, entry) in entries.iter().enumerate() {
+                    let num = start + i + 1;
+                    let display = if entry.len() > 120 {
+                        format!("{}...", entry.chars().take(120).collect::<String>())
+                    } else {
+                        entry.clone()
+                    };
+                    lines.push(format!("  {num:>4}. {display}"));
+                }
+                let shown = entries.len();
+                let total = app.history.len();
+                let msg = format!(
+                    "Input history (showing {shown} of {total}):\n{}",
+                    lines.join("\n")
+                );
+                app.push_transcript(TranscriptItem::System(msg));
+            }
+            app.scroll_to_bottom();
         }
         other => {
             app.transcript.push(TranscriptItem::Error(format!(
