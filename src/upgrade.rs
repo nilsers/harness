@@ -117,6 +117,41 @@ struct UpdateCheckCache {
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
     tag_name: String,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubAsset {
+    name: String,
+    url: String,
+}
+
+impl GitHubRelease {
+    fn find_asset(&self, name: &str) -> Result<&GitHubAsset> {
+        self.assets
+            .iter()
+            .find(|a| a.name == name)
+            .ok_or_else(|| anyhow!("Release {} does not contain asset '{name}'", self.tag_name))
+    }
+}
+
+fn resolve_github_token() -> Option<String> {
+    resolve_token_from_values(
+        std::env::var("GITHUB_TOKEN").ok(),
+        std::env::var("GH_TOKEN").ok(),
+    )
+}
+
+fn resolve_token_from_values(
+    github_token: Option<String>,
+    gh_token: Option<String>,
+) -> Option<String> {
+    [github_token, gh_token]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .find(|s| !s.is_empty())
 }
 
 pub fn platform_asset_name() -> Result<&'static str> {
@@ -177,27 +212,77 @@ fn http_client(timeout_secs: u64) -> Result<reqwest::Client> {
         .context("Failed to construct HTTP client")
 }
 
-pub async fn fetch_latest_version(timeout_secs: u64) -> Result<SemVer> {
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let client = http_client(timeout_secs)?;
-    let resp = client
+async fn fetch_release(
+    client: &reqwest::Client,
+    target_version: Option<&SemVer>,
+    token: Option<&str>,
+) -> Result<GitHubRelease> {
+    let url = match target_version {
+        Some(ver) => format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/v{ver}"),
+        None => format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest"),
+    };
+    let mut req = client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(tok) = token {
+        req = req.bearer_auth(tok);
+    }
+
+    let resp = req
         .send()
         .await
         .context("Failed to query GitHub Releases API")?;
 
     if !resp.status().is_success() {
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND && token.is_none() {
+            bail!(
+                "GitHub Releases API returned HTTP 404. If {GITHUB_REPO} is private, set GITHUB_TOKEN or GH_TOKEN (e.g. `GITHUB_TOKEN=$(gh auth token) harness upgrade`)."
+            );
+        }
+        bail!("GitHub Releases API returned HTTP {status} while fetching release metadata");
+    }
+
+    resp.json()
+        .await
+        .context("Failed to parse GitHub release metadata")
+}
+
+async fn download_asset(
+    client: &reqwest::Client,
+    asset: &GitHubAsset,
+    token: Option<&str>,
+) -> Result<Vec<u8>> {
+    let mut req = client
+        .get(&asset.url)
+        .header("Accept", "application/octet-stream")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(tok) = token {
+        req = req.bearer_auth(tok);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .with_context(|| format!("Failed to download release asset '{}'", asset.name))?;
+    if !resp.status().is_success() {
         bail!(
-            "GitHub Releases API returned HTTP {} while checking for updates",
+            "Failed to download release asset '{}': HTTP {}",
+            asset.name,
             resp.status()
         );
     }
-
-    let release: GitHubRelease = resp
-        .json()
+    resp.bytes()
         .await
-        .context("Failed to parse GitHub release metadata")?;
+        .map(|b| b.to_vec())
+        .with_context(|| format!("Failed to read bytes for release asset '{}'", asset.name))
+}
+
+pub async fn fetch_latest_version(timeout_secs: u64) -> Result<SemVer> {
+    let client = http_client(timeout_secs)?;
+    let token = resolve_github_token();
+    let release = fetch_release(&client, None, token.as_deref()).await?;
     SemVer::parse(&release.tag_name)
 }
 
@@ -244,13 +329,15 @@ pub async fn run_upgrade(
     force: bool,
 ) -> Result<UpgradeOutcome> {
     let current = SemVer::current();
-    let target = match target_version {
-        Some(v) => SemVer::parse(v)?,
-        None => fetch_latest_version(DOWNLOAD_TIMEOUT_SECS).await?,
-    };
+    let requested = target_version.map(SemVer::parse).transpose()?;
+    let client = http_client(DOWNLOAD_TIMEOUT_SECS)?;
+    let token = resolve_github_token();
+
+    let release = fetch_release(&client, requested.as_ref(), token.as_deref()).await?;
+    let target = SemVer::parse(&release.tag_name)?;
 
     if let Some(path) = cache_path() {
-        if target_version.is_none() {
+        if requested.is_none() {
             let _ = save_cache(
                 &path,
                 &UpdateCheckCache {
@@ -276,49 +363,18 @@ pub async fn run_upgrade(
     }
 
     let asset = platform_asset_name()?;
-    let tag = format!("v{target}");
     let archive_name = format!("{asset}.tar.gz");
     let checksum_name = format!("{archive_name}.sha256");
-    let base = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}");
-    let archive_url = format!("{base}/{archive_name}");
-    let checksum_url = format!("{base}/{checksum_name}");
 
-    let client = http_client(DOWNLOAD_TIMEOUT_SECS)?;
+    let checksum_asset = release.find_asset(&checksum_name)?;
+    let archive_asset = release.find_asset(&archive_name)?;
 
-    let checksum_resp = client
-        .get(&checksum_url)
-        .send()
-        .await
-        .with_context(|| format!("Failed to download checksum from {checksum_url}"))?;
-    if !checksum_resp.status().is_success() {
-        bail!(
-            "Failed to download checksum ({}): HTTP {}",
-            checksum_url,
-            checksum_resp.status()
-        );
-    }
-    let checksum_text = checksum_resp
-        .text()
-        .await
-        .context("Failed to read checksum response")?;
+    let checksum_bytes = download_asset(&client, checksum_asset, token.as_deref()).await?;
+    let checksum_text =
+        String::from_utf8(checksum_bytes).context("Checksum file is not valid UTF-8")?;
     let expected_sha256 = parse_sha256_file(&checksum_text)?;
 
-    let archive_resp = client
-        .get(&archive_url)
-        .send()
-        .await
-        .with_context(|| format!("Failed to download release archive from {archive_url}"))?;
-    if !archive_resp.status().is_success() {
-        bail!(
-            "Failed to download release archive ({}): HTTP {}",
-            archive_url,
-            archive_resp.status()
-        );
-    }
-    let archive_bytes = archive_resp
-        .bytes()
-        .await
-        .context("Failed to read release archive bytes")?;
+    let archive_bytes = download_asset(&client, archive_asset, token.as_deref()).await?;
 
     let actual_sha256 = sha256_hex(&archive_bytes);
     if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
@@ -623,5 +679,45 @@ mod tests {
         assert_eq!(load_cache(&path), Some(cache));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_github_token_with_precedence_and_trimming() {
+        assert_eq!(
+            resolve_token_from_values(Some(" ghp_primary ".into()), Some("ghp_fallback".into())),
+            Some("ghp_primary".into())
+        );
+        assert_eq!(
+            resolve_token_from_values(Some("   ".into()), Some("ghp_fallback".into())),
+            Some("ghp_fallback".into())
+        );
+        assert_eq!(resolve_token_from_values(None, Some("".into())), None);
+        assert_eq!(resolve_token_from_values(None, None), None);
+    }
+
+    #[test]
+    fn deserializes_release_and_finds_assets() {
+        let json = r#"{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {
+                    "name": "harness-macos-aarch64.tar.gz",
+                    "url": "https://api.github.com/repos/nilsers/harness/releases/assets/1"
+                },
+                {
+                    "name": "harness-macos-aarch64.tar.gz.sha256",
+                    "url": "https://api.github.com/repos/nilsers/harness/releases/assets/2"
+                }
+            ]
+        }"#;
+        let release: GitHubRelease = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            release
+                .find_asset("harness-macos-aarch64.tar.gz")
+                .unwrap()
+                .url,
+            "https://api.github.com/repos/nilsers/harness/releases/assets/1"
+        );
+        assert!(release.find_asset("missing.tar.gz").is_err());
     }
 }

@@ -49,15 +49,16 @@ shasum -a 256 -c harness-macos-aarch64.tar.gz.sha256
 To upgrade in place (with SHA-256 checksum verification and atomic binary replacement):
 
 ```sh
-harness upgrade
+# While the repository is private, pass GITHUB_TOKEN or GH_TOKEN:
+GITHUB_TOKEN=$(gh auth token) harness upgrade
 ```
 
 Other upgrade options:
 
 ```sh
-harness upgrade --check           # check without installing
-harness upgrade --version 0.2.0   # install a specific release
-harness upgrade --force           # reinstall current version
+GITHUB_TOKEN=$(gh auth token) harness upgrade --check           # check without installing
+GITHUB_TOKEN=$(gh auth token) harness upgrade --version 0.2.0   # install a specific release
+GITHUB_TOKEN=$(gh auth token) harness upgrade --force           # reinstall current version
 ```
 
 ### From source
