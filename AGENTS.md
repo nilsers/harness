@@ -95,25 +95,17 @@ Use `cargo semver-checks` (via [`cargo-semver-checks`](https://crates.io/crates/
 
 ## Release
 
-Releases use the `Release` GitHub Actions workflow (`.github/workflows/release.yml`).
+Run `./release.sh <version>` (e.g. `./release.sh 0.2.0`). The script:
 
-**Process:**
+- Validates the version, clean working tree, and `CHANGELOG.md` `[Unreleased]` section.
+- Moves `[Unreleased]` entries to a new versioned section with today's date.
+- Bumps `Cargo.toml` version.
+- Commits, pushes, and tags `v<version>`.
+- Reports the detected bump level (MAJOR/MINOR/PATCH) from commit history.
 
-1. Update `CHANGELOG.md` — move `[Unreleased]` entries to a new versioned section with date.
-2. Run `cargo semver-checks` if the public API changed to confirm correct bump level.
-3. Trigger **Actions → Release** manually, entering the version (e.g. `0.2.0`).
-4. Workflow steps:
-   - Bumps `Cargo.toml` version via `sed`.
-   - Builds release binaries for macOS aarch64 and Linux x86_64.
-   - Packages each binary as a `.tar.gz` with a SHA-256 checksum.
-   - Creates a GitHub Release with both artifacts attached.
-5. (Optional later) Publish to crates.io with `cargo publish`.
+After the script finishes, trigger **Actions → Release** manually with the same version. The workflow builds dual-arch binaries (macOS aarch64 + Linux x86_64) and publishes them to GitHub Releases.
 
-**Version bump rules:**
-
-- **MAJOR** — breaking public API changes.
-- **MINOR** — new backwards-compatible functionality.
-- **PATCH** — backwards-compatible bug fixes.
+(Optionally publish to crates.io with `cargo publish`.)
 
 ## Design & Coding Rules
 
