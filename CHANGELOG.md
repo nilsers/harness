@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Show harness version in topbar [#3ae9d70]
+
+### Changed
+
+- Update AGENTS.md Release section to match current script behavior [#7e6a02f]
+
 ## [0.4.1] – 2026-12-13
 
 ### Changed
