@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `harness upgrade` subcommand with SHA-256 checksum verification, atomic binary replacement, and 24-hour background startup update check [#74c3799]
+- Clickable OSC 8 terminal hyperlinks for markdown links [#510176e]
+- `README.md` with `curl` installation instructions [#891f9d9]
+
+### Fixed
+- Grant `contents: write` permission to `create-release` GitHub Actions job [#c9bd0c8]
+
 ## [0.1.0] – 2026-12-13
 
 ### Added
