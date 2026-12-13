@@ -307,6 +307,7 @@ pub struct App {
     pub model: String,
     pub workdir: PathBuf,
     pub workdir_display: String,
+    pub git_branch: Option<String>,
     pub is_mlx: bool,
     pub theme: Theme,
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -392,11 +393,13 @@ impl App {
         theme: Theme,
     ) -> Self {
         let workdir = PathBuf::from(&workdir_display);
+        let git_branch = detect_git_branch(&workdir);
         let session = Session::new(model.clone(), workdir.clone());
         Self {
             model,
             workdir,
             workdir_display,
+            git_branch,
             is_mlx,
             theme,
             reasoning_effort: None,
@@ -946,6 +949,40 @@ impl App {
         }
         out_lines.join("\n").trim_end().to_string()
     }
+}
+
+/// Walks up from `dir` to find `.git/HEAD` and returns the current branch name (or short SHA).
+fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
+    let mut cur = Some(dir);
+    while let Some(d) = cur {
+        let dot_git = d.join(".git");
+        let head_path = if dot_git.is_dir() {
+            dot_git.join("HEAD")
+        } else if dot_git.is_file() {
+            // Worktree or submodule: `.git` contains `gitdir: <path>`
+            let content = std::fs::read_to_string(&dot_git).ok()?;
+            let gitdir = content.trim().strip_prefix("gitdir:")?.trim();
+            let resolved = if std::path::Path::new(gitdir).is_absolute() {
+                PathBuf::from(gitdir)
+            } else {
+                d.join(gitdir)
+            };
+            resolved.join("HEAD")
+        } else {
+            cur = d.parent();
+            continue;
+        };
+        let head = std::fs::read_to_string(head_path).ok()?;
+        let trimmed = head.trim();
+        if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+            return Some(branch.to_string());
+        }
+        if trimmed.len() >= 7 {
+            return Some(trimmed[..7].to_string());
+        }
+        return None;
+    }
+    None
 }
 
 /// Strips transcript rendering gutters (`  │ `, `│ `) from full-line selections so copied

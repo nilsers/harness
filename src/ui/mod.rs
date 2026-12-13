@@ -27,11 +27,7 @@ const MAX_INPUT_VISIBLE_LINES: usize = 6;
 pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let area = frame.area();
     let prefix = input_prefix(app);
-    let inner_input_width = area
-        .width
-        .saturating_sub(2)
-        .saturating_sub(prefix.len() as u16)
-        .max(1) as usize;
+    let inner_input_width = area.width.saturating_sub(prefix.len() as u16).max(1) as usize;
     app.last_input_width = inner_input_width;
     let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width).len();
     let input_height = (visual_input_lines.clamp(1, MAX_INPUT_VISIBLE_LINES) as u16) + 2;
@@ -41,25 +37,22 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),             // Header
-            Constraint::Min(5),                // Transcript
+            Constraint::Min(5),                // Borderless transcript
             Constraint::Length(search_height), // Search bar (Ctrl+F)
             Constraint::Length(queue_height),  // Queued follow-up banner
-            Constraint::Length(input_height),  // Multi-line input box
-            Constraint::Length(1),             // Footer hints
+            Constraint::Length(input_height),  // Open-sided multi-line input
+            Constraint::Length(2),             // Quiet 2-line status bar
         ])
         .split(area);
 
-    render_header(frame, chunks[0], app, palette);
-
     app.sidebar_area = None;
     app.sidebar_item_rects.clear();
-    let sidebar_as_modal = app.session_sidebar.is_some() && chunks[1].width < 60;
+    let sidebar_as_modal = app.session_sidebar.is_some() && chunks[0].width < 60;
     let transcript_rect = if app.session_sidebar.is_some() && !sidebar_as_modal {
         let split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(30), Constraint::Length(36)])
-            .split(chunks[1]);
+            .split(chunks[0]);
         render_transcript(frame, split[0], app, palette);
         app.sidebar_area = Some(split[1]);
         if let Some(ref mut sidebar) = app.session_sidebar {
@@ -68,18 +61,18 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         }
         split[0]
     } else {
-        render_transcript(frame, chunks[1], app, palette);
-        chunks[1]
+        render_transcript(frame, chunks[0], app, palette);
+        chunks[0]
     };
 
     if search_height > 0 {
-        render_search_bar(frame, chunks[2], app, palette);
+        render_search_bar(frame, chunks[1], app, palette);
     }
     if queue_height > 0 {
-        render_queue_banner(frame, chunks[3], app, palette);
+        render_queue_banner(frame, chunks[2], app, palette);
     }
-    render_input(frame, chunks[4], app, palette);
-    render_footer(frame, chunks[5], app, palette);
+    render_input(frame, chunks[3], app, palette);
+    render_status_footer(frame, chunks[4], app, palette);
 
     if app.pending_approval.is_none()
         && app.session_selection.is_none()
@@ -92,9 +85,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         let matches = matching_slash_commands(&app.input);
         if !matches.is_empty() {
             let anchor = if queue_height > 0 {
-                chunks[3]
+                chunks[2]
             } else {
-                chunks[4]
+                chunks[3]
             };
             render_slash_autocomplete(frame, anchor, &matches, app.slash_selected, palette);
         }
@@ -170,201 +163,24 @@ pub(super) fn format_compact_tokens(n: u64) -> String {
     }
 }
 
-fn format_progress_bar(pct: u64, width: usize) -> String {
-    let filled = ((pct.min(100) as usize) * width + 50) / 100;
-    let filled = filled.min(width);
-    let empty = width - filled;
-    format!("[{}{}]", "█".repeat(filled), "░".repeat(empty))
-}
-
 fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.width()).sum()
 }
 
-fn render_header(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
-    let total_w = area.width as usize;
-    let mode_span = match app.mode {
-        ExecutionMode::Auto => Span::styled(" AUTO ", badge_style(palette.green)),
-        ExecutionMode::Confirm => Span::styled(" CONFIRM ", badge_style(palette.yellow)),
-        ExecutionMode::Plan => Span::styled(" PLAN ", badge_style(palette.blue)),
-    };
-
-    // Build right-aligned telemetry (mode + context meter), adapting verbosity to width.
-    let mut right_spans: Vec<Span<'_>> = vec![mode_span];
-    if app.total_tokens > 0 {
-        if let Some(pct) = app
-            .total_tokens
-            .saturating_mul(100)
-            .checked_div(app.compact_tokens)
-        {
-            let pct = pct.min(999);
-            let style = if pct > 95 {
-                Style::default()
-                    .fg(palette.red)
-                    .add_modifier(Modifier::BOLD | Modifier::SLOW_BLINK)
-            } else if pct >= 80 {
-                Style::default()
-                    .fg(palette.red)
-                    .add_modifier(Modifier::BOLD)
-            } else if pct >= 50 {
-                Style::default().fg(palette.yellow)
-            } else {
-                Style::default().fg(palette.green)
-            };
-            let sys_label = if app.system_prompt_tokens > 0 && total_w >= 110 {
-                format!(" sys:{}", format_compact_tokens(app.system_prompt_tokens))
-            } else {
-                String::new()
-            };
-            let meter_text = if total_w >= 88 {
-                let bar = format_progress_bar(pct, 10);
-                format!(
-                    " | {bar} {pct}% ({}/{}){sys_label} ",
-                    format_compact_tokens(app.total_tokens),
-                    format_compact_tokens(app.compact_tokens),
-                )
-            } else if total_w >= 64 {
-                let bar = format_progress_bar(pct, 6);
-                format!(" | {bar} {pct}% ")
-            } else {
-                format!(" {pct}% ")
-            };
-            right_spans.push(Span::styled(meter_text, style));
-        } else {
-            right_spans.push(Span::styled(
-                format!(" | {} tok ", format_compact_tokens(app.total_tokens)),
-                muted_style(),
-            ));
+fn shorten_home(path: &str) -> String {
+    if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
+        if !home.is_empty() {
+            if path == home {
+                return "~".to_string();
+            }
+            if let Some(rest) = path.strip_prefix(&home) {
+                if rest.starts_with('/') {
+                    return format!("~{rest}");
+                }
+            }
         }
     }
-
-    let right_w = spans_width(&right_spans);
-    let left_budget = total_w.saturating_sub(right_w + 1);
-
-    let mut left_spans: Vec<Span<'static>> = Vec::new();
-    let mut left_w = 0usize;
-    let push_if_fits = |spans: &mut Vec<Span<'static>>,
-                        used: &mut usize,
-                        sp: Span<'static>,
-                        budget: usize|
-     -> bool {
-        let w = sp.width();
-        if *used + w <= budget {
-            *used += w;
-            spans.push(sp);
-            true
-        } else {
-            false
-        }
-    };
-
-    // High-priority badges
-    let brand = if total_w >= 44 { " HARNESS " } else { " H " };
-    let _ = push_if_fits(
-        &mut left_spans,
-        &mut left_w,
-        Span::styled(brand, badge_style(palette.cyan)),
-        left_budget,
-    );
-    if app.is_mlx {
-        let _ = push_if_fits(&mut left_spans, &mut left_w, Span::raw(" "), left_budget);
-        let _ = push_if_fits(
-            &mut left_spans,
-            &mut left_w,
-            Span::styled(" MLX ", badge_style(palette.magenta)),
-            left_budget,
-        );
-    }
-    if let Some(effort) = app.reasoning_effort {
-        let _ = push_if_fits(&mut left_spans, &mut left_w, Span::raw(" "), left_budget);
-        let _ = push_if_fits(
-            &mut left_spans,
-            &mut left_w,
-            Span::styled(
-                format!(" R:{} ", effort.as_str()),
-                badge_style(palette.blue),
-            ),
-            left_budget,
-        );
-    }
-    if let Some(ref goal) = app.active_goal {
-        let preview_cap = if total_w >= 100 { 24 } else { 12 };
-        let preview: String = goal.objective.chars().take(preview_cap).collect();
-        let _ = push_if_fits(&mut left_spans, &mut left_w, Span::raw(" "), left_budget);
-        let _ = push_if_fits(
-            &mut left_spans,
-            &mut left_w,
-            Span::styled(
-                format!(
-                    " GOAL {}/{}: {} ",
-                    goal.iteration, goal.max_iterations, preview
-                ),
-                badge_style(palette.yellow),
-            ),
-            left_budget,
-        );
-    }
-
-    // Model name (truncate gracefully if narrow)
-    let model_rem = left_budget.saturating_sub(left_w + 1);
-    if model_rem >= 4 {
-        let model_display = if app.model.chars().count() > model_rem {
-            let head: String = app
-                .model
-                .chars()
-                .take(model_rem.saturating_sub(1))
-                .collect();
-            format!("{head}…")
-        } else {
-            app.model.clone()
-        };
-        let _ = push_if_fits(&mut left_spans, &mut left_w, Span::raw(" "), left_budget);
-        let _ = push_if_fits(
-            &mut left_spans,
-            &mut left_w,
-            Span::styled(model_display, Style::default().add_modifier(Modifier::BOLD)),
-            left_budget,
-        );
-    }
-
-    // Medium-priority: #short_id
-    let short_id = app.session.id.rsplit('-').next().unwrap_or(&app.session.id);
-    let _ = push_if_fits(
-        &mut left_spans,
-        &mut left_w,
-        Span::styled(format!(" #{short_id}"), muted_style()),
-        left_budget,
-    );
-
-    // Lower-priority: full workdir, or basename fallback on tighter widths
-    let full_wd = format!(" | {}", app.workdir_display);
-    if !push_if_fits(
-        &mut left_spans,
-        &mut left_w,
-        Span::styled(full_wd, muted_style()),
-        left_budget,
-    ) {
-        if let Some(base) = app.workdir_display.rsplit('/').find(|seg| !seg.is_empty()) {
-            let short_wd = format!(" | …/{base}");
-            let _ = push_if_fits(
-                &mut left_spans,
-                &mut left_w,
-                Span::styled(short_wd, muted_style()),
-                left_budget,
-            );
-        }
-    }
-
-    let gap = total_w.saturating_sub(left_w + right_w);
-    let mut spans = left_spans;
-    if gap > 0 {
-        spans.push(Span::raw(" ".repeat(gap)));
-    } else {
-        spans.push(Span::raw(" "));
-    }
-    spans.extend(right_spans);
-
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    path.to_string()
 }
 
 fn render_search_bar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
@@ -468,11 +284,11 @@ fn render_queue_banner(frame: &mut Frame, area: Rect, app: &App, palette: &Palet
 
 fn input_prefix(app: &App) -> &'static str {
     if app.rename_mode.is_some() {
-        "rename> "
+        " rename> "
     } else if matches!(app.mode, ExecutionMode::Plan) && matches!(app.status, AgentStatus::Idle) {
-        "plan> "
+        " plan> "
     } else {
-        "> "
+        " "
     }
 }
 
@@ -525,7 +341,7 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     };
 
     let block = Block::default()
-        .borders(Borders::ALL)
+        .borders(Borders::TOP | Borders::BOTTOM)
         .border_style(border_style);
     let inner = block.inner(area);
     let prefix = input_prefix(app);
@@ -654,73 +470,190 @@ fn push_shortcut(
     spans.push(Span::styled(format!(" {label}"), muted_style()));
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let details_label = if app.expand_details {
-        "Collapse"
-    } else {
-        "Expand"
-    };
+fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+    let total_w = area.width as usize;
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1)])
+        .split(area);
 
+    // Line 1: ~/path/to/repo (branch)  [right-aligned GOAL if active]
+    let short_wd = shorten_home(&app.workdir_display);
+    let branch_part = app
+        .git_branch
+        .as_deref()
+        .map(|b| format!(" ({b})"))
+        .unwrap_or_default();
+    let left_line1 = format!(" {short_wd}{branch_part}");
+
+    let mut line1_spans: Vec<Span<'static>> = vec![Span::styled(left_line1, muted_style())];
+    if let Some(ref goal) = app.active_goal {
+        let preview_cap = if total_w >= 90 { 28 } else { 14 };
+        let preview: String = goal.objective.chars().take(preview_cap).collect();
+        let goal_span = Span::styled(
+            format!(
+                " GOAL {}/{}: {} ",
+                goal.iteration, goal.max_iterations, preview
+            ),
+            badge_style(palette.yellow),
+        );
+        let left_w = spans_width(&line1_spans);
+        let right_w = goal_span.width();
+        let gap = total_w.saturating_sub(left_w + right_w + 1);
+        if gap > 0 {
+            line1_spans.push(Span::raw(" ".repeat(gap)));
+        } else {
+            line1_spans.push(Span::raw(" "));
+        }
+        line1_spans.push(goal_span);
+    }
+    frame.render_widget(Paragraph::new(Line::from(line1_spans)), rows[0]);
+
+    // Line 2: Context-aware shortcuts during modals/special modes, otherwise quiet telemetry bar.
+    let mut modal_spans: Vec<Span<'static>> = Vec::new();
     if app.effort_selection.is_some() {
-        push_shortcut(&mut spans, " j/k ", "Navigate", Some(palette.blue));
-        push_shortcut(&mut spans, " Enter ", "Set Effort", Some(palette.green));
-        push_shortcut(&mut spans, " Esc ", "Close", None);
+        push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.blue));
+        push_shortcut(
+            &mut modal_spans,
+            " Enter ",
+            "Set Effort",
+            Some(palette.green),
+        );
+        push_shortcut(&mut modal_spans, " Esc ", "Close", None);
     } else if app.model_selection.is_some() {
-        push_shortcut(&mut spans, " j/k ", "Navigate", Some(palette.cyan));
-        push_shortcut(&mut spans, " Enter ", "Select Model", Some(palette.green));
-        push_shortcut(&mut spans, " / ", "Filter", None);
-        push_shortcut(&mut spans, " Esc ", "Close", None);
+        push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));
+        push_shortcut(
+            &mut modal_spans,
+            " Enter ",
+            "Select Model",
+            Some(palette.green),
+        );
+        push_shortcut(&mut modal_spans, " / ", "Filter", None);
+        push_shortcut(&mut modal_spans, " Esc ", "Close", None);
     } else if app.show_system_prompt_modal {
-        push_shortcut(&mut spans, " j/k ", "Scroll", Some(palette.cyan));
-        push_shortcut(&mut spans, " PgUp/Dn ", "Page", None);
-        push_shortcut(&mut spans, " Esc ", "Close", None);
+        push_shortcut(&mut modal_spans, " j/k ", "Scroll", Some(palette.cyan));
+        push_shortcut(&mut modal_spans, " PgUp/Dn ", "Page", None);
+        push_shortcut(&mut modal_spans, " Esc ", "Close", None);
     } else if app.search.active {
-        push_shortcut(&mut spans, " Enter/↓ ", "Next", Some(palette.cyan));
-        push_shortcut(&mut spans, " Shift+Enter/↑ ", "Prev", None);
-        push_shortcut(&mut spans, " Esc ", "Close Search", None);
+        push_shortcut(&mut modal_spans, " Enter/↓ ", "Next", Some(palette.cyan));
+        push_shortcut(&mut modal_spans, " Shift+Enter/↑ ", "Prev", None);
+        push_shortcut(&mut modal_spans, " Esc ", "Close Search", None);
     } else if app.session_sidebar.is_some() {
-        push_shortcut(&mut spans, " j/k ", "Navigate", Some(palette.cyan));
-        push_shortcut(&mut spans, " Enter ", "Resume", Some(palette.green));
-        push_shortcut(&mut spans, " / ", "Filter", None);
-        push_shortcut(&mut spans, " r ", "Rename", None);
-        push_shortcut(&mut spans, " d ", "Delete", Some(palette.red));
-        push_shortcut(&mut spans, " Esc ", "Close", None);
+        push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));
+        push_shortcut(&mut modal_spans, " Enter ", "Resume", Some(palette.green));
+        push_shortcut(&mut modal_spans, " / ", "Filter", None);
+        push_shortcut(&mut modal_spans, " r ", "Rename", None);
+        push_shortcut(&mut modal_spans, " d ", "Delete", Some(palette.red));
+        push_shortcut(&mut modal_spans, " Esc ", "Close", None);
     } else if app.rename_mode.is_some() {
-        push_shortcut(&mut spans, " Enter ", "Save Title", Some(palette.yellow));
-        push_shortcut(&mut spans, " Esc ", "Cancel", None);
+        push_shortcut(
+            &mut modal_spans,
+            " Enter ",
+            "Save Title",
+            Some(palette.yellow),
+        );
+        push_shortcut(&mut modal_spans, " Esc ", "Cancel", None);
     } else if matches!(app.status, AgentStatus::AwaitingApproval) {
-        push_shortcut(&mut spans, " y/Enter ", "Approve", Some(palette.green));
-        push_shortcut(&mut spans, " n/Esc ", "Decline", Some(palette.red));
-        push_shortcut(&mut spans, " a ", "Approve All", Some(palette.cyan));
-        push_shortcut(&mut spans, " j/k ", "Scroll", None);
-    } else if !matches!(app.status, AgentStatus::Idle) {
-        push_shortcut(&mut spans, " Enter ", "Queue", Some(palette.yellow));
-        push_shortcut(&mut spans, " Ctrl+C ", "Cancel", Some(palette.red));
-        push_shortcut(&mut spans, " Ctrl+E ", details_label, None);
-        push_shortcut(&mut spans, " Ctrl+S ", "Sessions", None);
-        push_shortcut(&mut spans, " PgUp/Dn ", "Scroll", None);
-    } else if matches!(app.mode, ExecutionMode::Plan) {
-        push_shortcut(&mut spans, " /execute ", "Implement", Some(palette.blue));
-        push_shortcut(&mut spans, " Shift+Tab ", "Exit Plan", Some(palette.cyan));
-        push_shortcut(&mut spans, " Shift+Enter ", "Newline", None);
-        push_shortcut(&mut spans, " Ctrl+S ", "Sessions", None);
-        push_shortcut(&mut spans, " Ctrl+E ", details_label, None);
-    } else {
-        let mode_label = match app.mode {
-            ExecutionMode::Auto => "Confirm",
-            ExecutionMode::Confirm => "Auto",
-            ExecutionMode::Plan => "Plan",
-        };
-        push_shortcut(&mut spans, " Enter ", "Send", Some(palette.cyan));
-        push_shortcut(&mut spans, " Shift+Tab ", "Plan", None);
-        push_shortcut(&mut spans, " Ctrl+A ", mode_label, None);
-        push_shortcut(&mut spans, " Ctrl+S ", "Sessions", None);
-        push_shortcut(&mut spans, " Ctrl+F ", "Find", None);
-        push_shortcut(&mut spans, " Ctrl+E ", details_label, None);
-        push_shortcut(&mut spans, " Ctrl+P ", "Prompt", None);
-        push_shortcut(&mut spans, " Ctrl+Y ", "Copy", None);
+        push_shortcut(
+            &mut modal_spans,
+            " y/Enter ",
+            "Approve",
+            Some(palette.green),
+        );
+        push_shortcut(&mut modal_spans, " n/Esc ", "Decline", Some(palette.red));
+        push_shortcut(&mut modal_spans, " a ", "Approve All", Some(palette.cyan));
+        push_shortcut(&mut modal_spans, " j/k ", "Scroll", None);
     }
 
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    if !modal_spans.is_empty() {
+        modal_spans.insert(0, Span::raw(" "));
+        frame.render_widget(Paragraph::new(Line::from(modal_spans)), rows[1]);
+        return;
+    }
+
+    // Quiet telemetry line:
+    // Left:  ↑3.4k ↓497 1.5%/96k (auto)
+    // Right: Qwen3.6-35B-A3B-MLX-8bit • medium
+    let mode_tag = match app.mode {
+        ExecutionMode::Auto => "(auto)",
+        ExecutionMode::Confirm => "(confirm)",
+        ExecutionMode::Plan => "(plan)",
+    };
+    let mode_style = match app.mode {
+        ExecutionMode::Plan => Style::default().fg(palette.blue),
+        ExecutionMode::Confirm => Style::default().fg(palette.yellow),
+        ExecutionMode::Auto => muted_style(),
+    };
+
+    let mut left_spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    if app.total_tokens > 0 {
+        if app.prompt_tokens > 0 || app.completion_tokens > 0 {
+            left_spans.push(Span::styled(
+                format!(
+                    "↑{} ↓{} ",
+                    format_compact_tokens(app.prompt_tokens),
+                    format_compact_tokens(app.completion_tokens)
+                ),
+                muted_style(),
+            ));
+        }
+        if app.compact_tokens > 0 {
+            let pct_f = (app.total_tokens as f64 / app.compact_tokens as f64) * 100.0;
+            let pct_str = if pct_f < 10.0 {
+                format!("{pct_f:.1}%")
+            } else {
+                format!("{:.0}%", pct_f.min(999.0))
+            };
+            let pct_style = if pct_f >= 80.0 {
+                Style::default()
+                    .fg(palette.red)
+                    .add_modifier(Modifier::BOLD)
+            } else if pct_f >= 50.0 {
+                Style::default().fg(palette.yellow)
+            } else {
+                muted_style()
+            };
+            left_spans.push(Span::styled(
+                format!("{pct_str}/{} ", format_compact_tokens(app.compact_tokens)),
+                pct_style,
+            ));
+        }
+    }
+    left_spans.push(Span::styled(mode_tag, mode_style));
+
+    // Right side: model • effort (and subtle mlx tag if local MLX)
+    let mut right_parts = vec![app.model.clone()];
+    if let Some(effort) = app.reasoning_effort {
+        right_parts.push(effort.as_str().to_string());
+    }
+    if app.is_mlx && !app.model.to_ascii_lowercase().contains("mlx") {
+        right_parts.push("mlx".to_string());
+    }
+    let right_full = format!("{} ", right_parts.join(" • "));
+
+    let left_w = spans_width(&left_spans);
+    let right_budget = total_w.saturating_sub(left_w + 1);
+    let right_text = if right_full.chars().count() > right_budget && right_budget >= 5 {
+        let head: String = right_full
+            .chars()
+            .take(right_budget.saturating_sub(2))
+            .collect();
+        format!("{head}… ")
+    } else if right_budget < 5 {
+        String::new()
+    } else {
+        right_full
+    };
+
+    let right_w = right_text.chars().count();
+    let gap = total_w.saturating_sub(left_w + right_w);
+    let mut line2_spans = left_spans;
+    if gap > 0 && !right_text.is_empty() {
+        line2_spans.push(Span::raw(" ".repeat(gap)));
+    }
+    if !right_text.is_empty() {
+        line2_spans.push(Span::styled(right_text, muted_style()));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(line2_spans)), rows[1]);
 }

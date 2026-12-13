@@ -45,7 +45,7 @@ fn renders_bold_italic_and_inline_code_with_styles() {
         .iter()
         .find(|s| s.content == "foo()")
         .unwrap();
-    assert_eq!(code_span.style.fg, Some(palette.yellow));
+    assert_eq!(code_span.style.fg, Some(palette.magenta));
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn renders_lists_links_and_fenced_code_blocks() {
     let palette = Palette::ansi();
     let md = "- **First** item\n1. Second [docs](https://example.com)\n```python\nprint('hi')\n```";
     let lines = render_markdown(md, 80, &palette);
-    assert_eq!(line_text(&lines[0]), "• First item");
+    assert_eq!(line_text(&lines[0]), "- First item");
     assert_eq!(line_text(&lines[1]), "1. Second docs (https://example.com)");
     assert!(line_text(&lines[2]).starts_with("┌─ [python] ────"));
     assert_eq!(line_text(&lines[3]), "│ print('hi')");

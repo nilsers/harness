@@ -55,11 +55,10 @@ fn renders_idle_transcript_and_tool_output() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    assert!(rendered.contains("HARNESS"));
     assert!(rendered.contains("gpt-4o"));
-    assert!(rendered.contains("AUTO"));
+    assert!(rendered.contains("(auto)"));
     assert!(rendered.contains("execute_code"));
-    assert!(rendered.contains("exit 0"));
+    assert!(rendered.contains('✓'));
     assert!(rendered.contains("Printed hi."));
 }
 
@@ -141,14 +140,12 @@ fn renders_mlx_badge_and_live_streaming_output() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    let mut lines = rendered.lines();
-    let header_line = lines.next().unwrap_or("");
-    let body: String = lines.collect::<Vec<_>>().join("\n");
-    assert!(header_line.contains("MLX"));
-    assert!(header_line.contains("R:high"));
-    assert!(!header_line.contains("Streaming..."));
-    assert!(body.contains("Streaming..."));
-    assert!(body.contains("Generating code▌"));
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(footer_line.contains("mlx-community/Qwen2.5-Coder-7B"));
+    assert!(footer_line.contains("high"));
+    assert!(!footer_line.contains("Streaming..."));
+    assert!(rendered.contains("Streaming..."));
+    assert!(rendered.contains("Generating code▌"));
 }
 
 #[test]
@@ -164,10 +161,10 @@ fn highlights_selected_transcript_cells_and_populates_visible_cells() {
     app.transcript.clear();
     app.transcript
         .push(TranscriptItem::Assistant("Select me".to_string()));
-    // Transcript inner area starts at (x=1, y=2); "Assistant" is y=2, "  Select me" is y=3.
+    // Borderless transcript starts at (x=0, y=0); " Select me" is on y=0.
     app.selection = Some(MouseSelection {
-        anchor: (3, 3),
-        focus: (8, 3),
+        anchor: (1, 0),
+        focus: (6, 0),
     });
 
     let backend = TestBackend::new(60, 12);
@@ -177,7 +174,7 @@ fn highlights_selected_transcript_cells_and_populates_visible_cells() {
         .unwrap();
 
     assert_eq!(app.extract_selection_text(app.selection.unwrap()), "Select");
-    let cell = &terminal.backend().buffer()[(3, 3)];
+    let cell = &terminal.backend().buffer()[(1, 0)];
     assert!(cell.modifier.contains(Modifier::REVERSED));
     assert_eq!(cell.bg, Color::Reset);
 }
@@ -351,10 +348,9 @@ fn uses_only_terminal_theme_colors() {
             "Unexpected hardcoded bg color: {:?}",
             cell.bg
         );
-        assert_eq!(
-            cell.bg,
-            Color::Reset,
-            "Expected default terminal background, got: {:?}",
+        assert!(
+            matches!(cell.bg, Color::Reset | Color::DarkGray | Color::Gray),
+            "Expected default or standard ANSI shaded background, got: {:?}",
             cell.bg
         );
     }
@@ -380,14 +376,14 @@ fn renders_typed_input_and_positions_cursor() {
 
     let rendered = buffer_to_string(&terminal);
     assert!(
-        rendered.contains("> hello world"),
+        rendered.contains(" hello world"),
         "Expected typed input to be visible in input box:\n{rendered}"
     );
-    // Input box inner area starts at x=1, prefix "> " is 2 cols, "hello world" is 11 chars.
+    // Open-sided input: prefix " " is 1 col, "hello world" is 11 chars.
     let cursor = terminal.get_cursor_position().unwrap();
-    assert_eq!(cursor.x, 1 + 2 + 11);
-    // Layout: header(1) + transcript(7) + input(3: border y=8, inner y=9, border y=10) + footer(1: y=11).
-    assert_eq!(cursor.y, 9);
+    assert_eq!(cursor.x, 1 + 11);
+    // Layout: transcript(7) + input(3: top rule y=7, inner y=8, bottom rule y=9) + footer(2: y=10..=11).
+    assert_eq!(cursor.y, 8);
 }
 
 #[test]
@@ -402,8 +398,8 @@ fn renders_wrapped_long_input_around_cursor() {
     app.input = "abcdefghijklmnopqrstuvwxyz".to_string();
     app.cursor = app.input.chars().count();
 
-    // Width 20 -> inner width 18 -> prefix "> " takes 2 -> 16 columns available for text.
-    // 26 chars wrap into 2 visual lines: "abcdefghijklmnop" (16) and "qrstuvwxyz" (10).
+    // Width 20 -> open-sided -> prefix " " takes 1 -> 19 columns available for text.
+    // 26 chars wrap into 2 visual lines: "abcdefghijklmnopqrs" (19) and "tuvwxyz" (7).
     let backend = TestBackend::new(20, 12);
     let mut terminal = Terminal::new(backend).unwrap();
     terminal
@@ -412,13 +408,13 @@ fn renders_wrapped_long_input_around_cursor() {
 
     let rendered = buffer_to_string(&terminal);
     assert!(
-        rendered.contains("> abcdefghijklmnop") && rendered.contains("qrstuvwxyz"),
+        rendered.contains(" abcdefghijklmnopqrs") && rendered.contains("tuvwxyz"),
         "Expected wrapped long input to stay visible:\n{rendered}"
     );
     let cursor = terminal.get_cursor_position().unwrap();
-    assert_eq!(cursor.x, 1 + 2 + 10);
-    // Input box height is 4 (border y=7, line 0 y=8, line 1 y=9, border y=10), footer y=11.
-    assert_eq!(cursor.y, 9);
+    assert_eq!(cursor.x, 1 + 7);
+    // Input height is 4 (top rule y=6, line 0 y=7, line 1 y=8, bottom rule y=9), footer y=10..=11.
+    assert_eq!(cursor.y, 8);
 }
 
 #[test]
@@ -441,7 +437,7 @@ fn renders_non_ascii_input_without_clipping_or_panic() {
 
     let rendered = buffer_to_string(&terminal);
     assert!(
-        rendered.contains("> héllo") && rendered.contains('世') && rendered.contains('界'),
+        rendered.contains(" héllo") && rendered.contains('世') && rendered.contains('界'),
         "Expected UTF-8 input to be visible:\n{rendered}"
     );
 }
@@ -485,11 +481,9 @@ fn renders_thinking_status_in_conversation() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    let mut lines = rendered.lines();
-    let header_line = lines.next().unwrap_or("");
-    let body: String = lines.collect::<Vec<_>>().join("\n");
-    assert!(!header_line.contains("Thinking..."));
-    assert!(body.contains("Thinking..."));
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(!footer_line.contains("Thinking..."));
+    assert!(rendered.contains("Thinking..."));
 }
 
 #[test]
@@ -513,18 +507,16 @@ fn renders_executing_status_in_conversation_with_utf8_preview() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    let mut lines = rendered.lines();
-    let header_line = lines.next().unwrap_or("");
-    let body: String = lines.collect::<Vec<_>>().join("\n");
-    assert!(!header_line.contains("bash:"));
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(!footer_line.contains("bash:"));
     assert!(
-        body.contains("bash: echo 'héllo")
-            && body.contains('世')
-            && body.contains('界')
-            && body.contains('…'),
-        "Expected executing status with UTF-8 preview in conversation:\n{body}"
+        rendered.contains("bash: echo 'héllo")
+            && rendered.contains('世')
+            && rendered.contains('界')
+            && rendered.contains('…'),
+        "Expected executing status with UTF-8 preview in conversation:\n{rendered}"
     );
-    assert!(!body.contains("second_line"));
+    assert!(!rendered.contains("second_line"));
 }
 
 #[test]
@@ -545,11 +537,9 @@ fn renders_awaiting_approval_status_in_conversation() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    let mut lines = rendered.lines();
-    let header_line = lines.next().unwrap_or("");
-    let body: String = lines.collect::<Vec<_>>().join("\n");
-    assert!(!header_line.contains("Awaiting Approval"));
-    assert!(body.contains("? Awaiting Approval"));
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(!footer_line.contains("Awaiting Approval"));
+    assert!(rendered.contains("? Awaiting Approval"));
 }
 
 #[test]
@@ -590,7 +580,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
     let collapsed = buffer_to_string(&terminal);
     assert!(collapsed.contains("▸ Thought (2.3s) · 20 chars (~5 tok)"));
     assert!(!collapsed.contains("Step 2"));
-    assert!(collapsed.contains("exit 0"));
+    assert!(collapsed.contains('✓'));
     assert!(collapsed.contains("1.5s"));
     assert!(collapsed.contains("line_1"));
     assert!(collapsed.contains("+19 more lines · ↕ Ctrl+E to expand"));
@@ -638,10 +628,7 @@ fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    assert!(
-        rendered.contains("[████████░░] 75% (75k/100k)"),
-        "header:\n{rendered}"
-    );
+    assert!(rendered.contains("75%/100k"), "footer:\n{rendered}");
     assert!(rendered.contains("QUEUED (1)"), "queue:\n{rendered}");
     assert!(rendered.contains("follow up prompt"), "queue:\n{rendered}");
     assert!(
@@ -704,12 +691,12 @@ fn renders_explicit_multiline_input_and_positions_cursor() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    assert!(rendered.contains("> line one"));
+    assert!(rendered.contains(" line one"));
     assert!(rendered.contains("line two"));
     let cursor = terminal.get_cursor_position().unwrap();
-    // 2 lines -> input box height 4 (y=11..=14), line 1 is y=13, "line two" is 8 chars after "> " (x=3).
-    assert_eq!(cursor.x, 1 + 2 + 8);
-    assert_eq!(cursor.y, 13);
+    // 2 lines -> open-sided input height 4 (y=10..=13), line 1 is y=12, "line two" is 8 chars after " " (x=1).
+    assert_eq!(cursor.x, 1 + 8);
+    assert_eq!(cursor.y, 12);
 }
 
 #[test]
@@ -825,10 +812,10 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
         .unwrap();
     assert!(app.visible_cells.is_empty());
 
-    // Activating selection populates visible_cells.
+    // Activating selection populates visible_cells (borderless transcript starts at y=0, " Select me").
     app.selection = Some(MouseSelection {
-        anchor: (3, 3),
-        focus: (8, 3),
+        anchor: (1, 0),
+        focus: (6, 0),
     });
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
@@ -914,12 +901,11 @@ fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
         .unwrap();
     let rendered = buffer_to_string(&terminal);
 
-    assert!(rendered.contains("You") && rendered.contains("[14:32]"));
-    assert!(rendered.contains("▎ Check status"));
+    assert!(rendered.contains("Check status") && rendered.contains("[14:32]"));
     assert!(rendered.contains("⚠ ERROR"));
     assert!(rendered.contains("Connection refused"));
     assert!(rendered.contains("Try: Verify your LLM server"));
-    assert!(rendered.contains("┄ Checking the connection error"));
+    assert!(rendered.contains("Checking the connection error"));
     assert!(rendered.contains("Here is the final answer.▌"));
 }
 
@@ -941,9 +927,9 @@ fn renders_session_sidebar_and_context_aware_footer() {
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
     let plan_rendered = buffer_to_string(&terminal);
+    assert!(plan_rendered.contains("plan>"));
+    assert!(plan_rendered.contains("(plan)"));
     assert!(plan_rendered.contains("/execute"));
-    assert!(plan_rendered.contains("Shift+Tab"));
-    assert!(plan_rendered.contains("Exit Plan"));
 
     let sessions = vec![
         SessionSummary {
@@ -1000,9 +986,9 @@ fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
     let rendered = buffer_to_string(&terminal);
-    let header = rendered.lines().next().unwrap_or("");
-    assert!(header.contains("CONFIRM"), "narrow header:\n{header}");
-    assert!(header.contains("80%"), "narrow header:\n{header}");
+    let footer = rendered.lines().last().unwrap_or("");
+    assert!(footer.contains("(confirm)"), "narrow footer:\n{footer}");
+    assert!(footer.contains("80%/100k"), "narrow footer:\n{footer}");
 }
 
 #[test]

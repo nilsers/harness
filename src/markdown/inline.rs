@@ -32,7 +32,7 @@ pub(super) fn parse_inline_spans(
                 let code = &after_tick[..end_rel];
                 spans.push(Span::styled(
                     code.to_string(),
-                    base_style.fg(palette.yellow),
+                    base_style.fg(palette.magenta),
                 ));
                 i += 1 + end_rel + 1;
                 continue;

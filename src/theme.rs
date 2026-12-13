@@ -67,6 +67,7 @@ pub struct Palette {
     pub red: Color,
     pub magenta: Color,
     pub blue: Color,
+    pub user_bg: Color,
 }
 
 impl Palette {
@@ -79,6 +80,7 @@ impl Palette {
             red: Color::Red,
             magenta: Color::Magenta,
             blue: Color::Blue,
+            user_bg: Color::DarkGray,
         }
     }
 
@@ -91,6 +93,7 @@ impl Palette {
             red: Color::LightRed,
             magenta: Color::LightMagenta,
             blue: Color::LightBlue,
+            user_bg: Color::DarkGray,
         }
     }
 
@@ -103,6 +106,7 @@ impl Palette {
             red: Color::Red,
             magenta: Color::Magenta,
             blue: Color::Blue,
+            user_bg: Color::Gray,
         }
     }
 }

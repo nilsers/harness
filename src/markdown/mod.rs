@@ -108,14 +108,14 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             .or_else(|| trimmed_start.strip_prefix("## "))
         {
             let style = Style::default()
-                .fg(palette.cyan)
+                .fg(palette.yellow)
                 .add_modifier(Modifier::BOLD);
             lines.push(Line::from(parse_inline_spans(rest, style, palette)));
             continue;
         }
         if let Some(rest) = trimmed_start.strip_prefix("# ") {
             let style = Style::default()
-                .fg(palette.magenta)
+                .fg(palette.yellow)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
             lines.push(Line::from(parse_inline_spans(rest, style, palette)));
             continue;
@@ -140,8 +140,8 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             .or_else(|| trimmed_start.strip_prefix("+ "))
         {
             let mut spans = vec![Span::styled(
-                format!("{spaces}• "),
-                Style::default().fg(palette.cyan),
+                format!("{spaces}- "),
+                Style::default().fg(palette.magenta),
             )];
             spans.extend(parse_inline_spans(content, Style::default(), palette));
             lines.push(Line::from(spans));
@@ -152,7 +152,7 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
         if let Some((num, content)) = split_ordered_list(trimmed_start) {
             let mut spans = vec![Span::styled(
                 format!("{spaces}{num}. "),
-                Style::default().fg(palette.cyan),
+                Style::default().fg(palette.magenta),
             )];
             spans.extend(parse_inline_spans(content, Style::default(), palette));
             lines.push(Line::from(spans));

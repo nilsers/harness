@@ -1,9 +1,7 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
-};
+use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
 use ratatui::Frame;
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Instant;
@@ -20,10 +18,7 @@ use super::{badge_style, muted_style, SPINNER_FRAMES};
 const COLLAPSE_TOOL_THRESHOLD: usize = 12;
 
 pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(muted_style());
-    let inner = block.inner(area);
+    let inner = area;
     let wrap_width = inner.width.max(1);
     app.jump_pill_area = None;
     app.collapsible_header_rows.clear();
@@ -38,7 +33,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         app.transcript_viewport_height = inner.height;
         app.transcript_area = inner;
         app.search.match_rows.clear();
-        render_welcome_card(frame, area, block, app, palette);
+        render_welcome_card(frame, area, app, palette);
         return;
     }
 
@@ -149,7 +144,6 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
 
     let scrolled = Paragraph::new(visible_lines)
         .wrap(Wrap { trim: false })
-        .block(block)
         .scroll((local_scroll, 0));
     frame.render_widget(scrolled, area);
 
@@ -214,13 +208,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     }
 }
 
-fn render_welcome_card(
-    frame: &mut Frame,
-    area: Rect,
-    block: Block<'_>,
-    app: &App,
-    palette: &Palette,
-) {
+fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let mode_desc = match app.mode {
         ExecutionMode::Auto => ("AUTO", palette.green, "commands execute without prompting"),
         ExecutionMode::Confirm => ("CONFIRM", palette.yellow, "prompts before each command"),
@@ -346,12 +334,7 @@ fn render_welcome_card(
         }
     }
 
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(block),
-        area,
-    );
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 fn highlight_line_matches(line: &mut Line<'static>, needle_lower: &str, hl_style: Style) {
@@ -653,7 +636,7 @@ fn push_timestamp_span(spans: &mut Vec<Span<'static>>, ts: Option<u64>) {
 #[allow(clippy::too_many_arguments)]
 fn append_transcript_item(
     lines: &mut Vec<Line<'static>>,
-    item_idx: usize,
+    _item_idx: usize,
     item: &TranscriptItem,
     timestamp: Option<u64>,
     transcript_width: u16,
@@ -663,40 +646,42 @@ fn append_transcript_item(
 ) {
     match item {
         TranscriptItem::User(text) => {
-            if item_idx > 0 {
-                lines.push(Line::from(Span::styled(
-                    "─".repeat(rule_width),
-                    muted_style(),
-                )));
-            }
-            let mut header = vec![Span::styled(
-                "👤 You",
-                Style::default()
-                    .fg(palette.cyan)
-                    .add_modifier(Modifier::BOLD),
-            )];
-            push_timestamp_span(&mut header, timestamp);
-            lines.push(Line::from(header));
-            for l in text.lines() {
-                lines.push(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(palette.cyan)),
-                    Span::raw(l.to_string()),
-                ]));
+            let band_style = Style::default().bg(palette.user_bg);
+            let width = (transcript_width as usize).max(1);
+            let ts_label = timestamp
+                .filter(|&s| s > 0)
+                .map(|s| format!("[{}] ", format_hhmm(s)))
+                .unwrap_or_default();
+
+            let user_lines: Vec<&str> = if text.is_empty() {
+                vec![""]
+            } else {
+                text.lines().collect()
+            };
+            for (idx, l) in user_lines.iter().enumerate() {
+                let left = format!(" {l}");
+                let left_w = Span::raw(left.as_str()).width();
+                if idx == 0 && !ts_label.is_empty() && left_w + ts_label.len() + 2 <= width {
+                    let pad = width.saturating_sub(left_w + ts_label.len());
+                    lines.push(Line::from(vec![
+                        Span::styled(left, band_style),
+                        Span::styled(" ".repeat(pad), band_style),
+                        Span::styled(ts_label.clone(), band_style.add_modifier(Modifier::DIM)),
+                    ]));
+                } else {
+                    let pad = width.saturating_sub(left_w);
+                    lines.push(Line::from(Span::styled(
+                        format!("{left}{}", " ".repeat(pad)),
+                        band_style,
+                    )));
+                }
             }
             lines.push(Line::raw(""));
         }
         TranscriptItem::Assistant(text) => {
-            let mut header = vec![Span::styled(
-                "🤖 Assistant",
-                Style::default()
-                    .fg(palette.green)
-                    .add_modifier(Modifier::BOLD),
-            )];
-            push_timestamp_span(&mut header, timestamp);
-            lines.push(Line::from(header));
-            let md_width = transcript_width.saturating_sub(4);
+            let md_width = transcript_width.saturating_sub(2);
             for mut md_line in render_markdown(text, md_width, palette) {
-                md_line.spans.insert(0, Span::raw("  "));
+                md_line.spans.insert(0, Span::raw(" "));
                 lines.push(md_line);
             }
             lines.push(Line::raw(""));
@@ -709,21 +694,19 @@ fn append_transcript_item(
                 .unwrap_or_default();
             if expand_details {
                 lines.push(Line::from(Span::styled(
-                    format!(
-                        "▾ Thought{dur_suffix} · {char_count} chars (~{est_tokens} tok) — Ctrl+E to collapse"
-                    ),
+                    format!(" ▾ Thought{dur_suffix} · ~{est_tokens} tok — Ctrl+E to collapse"),
                     muted_style().add_modifier(Modifier::ITALIC),
                 )));
                 for l in text.lines() {
                     lines.push(Line::from(Span::styled(
-                        format!("  ┄ {l}"),
+                        format!(" {l}"),
                         muted_style().add_modifier(Modifier::ITALIC),
                     )));
                 }
             } else {
                 lines.push(Line::from(Span::styled(
                     format!(
-                        "▸ Thought{dur_suffix} · {char_count} chars (~{est_tokens} tok) — ↕ Ctrl+E to expand"
+                        " ▸ Thought{dur_suffix} · {char_count} chars (~{est_tokens} tok) — Ctrl+E to expand"
                     ),
                     muted_style().add_modifier(Modifier::ITALIC),
                 )));
@@ -736,26 +719,32 @@ fn append_transcript_item(
             output,
             duration_ms,
         } => {
-            let badge = if output.timed_out {
+            let status_span = if output.timed_out {
                 Span::styled(" TIMED OUT ", badge_style(palette.red))
             } else if output.exit_code == Some(0) {
-                Span::styled(" exit 0 ", badge_style(palette.green))
+                Span::styled("✓", Style::default().fg(palette.green))
             } else {
                 let code = output
                     .exit_code
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "signal".to_string());
-                Span::styled(format!(" exit {code} "), badge_style(palette.red))
+                Span::styled(
+                    format!("✗ exit {code}"),
+                    Style::default()
+                        .fg(palette.red)
+                        .add_modifier(Modifier::BOLD),
+                )
             };
 
             let mut header_spans = vec![
+                Span::raw(" "),
+                status_span,
                 Span::styled(
-                    format!("⚙ {} ", kind.name()),
+                    format!(" {}", kind.name()),
                     Style::default()
                         .fg(palette.yellow)
                         .add_modifier(Modifier::BOLD),
                 ),
-                badge,
             ];
             if let Some(ms) = duration_ms {
                 header_spans.push(Span::styled(
@@ -953,20 +942,10 @@ fn append_streaming_lines(
     if reasoning.is_empty() && content.is_empty() {
         return;
     }
-    lines.push(Line::from(Span::styled(
-        "🤖 Assistant",
-        Style::default()
-            .fg(palette.green)
-            .add_modifier(Modifier::BOLD),
-    )));
     if !reasoning.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  ┄ Thinking…",
-            muted_style().add_modifier(Modifier::ITALIC),
-        )));
         for l in reasoning.lines() {
             lines.push(Line::from(Span::styled(
-                format!("  ┄ {l}"),
+                format!(" {l}"),
                 muted_style().add_modifier(Modifier::ITALIC),
             )));
         }
@@ -975,13 +954,13 @@ fn append_streaming_lines(
         }
     }
     if !content.is_empty() {
-        let mut md_lines = render_markdown(content, width.saturating_sub(4), palette);
+        let mut md_lines = render_markdown(content, width.saturating_sub(2), palette);
         if content.ends_with('\n') || md_lines.is_empty() {
             md_lines.push(Line::raw(""));
         }
         let last_idx = md_lines.len().saturating_sub(1);
         for (idx, mut md_line) in md_lines.into_iter().enumerate() {
-            md_line.spans.insert(0, Span::raw("  "));
+            md_line.spans.insert(0, Span::raw(" "));
             if idx == last_idx {
                 md_line
                     .spans
@@ -991,7 +970,7 @@ fn append_streaming_lines(
         }
     } else {
         lines.push(Line::from(Span::styled(
-            "  ▌",
+            " ▌",
             Style::default().fg(palette.cyan),
         )));
     }
