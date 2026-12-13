@@ -93,6 +93,28 @@ Example:
 
 Use `cargo semver-checks` (via [`cargo-semver-checks`](https://crates.io/crates/cargo-semver-checks)) after API surface changes to verify version bump correctness.
 
+## Release
+
+Releases use the `Release` GitHub Actions workflow (`.github/workflows/release.yml`).
+
+**Process:**
+
+1. Update `CHANGELOG.md` — move `[Unreleased]` entries to a new versioned section with date.
+2. Run `cargo semver-checks` if the public API changed to confirm correct bump level.
+3. Trigger **Actions → Release** manually, entering the version (e.g. `0.2.0`).
+4. Workflow steps:
+   - Bumps `Cargo.toml` version via `sed`.
+   - Builds release binaries for macOS aarch64 and Linux x86_64.
+   - Packages each binary as a `.tar.gz` with a SHA-256 checksum.
+   - Creates a GitHub Release with both artifacts attached.
+5. (Optional later) Publish to crates.io with `cargo publish`.
+
+**Version bump rules:**
+
+- **MAJOR** — breaking public API changes.
+- **MINOR** — new backwards-compatible functionality.
+- **PATCH** — backwards-compatible bug fixes.
+
 ## Design & Coding Rules
 
 - **Always use `rg` (ripgrep) for codebase search**; fall back to `grep` only when `rg` is unavailable. Use `rg "pattern" src/` for fast, readable, color-highlighted results. Add `--no-heading` for pathless output on simple searches.
