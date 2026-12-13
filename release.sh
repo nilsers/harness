@@ -30,17 +30,30 @@ if git tag -l "v${VERSION}" | grep -q "v${VERSION}"; then
   exit 1
 fi
 
-# Check that [Unreleased] section exists in CHANGELOG.md
-if ! grep -q "\[Unreleased\]" CHANGELOG.md; then
-  echo "ERROR: No [Unreleased] section found in CHANGELOG.md."
+# Check that [Unreleased] section exists and has at least one entry in CHANGELOG.md
+if ! grep -q "^## \[Unreleased\]" CHANGELOG.md; then
+  echo "ERROR: No '## [Unreleased]' section found in CHANGELOG.md."
   exit 1
 fi
 
-# Determine semver bump level from commit history since last tag
+UNRELEASED_BODY=$(awk '/^## \[Unreleased\]/{flag=1; next} /^## \[/{flag=0} flag' CHANGELOG.md)
+if ! echo "$UNRELEASED_BODY" | grep -qE '^[[:space:]]*-[[:space:]]+'; then
+  echo "ERROR: [Unreleased] section in CHANGELOG.md has no entries."
+  exit 1
+fi
+
+# Validate any [#hash] commit references in [Unreleased]
+for ref in $(echo "$UNRELEASED_BODY" | grep -oE '\[#[0-9a-f]{7,40}\]' | tr -d '[#]' || true); do
+  if ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
+    echo "ERROR: CHANGELOG.md references unknown commit hash #$ref."
+    exit 1
+  fi
+done
+
+# Determine semver bump level from commit history since last tag and validate VERSION
 LAST_TAG=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || echo "")
 if [ -n "$LAST_TAG" ]; then
   BUMP_TYPE=""
-  # Check for breaking changes
   if git log "${LAST_TAG}..HEAD" --pretty=format:"%s" | grep -qE '^(feat|fix)(\([^)]*\))?!:'; then
     BUMP_TYPE="MAJOR"
   elif git log "${LAST_TAG}..HEAD" --pretty=format:"%s" | grep -qE '^feat'; then
@@ -52,6 +65,27 @@ if [ -n "$LAST_TAG" ]; then
   if [ -n "$BUMP_TYPE" ]; then
     echo "Detected bump level: $BUMP_TYPE"
   fi
+
+  LAST_VER="${LAST_TAG#v}"
+  IFS='.' read -r OLD_MAJ OLD_MIN OLD_PAT <<< "$LAST_VER"
+  IFS='.' read -r NEW_MAJ NEW_MIN NEW_PAT <<< "$VERSION"
+
+  if [ "$NEW_MAJ" -lt "$OLD_MAJ" ] || \
+     { [ "$NEW_MAJ" -eq "$OLD_MAJ" ] && [ "$NEW_MIN" -lt "$OLD_MIN" ]; } || \
+     { [ "$NEW_MAJ" -eq "$OLD_MAJ" ] && [ "$NEW_MIN" -eq "$OLD_MIN" ] && [ "$NEW_PAT" -le "$OLD_PAT" ]; }; then
+    echo "ERROR: Version $VERSION must be greater than last tag $LAST_TAG."
+    exit 1
+  fi
+
+  if [ "$BUMP_TYPE" = "MAJOR" ] && [ "$NEW_MAJ" -le "$OLD_MAJ" ]; then
+    echo "ERROR: Breaking changes detected since $LAST_TAG; expected a MAJOR bump (> $OLD_MAJ.x.x), got $VERSION."
+    exit 1
+  fi
+
+  if [ "$BUMP_TYPE" = "MINOR" ] && [ "$NEW_MAJ" -eq "$OLD_MAJ" ] && [ "$NEW_MIN" -le "$OLD_MIN" ]; then
+    echo "ERROR: New features (feat) detected since $LAST_TAG; expected at least a MINOR bump (> $OLD_MAJ.$OLD_MIN.x), got $VERSION."
+    exit 1
+  fi
 fi
 
 echo "=== Release $VERSION ==="
@@ -62,12 +96,13 @@ TODAY=$(date +%Y-%m-%d)
 sed -i.bak "s/\[Unreleased\]/[$VERSION] – $TODAY/" CHANGELOG.md
 rm CHANGELOG.md.bak
 
-# Bump version in Cargo.toml
+# Bump version in Cargo.toml and sync Cargo.lock
 sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
 rm Cargo.toml.bak
+cargo update -w --offline >/dev/null 2>&1 || cargo check --quiet
 
 # Stage changes
-git add CHANGELOG.md Cargo.toml
+git add CHANGELOG.md Cargo.toml Cargo.lock
 
 # Commit
 git commit -m "chore: release v${VERSION}"

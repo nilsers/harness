@@ -30,11 +30,34 @@ jobs:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Check AGENTS.md rules
+        run: ./scripts/check-rules.sh
+
       - name: Check formatting
         run: cargo fmt --check
 
       - name: Check clippy
         run: cargo clippy --all-targets -- -D warnings
+
+  commits:
+    name: Conventional Commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate PR commit messages
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          for sha in $(git rev-list "${base}..${head}"); do
+            msg_file=$(mktemp)
+            git log -1 --pretty=%B "$sha" > "$msg_file"
+            ./hooks/commit-msg "$msg_file"
+            rm -f "$msg_file"
+          done
 
   test:
     name: Test

@@ -2,6 +2,12 @@
 # pre-commit: run fmt + clippy before each commit
 set -euo pipefail
 
+echo "pre-commit: running scripts/check-rules.sh ..."
+if ! ./scripts/check-rules.sh; then
+    echo "ERROR: scripts/check-rules.sh failed."
+    exit 1
+fi
+
 echo "pre-commit: running cargo fmt --check ..."
 if ! cargo fmt --check; then
     echo "ERROR: cargo fmt --check failed. Run 'cargo fmt' and stage the changes."

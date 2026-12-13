@@ -29,6 +29,7 @@ use crate::llm::{LlmClient, OpenAiClient};
 use crate::prefs::PrefsStore;
 use crate::session::{format_relative_age, SessionStore};
 
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 #[tokio::main]
 async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
@@ -272,6 +273,7 @@ async fn main() -> Result<()> {
     .await
 }
 
+#[allow(clippy::print_stdout, clippy::print_stderr)]
 async fn run_headless_goal<C: LlmClient + 'static>(
     mut agent: Agent<C>,
     objective: &str,
