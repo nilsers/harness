@@ -117,18 +117,19 @@ pub(super) fn parse_inline_spans(
                     flush_plain(&mut plain, &mut spans);
                     let label = &after_open[..close_bracket];
                     let url = &after_mid[..close_paren];
-                    spans.push(Span::styled(
-                        label.to_string(),
-                        base_style
-                            .fg(palette.blue)
-                            .add_modifier(Modifier::UNDERLINED),
-                    ));
-                    if !url.is_empty() && url != label {
-                        spans.push(Span::styled(
-                            format!(" ({url})"),
-                            Style::default().add_modifier(Modifier::DIM),
-                        ));
-                    }
+                    let link_style = base_style
+                        .fg(palette.blue)
+                        .add_modifier(Modifier::UNDERLINED);
+                    // OSC 8 terminal hyperlink: clickable link
+                    let url_escaped = url.replace(['\x1b', '\x5c'], "");
+                    let link_text = if !url.is_empty() && url != label {
+                        format!("{} ({})", label, url)
+                    } else {
+                        label.to_string()
+                    };
+                    let clickable =
+                        format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", url_escaped, link_text);
+                    spans.push(Span::styled(clickable, link_style));
                     i += 1 + close_bracket + 2 + close_paren + 1;
                     continue;
                 }

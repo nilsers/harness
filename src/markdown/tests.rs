@@ -5,8 +5,76 @@ use crate::theme::Palette;
 
 use super::render_markdown;
 
+/// Strip OSC 8 hyperlink escape sequences to get visible text only.
+fn strip_osc8(s: &str) -> String {
+    let mut result = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let n = bytes.len();
+    while i < n {
+        if bytes[i] == b'\x1b'
+            && i + 1 < n
+            && bytes[i + 1] == b']'
+            && i + 4 < n
+            && bytes[i + 2] == b'8'
+            && bytes[i + 3] == b';'
+            && bytes[i + 4] == b';'
+        {
+            // Found start of OSC 8: ESC ] 8 ; ;
+            let mut j = i + 5;
+            // Skip URL until ESC \
+            while j + 1 < n && !(bytes[j] == b'\x1b' && bytes[j + 1] == b'\\') {
+                j += 1;
+            }
+            if j + 1 >= n {
+                result.push('\x1b');
+                i += 1;
+                continue;
+            }
+            j += 2; // Skip past ESC \
+            let text_start = j;
+            // Collect visible text until closing ESC ] 8 ; ; ESC \
+            let mut text_end = j;
+            while text_end + 4 < n {
+                if bytes[text_end] == b'\x1b'
+                    && bytes[text_end + 1] == b']'
+                    && bytes[text_end + 2] == b'8'
+                    && bytes[text_end + 3] == b';'
+                    && bytes[text_end + 4] == b';'
+                {
+                    // Check for final ESC \
+                    let close_pos = text_end + 5;
+                    if close_pos + 1 < n
+                        && bytes[close_pos] == b'\x1b'
+                        && bytes[close_pos + 1] == b'\\'
+                    {
+                        break;
+                    }
+                }
+                text_end += 1;
+            }
+            // Append visible text
+            if text_end > text_start {
+                if let Ok(visible) = std::str::from_utf8(&bytes[text_start..text_end]) {
+                    result.push_str(visible);
+                }
+            }
+            i = text_end;
+        } else {
+            // Safely advance by one character
+            let ch = s[i..].chars().next().unwrap();
+            result.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    result
+}
+
 fn line_text(line: &Line<'_>) -> String {
-    line.spans.iter().map(|s| s.content.as_ref()).collect()
+    line.spans
+        .iter()
+        .map(|s| strip_osc8(s.content.as_ref()))
+        .collect()
 }
 
 #[test]
