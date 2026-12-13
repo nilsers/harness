@@ -112,9 +112,17 @@ git push origin main
 git tag -a "v${VERSION}" -m "Release v${VERSION}"
 git push origin "v${VERSION}"
 
+# Trigger the Release workflow automatically
+echo "Triggering Actions → Release workflow for v${VERSION}..."
+if gh workflow run "Release" --ref "v${VERSION}" -f "version=${VERSION}" 2>&1; then
+  echo "Release workflow triggered successfully."
+else
+  echo "WARNING: Failed to trigger the Release workflow automatically."
+  echo "  Please trigger it manually: gh workflow run Release --ref v${VERSION} -f version=${VERSION}"
+fi
+
 echo ""
 echo "=== Release v${VERSION} pushed ==="
 echo ""
 echo "Next steps:"
-echo "  1. Trigger Actions → Release manually with version $VERSION"
-echo "  2. (Optional) Publish to crates.io: cargo publish"
+echo "  1. (Optional) Publish to crates.io: cargo publish"

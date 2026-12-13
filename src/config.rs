@@ -237,7 +237,13 @@ impl Config {
              You have TWO tools:\n\
              1. `bash` — for files, git, searching, builds, tests, and managing processes.\n\
              2. `execute_code` — a persistent stateful Python 3 REPL (variables and imports survive across calls) for computation, data processing, structured transforms, and everything else.\n\
-             Prefer `bash` for shell/filesystem/process tasks and `execute_code` for Python logic and data work. Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) within a single `bash` tool call whenever possible, rather than issuing separate tool calls for each step. Never remove or override uncommitted work; stop and ask the user first. Do not add comments to code unless the user requests them. Summarize results clearly for the user. All output using ASD-STE100. Prefer glanceable lists instead of long sentences.",
+             Prefer `bash` for shell/filesystem/process tasks and `execute_code` for Python logic and data work. Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) within a single `bash` tool call whenever possible, rather than issuing separate tool calls for each step. Never remove or override uncommitted work; stop and ask the user first. Do not add comments to code unless the user requests them. Summarize results clearly for the user. All output using ASD-STE100. Prefer glanceable lists instead of long sentences.\n\
+             \n\
+             ## General Rules\n\
+             - Always use `rg` (ripgrep) for codebase search; fall back to `grep` only when `rg` is unavailable.\n\
+             - Always format git commit messages using Conventional Commits (e.g., `feat(tui): ...`, `fix(ui): ...`, `refactor(agent): ...`, `docs: ...`).\n\
+             - Make illegal states unrepresentable: prefer enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync.\n\
+             - Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with `#[allow(dead_code)]`.",
             workdir = workdir.display()
         );
 

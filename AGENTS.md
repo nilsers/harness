@@ -109,11 +109,7 @@ After the script finishes, trigger **Actions → Release** manually with the sam
 
 ## Design & Coding Rules
 
-- **Always use `rg` (ripgrep) for codebase search**; fall back to `grep` only when `rg` is unavailable. Use `rg "pattern" src/` for fast, readable, color-highlighted results. Add `--no-heading` for pathless output on simple searches.
-- **Conventional Commits:** Always format git commit messages using [Conventional Commits](https://www.conventionalcommits.org/) (e.g., `feat(tui): ...`, `fix(ui): ...`, `refactor(agent): ...`, `docs: ...`).
 - **Two-tool design:** Keep `bash` (files/processes) and `execute_code` (stateful Python 3 REPL) as the two LLM tools unless explicitly asked to introduce another tool.
-- **Make illegal states unrepresentable:** Prefer Rust enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync (e.g., message roles, tool exit/timeout state, UI modal/streaming states).
-- **Delete dead code:** Remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with `#[allow(dead_code)]`.
 - **TUI hygiene:** Never print directly to `stdout`/`stderr` from library/agent/tool code—the TUI owns the terminal. Always restore raw mode and the alternate screen on exit or error.
 - **Safety & protocol invariants:**
   - Slice strings only on valid UTF-8 char boundaries (input cursor movement, `truncate_output`, markdown/tag parsing).
