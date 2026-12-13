@@ -12,11 +12,13 @@ An interactive TUI (and headless `--goal`) AI coding agent written in Rust, equi
 
 ## Installation
 
+> While this repository is private, downloading prebuilt releases requires an authenticated [GitHub CLI (`gh`)](https://cli.github.com/).
+
 ### macOS (Apple Silicon)
 
 ```sh
 mkdir -p ~/.local/bin
-curl -fsSL https://github.com/nilsers/harness/releases/latest/download/harness-macos-aarch64 -o ~/.local/bin/harness
+gh release download -R nilsers/harness -p harness-macos-aarch64 -O ~/.local/bin/harness --clobber
 chmod +x ~/.local/bin/harness
 ```
 
@@ -24,7 +26,7 @@ chmod +x ~/.local/bin/harness
 
 ```sh
 mkdir -p ~/.local/bin
-curl -fsSL https://github.com/nilsers/harness/releases/latest/download/harness-linux-x86_64 -o ~/.local/bin/harness
+gh release download -R nilsers/harness -p harness-linux-x86_64 -O ~/.local/bin/harness --clobber
 chmod +x ~/.local/bin/harness
 ```
 
@@ -36,8 +38,7 @@ Each release also includes `.tar.gz` archives and `.sha256` checksums:
 
 ```sh
 # Replace harness-macos-aarch64 with harness-linux-x86_64 on Linux
-curl -fsSLO https://github.com/nilsers/harness/releases/latest/download/harness-macos-aarch64.tar.gz
-curl -fsSLO https://github.com/nilsers/harness/releases/latest/download/harness-macos-aarch64.tar.gz.sha256
+gh release download -R nilsers/harness -p 'harness-macos-aarch64.tar.gz*' --clobber
 shasum -a 256 -c harness-macos-aarch64.tar.gz.sha256
 ```
 
