@@ -1,4 +1,4 @@
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -54,10 +54,38 @@ impl FromStr for ReasoningEffort {
     }
 }
 
-/// Interactive TUI AI agent harness equipped with a single `execute_code` tool.
+/// Optional CLI subcommands (e.g., `harness run <component>`).
+#[derive(Debug, Clone, Subcommand)]
+pub enum SubCommand {
+    /// Run a project or global software-building component defined in `.harness/components.json` or `.harness/bin/`.
+    Run(RunArgs),
+}
+
+/// Arguments for `harness run`.
+#[derive(Debug, Clone, Args)]
+pub struct RunArgs {
+    /// List all discovered components and exit.
+    #[arg(long, default_value_t = false)]
+    pub list: bool,
+
+    /// Bypass output filtering and print raw stdout/stderr.
+    #[arg(long, default_value_t = false)]
+    pub raw: bool,
+
+    /// Name of the component to run (e.g., `test`, `lint`, `check`).
+    pub name: Option<String>,
+
+    /// Extra arguments forwarded to the component command (after `--`).
+    #[arg(last = true)]
+    pub extra_args: Vec<String>,
+}
+
+/// Interactive TUI AI agent harness equipped with `bash` and `execute_code` tools.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "harness", version, about)]
 pub struct Config {
+    #[command(subcommand)]
+    pub command: Option<SubCommand>,
     /// Use a local MLX/oMLX inference server (defaults to http://localhost:8000/v1 and auto-detects the loaded model from /v1/models).
     #[arg(long, default_value_t = false)]
     pub mlx: bool,
@@ -223,6 +251,12 @@ impl Config {
             }
         }
 
+        // Append discovered project/global components summary if any are configured
+        let components = crate::components::ComponentRegistry::load(&workdir);
+        if let Some(section) = components.format_prompt_section() {
+            prompt.push_str(&format!("\n\n{section}"));
+        }
+
         prompt
     }
 }
@@ -290,6 +324,7 @@ mod tests {
         )
         .unwrap();
         let cfg = Config {
+            command: None,
             mlx: false,
             api_key: None,
             base_url: Some("http://localhost:8080/v1".to_string()),

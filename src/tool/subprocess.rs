@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -10,6 +10,32 @@ use tokio::sync::mpsc;
 use crate::guardrails::sensitive_env_vars_to_scrub;
 
 use super::{truncate_output, ToolOutput, MAX_TIMEOUT_SECS};
+
+/// Execution options for `bash -c` subprocesses.
+pub struct BashExecOptions {
+    pub timeout_secs: u64,
+    pub max_output_bytes: usize,
+    pub extra_path_dirs: Vec<PathBuf>,
+    pub chunk_tx: Option<mpsc::UnboundedSender<String>>,
+}
+
+/// Executes a shell command via `bash -c` inside `workdir` with custom options.
+pub async fn execute_bash_with_options(
+    command: &str,
+    workdir: &Path,
+    opts: BashExecOptions,
+) -> Result<ToolOutput> {
+    run_subprocess(
+        "bash",
+        &["-c", command],
+        workdir,
+        opts.timeout_secs,
+        opts.max_output_bytes,
+        &opts.extra_path_dirs,
+        opts.chunk_tx,
+    )
+    .await
+}
 
 /// Executes a shell command via `bash -c` inside `workdir`, enforcing `timeout_secs` and output truncation.
 #[cfg(test)]
@@ -25,26 +51,8 @@ pub async fn execute_bash(
         workdir,
         timeout_secs,
         max_output_bytes,
+        &[],
         None,
-    )
-    .await
-}
-
-/// Executes a shell command via `bash -c` and streams live output chunks to `chunk_tx`.
-pub async fn execute_bash_streaming(
-    command: &str,
-    workdir: &Path,
-    timeout_secs: u64,
-    max_output_bytes: usize,
-    chunk_tx: Option<mpsc::UnboundedSender<String>>,
-) -> Result<ToolOutput> {
-    run_subprocess(
-        "bash",
-        &["-c", command],
-        workdir,
-        timeout_secs,
-        max_output_bytes,
-        chunk_tx,
     )
     .await
 }
@@ -63,6 +71,7 @@ pub async fn execute_code(
         workdir,
         timeout_secs,
         max_output_bytes,
+        &[],
         None,
     )
     .await
@@ -179,6 +188,7 @@ async fn run_subprocess(
     workdir: &Path,
     timeout_secs: u64,
     max_output_bytes: usize,
+    extra_path_dirs: &[PathBuf],
     chunk_tx: Option<mpsc::UnboundedSender<String>>,
 ) -> Result<ToolOutput> {
     let clamped_timeout = timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
@@ -186,9 +196,18 @@ async fn run_subprocess(
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(workdir)
+        .env("HARNESS", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if !extra_path_dirs.is_empty() {
+        let existing = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths: Vec<PathBuf> = extra_path_dirs.to_vec();
+        paths.extend(std::env::split_paths(&existing));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+    }
     configure_sandboxed_command(&mut cmd);
 
     let mut child = cmd

@@ -1,0 +1,478 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::config::{Config, SubCommand};
+use crate::tool::ToolOutput;
+use clap::Parser;
+
+use super::filters::{
+    apply_filter, filter_cargo_test, filter_go_test, filter_pytest, filter_rustc_diagnostics,
+    BuiltinFilter, FilterSpec,
+};
+use super::runner::run_component;
+use super::{parse_simple_harness_run_component, ComponentRegistry};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_tmpdir(prefix: &str) -> PathBuf {
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "harness_components_test_{prefix}_{}_{n}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn cargo_test_filter_summarizes_multi_suite_pass() {
+    let raw = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "\
+running 10 tests
+test a::one ... ok
+test a::two ... ok
+test result: ok. 10 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+running 3 tests
+test b::one ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+"
+        .to_string(),
+        stderr: "   Compiling harness v0.1.0\n    Finished `test` profile\n".to_string(),
+    };
+
+    let filtered = filter_cargo_test("cargo test", &raw);
+    assert!(filtered.llm_text.contains("exit_code: 0"));
+    assert!(filtered
+        .llm_text
+        .contains("[cargo-test] PASS: 13 passed, 0 failed, 1 ignored (2 suite(s))"));
+    // Passing test names and Compiling noise should not be sent to LLM.
+    assert!(!filtered.llm_text.contains("test a::one"));
+    assert!(!filtered.llm_text.contains("Compiling harness"));
+    assert!(filtered.raw_log_path.is_none());
+}
+
+#[test]
+fn cargo_test_filter_preserves_full_failure_errors_only() {
+    let raw = ToolOutput {
+        exit_code: Some(101),
+        timed_out: false,
+        stdout: "\
+running 3 tests
+test ok_one ... ok
+test ok_two ... ok
+test bad_case ... FAILED
+
+failures:
+
+---- bad_case stdout ----
+thread 'bad_case' panicked at src/lib.rs:42:5:
+assertion `left == right` failed: UTF-8 café 🚀
+  left: 1
+ right: 2
+
+failures:
+    bad_case
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+"
+        .to_string(),
+        stderr: "   Compiling harness v0.1.0\n".to_string(),
+    };
+
+    let filtered = filter_cargo_test("cargo test", &raw);
+    assert!(filtered.llm_text.contains("exit_code: 101"));
+    assert!(filtered
+        .llm_text
+        .contains("[cargo-test] FAIL: 2 passed, 1 failed, 0 ignored (1 suite(s))"));
+    assert!(filtered.llm_text.contains("---- bad_case stdout ----"));
+    assert!(filtered.llm_text.contains("UTF-8 café 🚀"));
+    assert!(filtered.llm_text.contains("left: 1"));
+    assert!(filtered.llm_text.contains("[full output:"));
+    // Passing tests should be omitted.
+    assert!(!filtered.llm_text.contains("test ok_one"));
+    assert!(!filtered.llm_text.contains("test ok_two"));
+    if let Some(path) = filtered.raw_log_path {
+        assert!(path.exists());
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn cargo_test_filter_falls_back_to_compiler_errors_when_build_fails() {
+    let raw = ToolOutput {
+        exit_code: Some(101),
+        timed_out: false,
+        stdout: String::new(),
+        stderr: "\
+   Compiling harness v0.1.0
+error[E0425]: cannot find value `missing` in this scope
+ --> src/main.rs:10:5
+  |
+10 |     missing
+  |     ^^^^^^^ not found in this scope
+
+error: could not compile `harness` (bin \"harness\") due to 1 previous error
+"
+        .to_string(),
+    };
+
+    let filtered = filter_cargo_test("cargo test", &raw);
+    assert!(filtered.llm_text.contains("[rustc] FAIL: 2 error(s)"));
+    assert!(filtered.llm_text.contains("error[E0425]"));
+    assert!(!filtered.llm_text.contains("Compiling harness"));
+    if let Some(path) = filtered.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn rustc_diagnostics_filter_clean_pass_and_fail() {
+    let pass = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: String::new(),
+        stderr: "    Checking harness v0.1.0\n    Finished `dev` profile\n".to_string(),
+    };
+    let res = filter_rustc_diagnostics("cargo clippy", &pass);
+    assert!(res.llm_text.contains("[rustc] PASS: clean (0 warnings)"));
+
+    let fail = ToolOutput {
+        exit_code: Some(101),
+        timed_out: false,
+        stdout: String::new(),
+        stderr: "    Checking harness v0.1.0\nerror: unused variable `x`\n".to_string(),
+    };
+    let res_fail = filter_rustc_diagnostics("cargo clippy", &fail);
+    assert!(res_fail.llm_text.contains("error: unused variable `x`"));
+    assert!(!res_fail.llm_text.contains("Checking harness"));
+    if let Some(path) = res_fail.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn pytest_filter_pass_and_fail() {
+    let pass = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "tests/test_a.py ....\n================ 4 passed in 0.10s ================\n"
+            .to_string(),
+        stderr: String::new(),
+    };
+    let res = filter_pytest("pytest", &pass);
+    assert!(res.llm_text.contains("[pytest] PASS: 4 passed in 0.10s"));
+    assert!(!res.llm_text.contains("tests/test_a.py"));
+
+    let fail = ToolOutput {
+        exit_code: Some(1),
+        timed_out: false,
+        stdout: "\
+tests/test_a.py .F
+=================================== FAILURES ===================================
+__________________________________ test_fail ___________________________________
+    def test_fail():
+>       assert 1 == 2
+E       assert 1 == 2
+=========================== 1 failed, 1 passed in 0.12s ===========================
+"
+        .to_string(),
+        stderr: String::new(),
+    };
+    let res_fail = filter_pytest("pytest", &fail);
+    assert!(res_fail
+        .llm_text
+        .contains("[pytest] FAIL: 1 failed, 1 passed in 0.12s"));
+    assert!(res_fail.llm_text.contains("assert 1 == 2"));
+    if let Some(path) = res_fail.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn go_test_filter_pass_and_fail() {
+    let pass = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "ok  \texample.com/pkg/a\t0.01s\nok  \texample.com/pkg/b\t0.02s\n".to_string(),
+        stderr: String::new(),
+    };
+    let res = filter_go_test("go test ./...", &pass);
+    assert!(res
+        .llm_text
+        .contains("[go-test] PASS: 2 package(s) passed, 0 failed"));
+
+    let fail = ToolOutput {
+        exit_code: Some(1),
+        timed_out: false,
+        stdout: "\
+=== RUN   TestGood
+--- PASS: TestGood (0.00s)
+=== RUN   TestBad
+--- FAIL: TestBad (0.00s)
+    bad_test.go:12: expected 42, got 0
+FAIL\texample.com/pkg/a\t0.01s
+"
+        .to_string(),
+        stderr: String::new(),
+    };
+    let res_fail = filter_go_test("go test ./...", &fail);
+    assert!(res_fail.llm_text.contains("--- FAIL: TestBad"));
+    assert!(res_fail.llm_text.contains("expected 42, got 0"));
+    assert!(!res_fail.llm_text.contains("TestGood"));
+    if let Some(path) = res_fail.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn layered_registry_overrides_and_discovers_bin_scripts() {
+    let root = unique_tmpdir("layered");
+    let global_dir = root.join("global");
+    let project_dir = root.join("project");
+    fs::create_dir_all(global_dir.join("bin")).unwrap();
+    fs::create_dir_all(project_dir.join("bin")).unwrap();
+
+    fs::write(
+        global_dir.join("components.json"),
+        r#"{
+            "components": {
+                "test": {
+                    "description": "Global test",
+                    "command": "echo global",
+                    "read_only": true
+                },
+                "global-only": {
+                    "description": "Only in global",
+                    "command": "echo g"
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    fs::write(
+        project_dir.join("components.json"),
+        r#"{
+            "components": {
+                "test": {
+                    "description": "Project test",
+                    "command": "echo project",
+                    "read_only": true
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let script_path = project_dir.join("bin").join("my-tool");
+    fs::write(
+        &script_path,
+        "#!/usr/bin/env bash\n# description: Custom project tool\necho hi\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let reg = ComponentRegistry::load_from_paths(Some(&global_dir), Some(&project_dir));
+    assert_eq!(reg.get("test").unwrap().description, "Project test");
+    assert_eq!(
+        reg.get("global-only").unwrap().description,
+        "Only in global"
+    );
+    assert_eq!(
+        reg.get("my-tool").unwrap().description,
+        "Custom project tool"
+    );
+    assert!(reg.is_read_only_component("test"));
+    assert!(!reg.is_read_only_component("my-tool"));
+    // Project bin precedes global bin in PATH.
+    assert_eq!(reg.extra_path_dirs()[0], project_dir.join("bin"));
+    assert_eq!(reg.extra_path_dirs()[1], global_dir.join("bin"));
+
+    let prompt = reg.format_prompt_section().unwrap();
+    assert!(prompt.contains("`test` [read-only]: Project test"));
+    assert!(prompt.contains("`my-tool`: Custom project tool"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn command_filter_matching_and_raw_opt_out() {
+    let reg = ComponentRegistry::default();
+    assert_eq!(
+        reg.match_filter_for_command("cargo test --lib"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::CargoTest
+        })
+    );
+    assert_eq!(
+        reg.match_filter_for_command("RUST_BACKTRACE=1 cargo test"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::CargoTest
+        })
+    );
+    // Opt-out via HARNESS_RAW=1
+    assert_eq!(
+        reg.match_filter_for_command("HARNESS_RAW=1 cargo test"),
+        None
+    );
+    // Piped commands are not auto-filtered (agent already shaped output)
+    assert_eq!(reg.match_filter_for_command("cargo test | rg FAILED"), None);
+    // `harness run` already filters its own output — do not double-filter
+    assert_eq!(reg.match_filter_for_command("harness run test"), None);
+}
+
+#[test]
+fn parse_simple_harness_run_for_plan_mode() {
+    assert_eq!(
+        parse_simple_harness_run_component("harness run test"),
+        Some("test")
+    );
+    assert_eq!(
+        parse_simple_harness_run_component("harness run --raw check"),
+        Some("check")
+    );
+    // Shell chaining / redirections must be rejected
+    assert_eq!(
+        parse_simple_harness_run_component("harness run test && rm -rf /"),
+        None
+    );
+    assert_eq!(
+        parse_simple_harness_run_component("harness run test > out.txt"),
+        None
+    );
+    assert_eq!(parse_simple_harness_run_component("cargo test"), None);
+}
+
+#[tokio::test]
+async fn script_filter_supports_json_plain_text_and_fallback() {
+    let root = unique_tmpdir("script_filter");
+
+    // 1. JSON output script
+    let json_script = root.join("json_filter.sh");
+    fs::write(
+        &json_script,
+        "#!/usr/bin/env bash\ncat >/dev/null\necho '{\"llm_text\": \"CUSTOM PASS\", \"summary\": \"ok\"}'\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&json_script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let raw = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "verbose output".to_string(),
+        stderr: String::new(),
+    };
+    let out = apply_filter(
+        &FilterSpec::Script {
+            path: json_script,
+            timeout_secs: 3,
+        },
+        "custom-cmd",
+        &raw,
+        4096,
+        &root,
+    )
+    .await;
+    assert_eq!(out.llm_text, "CUSTOM PASS");
+    assert_eq!(out.summary.as_deref(), Some("ok"));
+
+    // 2. Missing script falls back cleanly to raw output
+    let fallback = apply_filter(
+        &FilterSpec::Script {
+            path: root.join("does_not_exist.sh"),
+            timeout_secs: 3,
+        },
+        "custom-cmd",
+        &raw,
+        4096,
+        &root,
+    )
+    .await;
+    assert!(fallback.llm_text.contains("verbose output"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn run_component_executes_depends_and_detects_cycles() {
+    let root = unique_tmpdir("runner");
+    let proj = root.join(".harness");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(
+        proj.join("components.json"),
+        r#"{
+            "components": {
+                "step1": {
+                    "description": "First step",
+                    "command": "echo one",
+                    "filter": { "type": "summary-only", "on_pass": "STEP1 OK" },
+                    "read_only": true
+                },
+                "step2": {
+                    "description": "Second step",
+                    "command": "echo two",
+                    "read_only": true
+                },
+                "all": {
+                    "description": "Both",
+                    "depends": ["step1", "step2"],
+                    "read_only": true
+                },
+                "cycle_a": {
+                    "depends": ["cycle_b"],
+                    "read_only": true
+                },
+                "cycle_b": {
+                    "depends": ["cycle_a"],
+                    "read_only": true
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let reg = ComponentRegistry::load_from_paths(None, Some(&proj));
+    assert!(reg.is_read_only_component("all"));
+    assert!(!reg.is_read_only_component("cycle_a"));
+
+    let res = run_component(&reg, "all", &[], false, &root, 10, 32_768)
+        .await
+        .unwrap();
+    assert_eq!(res.exit_code, 0);
+    assert!(res.output.contains("STEP1 OK"));
+    assert!(res.output.contains("two"));
+
+    let err = run_component(&reg, "cycle_a", &[], false, &root, 10, 32_768)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Cyclic"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_parses_harness_run_subcommand() {
+    let cfg = Config::parse_from(["harness", "run", "--raw", "test", "--", "foo::bar"]);
+    match cfg.command {
+        Some(SubCommand::Run(args)) => {
+            assert!(args.raw);
+            assert!(!args.list);
+            assert_eq!(args.name.as_deref(), Some("test"));
+            assert_eq!(args.extra_args, vec!["foo::bar"]);
+        }
+        other => panic!("expected Run subcommand, got {other:?}"),
+    }
+}

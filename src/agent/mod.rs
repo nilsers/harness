@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::components::ComponentRegistry;
 use crate::config::{Config, ReasoningEffort};
 use crate::goal::{
     build_compaction_prompt, build_goal_initial_prompt, build_goal_nudge_prompt,
@@ -137,6 +138,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) messages: Vec<Message>,
     pub(super) system_prompt: String,
     pub(super) workdir: PathBuf,
+    pub(super) components: ComponentRegistry,
     pub(super) python: PythonSession,
     pub(super) default_timeout: u64,
     pub(super) max_turns: usize,
@@ -156,6 +158,7 @@ impl<C: LlmClient> Agent<C> {
         let system_prompt = config.resolved_system_prompt();
         let messages = vec![Message::system(system_prompt.clone())];
         let workdir = config.resolved_workdir();
+        let components = ComponentRegistry::load(&workdir);
         let pre_plan_mode = mode.get();
         Self {
             client,
@@ -163,6 +166,7 @@ impl<C: LlmClient> Agent<C> {
             system_prompt,
             python: PythonSession::new(workdir.clone()),
             workdir,
+            components,
             default_timeout: config.timeout,
             max_turns: config.max_turns,
             max_output_bytes: config.max_output_bytes,

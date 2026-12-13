@@ -11,9 +11,9 @@ use crate::llm::{FunctionDefinition, ToolDefinition};
 pub use python::PythonSession;
 #[cfg(test)]
 pub use subprocess::execute_bash;
-pub use subprocess::execute_bash_streaming;
 #[cfg(test)]
 pub use subprocess::execute_code;
+pub use subprocess::{execute_bash_with_options, BashExecOptions};
 
 pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";

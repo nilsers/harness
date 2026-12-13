@@ -1,13 +1,14 @@
 use tokio::sync::{mpsc, oneshot};
 
+use crate::components::{parse_simple_harness_run_component, FILTER_RAW_CAPTURE_BYTES};
 use crate::guardrails::{
     classify_command_risk, classify_plan_mode_command, CommandRisk, PlanModeDecision,
 };
 use crate::llm::{LlmClient, Message, StreamChunk};
 use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
 use crate::tool::{
-    execute_bash_streaming, tool_definitions, BashArgs, ExecuteCodeArgs, ToolKind, ToolOutput,
-    BASH_TOOL_NAME, PYTHON_TOOL_NAME,
+    execute_bash_with_options, tool_definitions, truncate_output, BashArgs, BashExecOptions,
+    ExecuteCodeArgs, ToolKind, ToolOutput, BASH_TOOL_NAME, PYTHON_TOOL_NAME,
 };
 
 use super::loop_detector::{LoopAction, LoopDetector};
@@ -88,6 +89,13 @@ impl<C: LlmClient> Agent<C> {
             kind,
             command: payload.to_string(),
         });
+        let has_filter = kind == ToolKind::Bash && self.components.has_filter_for_command(payload);
+        let capture_limit = if has_filter {
+            self.max_output_bytes.max(FILTER_RAW_CAPTURE_BYTES)
+        } else {
+            self.max_output_bytes
+        };
+
         let output = match kind {
             ToolKind::Bash => {
                 let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
@@ -97,14 +105,13 @@ impl<C: LlmClient> Agent<C> {
                         let _ = events_fwd.send(AgentEvent::ToolOutputChunk(chunk));
                     }
                 });
-                let res = execute_bash_streaming(
-                    payload,
-                    &self.workdir,
-                    timeout,
-                    self.max_output_bytes,
-                    Some(chunk_tx),
-                )
-                .await;
+                let opts = BashExecOptions {
+                    timeout_secs: timeout,
+                    max_output_bytes: capture_limit,
+                    extra_path_dirs: self.components.extra_path_dirs().to_vec(),
+                    chunk_tx: Some(chunk_tx),
+                };
+                let res = execute_bash_with_options(payload, &self.workdir, opts).await;
                 let _ = fwd_task.await;
                 res
             }
@@ -117,11 +124,35 @@ impl<C: LlmClient> Agent<C> {
         match output {
             Ok(tool_output) => {
                 let failed = tool_output.timed_out || tool_output.exit_code != Some(0);
-                let formatted = tool_output.format_for_llm();
+                let formatted = if has_filter {
+                    self.components
+                        .filter_command_output(
+                            payload,
+                            &tool_output,
+                            self.max_output_bytes,
+                            &self.workdir,
+                        )
+                        .await
+                        .llm_text
+                } else {
+                    tool_output.format_for_llm()
+                };
+                let ui_output = if tool_output.stdout.len() > self.max_output_bytes
+                    || tool_output.stderr.len() > self.max_output_bytes
+                {
+                    ToolOutput {
+                        exit_code: tool_output.exit_code,
+                        timed_out: tool_output.timed_out,
+                        stdout: truncate_output(&tool_output.stdout, self.max_output_bytes),
+                        stderr: truncate_output(&tool_output.stderr, self.max_output_bytes),
+                    }
+                } else {
+                    tool_output
+                };
                 let _ = events.send(AgentEvent::ToolResult {
                     kind,
                     command: payload.to_string(),
-                    output: tool_output,
+                    output: ui_output,
                 });
                 (formatted, failed)
             }
@@ -292,7 +323,15 @@ impl<C: LlmClient> Agent<C> {
 
                 // --- Plan Mode handling ---
                 if self.mode.is_plan() {
-                    match classify_plan_mode_command(kind, &payload) {
+                    let decision = if kind == ToolKind::Bash
+                        && parse_simple_harness_run_component(&payload)
+                            .is_some_and(|name| self.components.is_read_only_component(name))
+                    {
+                        PlanModeDecision::AllowReadOnly
+                    } else {
+                        classify_plan_mode_command(kind, &payload)
+                    };
+                    match decision {
                         PlanModeDecision::AllowReadOnly => {
                             let (mut formatted, failed) = self
                                 .execute_tool_call(kind, &payload, timeout, events)

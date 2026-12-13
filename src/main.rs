@@ -1,4 +1,5 @@
 mod agent;
+mod components;
 mod config;
 mod goal;
 mod guardrails;
@@ -19,7 +20,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
-use crate::config::{Config, DEFAULT_OPENAI_MODEL};
+use crate::components::{runner::run_component, ComponentRegistry};
+use crate::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
 use crate::goal::GoalOutcome;
 use crate::llm::{LlmClient, OpenAiClient};
 use crate::prefs::PrefsStore;
@@ -30,6 +32,53 @@ async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
 
     let config = Config::parse();
+
+    if let Some(SubCommand::Run(ref run_args)) = config.command {
+        let workdir = config.resolved_workdir();
+        let registry = ComponentRegistry::load(&workdir);
+
+        if run_args.list || run_args.name.is_none() {
+            let list = registry.list();
+            if list.is_empty() {
+                println!(
+                    "No components configured. Create .harness/components.json or executable scripts in .harness/bin/."
+                );
+            } else {
+                for spec in list {
+                    let ro = if registry.is_read_only_component(&spec.name) {
+                        " [read-only]"
+                    } else {
+                        ""
+                    };
+                    let desc = if spec.description.is_empty() {
+                        spec.command.as_deref().unwrap_or("composite component")
+                    } else {
+                        spec.description.as_str()
+                    };
+                    println!("{:<16} {desc}{ro}", spec.name);
+                }
+            }
+            return Ok(());
+        }
+
+        let name = run_args.name.as_deref().unwrap_or_default();
+        let res = run_component(
+            &registry,
+            name,
+            &run_args.extra_args,
+            run_args.raw,
+            &workdir,
+            config.timeout,
+            config.max_output_bytes,
+        )
+        .await?;
+        print!("{}", res.output);
+        if res.exit_code != 0 {
+            std::process::exit(res.exit_code);
+        }
+        return Ok(());
+    }
+
     let session_store = SessionStore::global().ok();
 
     if config.sessions {

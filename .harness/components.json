@@ -1,0 +1,40 @@
+{
+  "components": {
+    "fmt": {
+      "description": "Check Rust formatting with cargo fmt",
+      "command": "cargo fmt --check",
+      "filter": {
+        "type": "summary-only",
+        "on_pass": "[fmt] PASS: formatting clean"
+      },
+      "read_only": true
+    },
+    "lint": {
+      "description": "Run clippy with warnings denied",
+      "command": "cargo clippy --all-targets -- -D warnings",
+      "match_prefixes": ["cargo clippy"],
+      "filter": {
+        "type": "builtin",
+        "name": "rustc-diagnostics"
+      },
+      "read_only": true,
+      "timeout_secs": 120
+    },
+    "test": {
+      "description": "Run unit and integration tests (counts on pass, full errors on fail)",
+      "command": "cargo test",
+      "match_prefixes": ["cargo test"],
+      "filter": {
+        "type": "builtin",
+        "name": "cargo-test"
+      },
+      "read_only": true,
+      "timeout_secs": 120
+    },
+    "check": {
+      "description": "Run full verification gate (fmt, lint, test)",
+      "depends": ["fmt", "lint", "test"],
+      "read_only": true
+    }
+  }
+}
