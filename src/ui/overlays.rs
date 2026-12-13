@@ -1,7 +1,9 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
+};
 use ratatui::Frame;
 
 use crate::session::format_relative_age;
@@ -14,73 +16,154 @@ use super::{badge_style, format_compact_tokens, muted_style};
 pub(super) fn render_session_selection(
     frame: &mut Frame,
     area: Rect,
-    sel: &SessionSelection,
+    sel: &mut SessionSelection,
     palette: &Palette,
 ) {
-    let popup = centered_rect(80, 50, area);
+    let popup = centered_rect(82, 60, area);
     frame.render_widget(Clear, popup);
 
-    let mut lines = Vec::new();
-    lines.push(Line::from(Span::styled(
-        " Select a session (Up/Down to navigate, Enter to resume, Esc to cancel):",
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::raw(""));
-
-    for (idx, summary) in sel.sessions.iter().enumerate() {
-        let marker = if summary.id == sel.current_session_id {
-            "*"
-        } else if idx == sel.selected_index {
-            ">"
-        } else {
-            " "
-        };
-        let style = if idx == sel.selected_index {
-            badge_style(palette.yellow)
-        } else if summary.id == sel.current_session_id {
-            Style::default().fg(palette.green)
-        } else {
-            Style::default()
-        };
-
-        let age = format_relative_age(summary.updated_at);
-        let short_id = summary.id.rsplit('-').next().unwrap_or(&summary.id);
-        let title = if summary.title == "Untitled session" {
-            "(no title)".to_string()
-        } else {
-            summary.title.clone()
-        };
-        let line = format!(
-            "{marker} {short_id}  ({age}, {} msgs, {})  {}",
-            summary.message_count, summary.model, title
-        );
-        lines.push(Line::from(Span::styled(line, style)));
+    let filtered: Vec<_> = sel.filtered_sessions().into_iter().cloned().collect();
+    if filtered.is_empty() {
+        sel.selected_index = 0;
+        sel.scroll_offset = 0;
+    } else if sel.selected_index >= filtered.len() {
+        sel.selected_index = filtered.len() - 1;
     }
 
-    if sel.sessions.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  (no saved sessions)",
-            muted_style(),
-        )));
-    }
-
-    let border_style = if sel.selected_index < sel.sessions.len() {
+    let border_style = if !filtered.is_empty() {
         Style::default()
             .fg(palette.cyan)
             .add_modifier(Modifier::BOLD)
     } else {
         muted_style()
     };
-    let modal = Paragraph::new(lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(border_style)
-            .title(" Resume Session "),
-    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(border_style)
+        .title(" Resume Session ");
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
 
-    frame.render_widget(modal, popup);
+    let show_filter = sel.filter_active || !sel.filter.is_empty();
+    let show_confirm = sel.confirm_delete.is_some();
+    let top_h = u16::from(show_filter) + u16::from(show_confirm);
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(top_h),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    if top_h > 0 {
+        let mut top_lines = Vec::new();
+        if show_filter {
+            let cursor = if sel.filter_active { "▌" } else { "" };
+            top_lines.push(Line::from(vec![
+                Span::styled(" FILTER ", badge_style(palette.cyan)),
+                Span::raw(format!(" {}{cursor}", sel.filter)),
+            ]));
+        }
+        if let Some(ref del_id) = sel.confirm_delete {
+            let short = del_id.rsplit('-').next().unwrap_or(del_id);
+            top_lines.push(Line::from(vec![
+                Span::styled(" DELETE ", badge_style(palette.red)),
+                Span::styled(
+                    format!(" Delete session #{short}? [y/d] Confirm · [any] Cancel"),
+                    Style::default()
+                        .fg(palette.red)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(top_lines), sections[0]);
+    }
+
+    let visible_rows = sections[1].height.max(1) as usize;
+    if sel.selected_index < sel.scroll_offset {
+        sel.scroll_offset = sel.selected_index;
+    } else if sel.selected_index >= sel.scroll_offset + visible_rows {
+        sel.scroll_offset = sel.selected_index + 1 - visible_rows;
+    }
+
+    let mut lines = Vec::new();
+    if filtered.is_empty() {
+        let msg = if sel.filter.is_empty() {
+            "  (no saved sessions)"
+        } else {
+            "  (no sessions match filter)"
+        };
+        lines.push(Line::from(Span::styled(msg, muted_style())));
+    } else {
+        for (idx, summary) in filtered
+            .iter()
+            .enumerate()
+            .skip(sel.scroll_offset)
+            .take(visible_rows)
+        {
+            let marker = if summary.id == sel.current_session_id {
+                "*"
+            } else if idx == sel.selected_index {
+                ">"
+            } else {
+                " "
+            };
+            let style = if idx == sel.selected_index {
+                badge_style(palette.yellow)
+            } else if summary.id == sel.current_session_id {
+                Style::default().fg(palette.green)
+            } else {
+                Style::default()
+            };
+
+            let age = format_relative_age(summary.updated_at);
+            let short_id = summary.id.rsplit('-').next().unwrap_or(&summary.id);
+            let title = if summary.title == "Untitled session" {
+                "(no title)".to_string()
+            } else {
+                summary.title.clone()
+            };
+            let line = if sections[1].width >= 60 {
+                format!(
+                    "{marker} {short_id}  ({age}, {} msgs, {})  {}",
+                    summary.message_count, summary.model, title
+                )
+            } else {
+                format!("{marker} {short_id}  {title} ({age})")
+            };
+            lines.push(Line::from(Span::styled(line, style)));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), sections[1]);
+
+    if filtered.len() > visible_rows {
+        let max_s = filtered.len().saturating_sub(visible_rows);
+        let mut sb_state = ScrollbarState::new(max_s).position(sel.scroll_offset.min(max_s));
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None);
+        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
+    }
+
+    let footer = Line::from(vec![
+        Span::styled(" j/k ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Nav  ", muted_style()),
+        Span::styled(" Enter ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Resume  ", muted_style()),
+        Span::styled(" / ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Filter  ", muted_style()),
+        Span::styled(" r ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Rename  ", muted_style()),
+        Span::styled(" d ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Delete  ", muted_style()),
+        Span::styled(" Esc ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Close", muted_style()),
+    ]);
+    frame.render_widget(Paragraph::new(footer), sections[2]);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_approval_modal(
     frame: &mut Frame,
     area: Rect,
@@ -88,10 +171,32 @@ pub(super) fn render_approval_modal(
     command: &str,
     timeout_secs: u64,
     warning: Option<&str>,
+    scroll: u16,
     palette: &Palette,
 ) {
-    let popup = centered_rect(76, 45, area);
+    let popup = centered_rect(76, 52, area);
     frame.render_widget(Clear, popup);
+
+    let border_color = if warning.is_some() {
+        palette.red
+    } else {
+        palette.yellow
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(border_color)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(format!(" Approve {}? ", kind.name()));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(2), Constraint::Length(2)])
+        .split(inner);
 
     let action_desc = match kind {
         ToolKind::Bash => "execute a bash command",
@@ -127,32 +232,32 @@ pub(super) fn render_approval_modal(
                 .add_modifier(Modifier::BOLD),
         )));
     }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(vec![
-        Span::styled(" [y/Enter] Approve ", badge_style(palette.green)),
-        Span::raw("  "),
-        Span::styled(" [n/Esc] Decline ", badge_style(palette.red)),
-        Span::raw("  "),
-        Span::styled(" [a] Approve All ", badge_style(palette.cyan)),
-    ]));
 
-    let border_color = if warning.is_some() {
-        palette.red
-    } else {
-        palette.yellow
-    };
-    let modal = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(
-                Style::default()
-                    .fg(border_color)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .title(format!(" Approve {}? ", kind.name())),
-    );
+    let body_paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total_body_rows = body_paragraph.line_count(sections[0].width.max(1));
+    let max_scroll = total_body_rows.saturating_sub(sections[0].height as usize);
+    let clamped_scroll = (scroll as usize).min(max_scroll) as u16;
+    frame.render_widget(body_paragraph.scroll((clamped_scroll, 0)), sections[0]);
 
-    frame.render_widget(modal, popup);
+    if max_scroll > 0 {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped_scroll as usize);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None);
+        frame.render_stateful_widget(scrollbar, sections[0], &mut sb_state);
+    }
+
+    let actions = vec![
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(" [y/Enter] Approve ", badge_style(palette.green)),
+            Span::raw("  "),
+            Span::styled(" [n/Esc] Decline ", badge_style(palette.red)),
+            Span::raw("  "),
+            Span::styled(" [a] Approve All ", badge_style(palette.cyan)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(actions), sections[1]);
 }
 
 pub(super) fn render_slash_autocomplete(
@@ -228,20 +333,85 @@ pub(super) fn render_slash_autocomplete(
 pub(super) fn render_session_sidebar(
     frame: &mut Frame,
     area: Rect,
-    sel: &SessionSelection,
+    sel: &mut SessionSelection,
     palette: &Palette,
-) {
+) -> Vec<(Rect, usize)> {
     frame.render_widget(Clear, area);
-    let inner_w = area.width.saturating_sub(2) as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(palette.cyan))
+        .title(" Sessions (Ctrl+S) ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
-    if sel.sessions.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  (no saved sessions)",
-            muted_style(),
-        )));
+    let filtered: Vec<_> = sel.filtered_sessions().into_iter().cloned().collect();
+    if filtered.is_empty() {
+        sel.selected_index = 0;
+        sel.scroll_offset = 0;
+    } else if sel.selected_index >= filtered.len() {
+        sel.selected_index = filtered.len() - 1;
+    }
+
+    let show_filter = sel.filter_active || !sel.filter.is_empty();
+    let show_confirm = sel.confirm_delete.is_some();
+    let top_h = u16::from(show_filter) + u16::from(show_confirm);
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(top_h), Constraint::Min(1)])
+        .split(inner);
+
+    if top_h > 0 {
+        let mut top_lines = Vec::new();
+        if show_filter {
+            let cursor = if sel.filter_active { "▌" } else { "" };
+            top_lines.push(Line::from(vec![
+                Span::styled(
+                    "/",
+                    Style::default()
+                        .fg(palette.cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(format!("{}{cursor}", sel.filter)),
+            ]));
+        }
+        if let Some(ref del_id) = sel.confirm_delete {
+            let short = del_id.rsplit('-').next().unwrap_or(del_id);
+            top_lines.push(Line::from(Span::styled(
+                format!("Delete #{short}? [y/d]"),
+                Style::default()
+                    .fg(palette.red)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        }
+        frame.render_widget(Paragraph::new(top_lines), sections[0]);
+    }
+
+    let inner_w = sections[1].width as usize;
+    let cards_per_view = (sections[1].height as usize / 3).max(1);
+    if sel.selected_index < sel.scroll_offset {
+        sel.scroll_offset = sel.selected_index;
+    } else if sel.selected_index >= sel.scroll_offset + cards_per_view {
+        sel.scroll_offset = sel.selected_index + 1 - cards_per_view;
+    }
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut item_rects: Vec<(Rect, usize)> = Vec::new();
+
+    if filtered.is_empty() {
+        let msg = if sel.filter.is_empty() {
+            "  (no saved sessions)"
+        } else {
+            "  (no matches)"
+        };
+        lines.push(Line::from(Span::styled(msg, muted_style())));
     } else {
-        for (idx, summary) in sel.sessions.iter().enumerate() {
+        for (slot, (idx, summary)) in filtered
+            .iter()
+            .enumerate()
+            .skip(sel.scroll_offset)
+            .take(cards_per_view)
+            .enumerate()
+        {
             let is_selected = idx == sel.selected_index;
             let is_current = summary.id == sel.current_session_id;
             let marker = if is_selected {
@@ -293,16 +463,40 @@ pub(super) fn render_session_sidebar(
                 format!("   {} msgs · {tok} tok", summary.message_count),
                 muted_style(),
             )));
+
+            let card_y = sections[1].y.saturating_add((slot * 3) as u16);
+            let card_h = 3u16.min(
+                sections[1]
+                    .y
+                    .saturating_add(sections[1].height)
+                    .saturating_sub(card_y),
+            );
+            if card_h > 0 {
+                item_rects.push((
+                    Rect {
+                        x: sections[1].x,
+                        y: card_y,
+                        width: sections[1].width,
+                        height: card_h,
+                    },
+                    idx,
+                ));
+            }
         }
     }
 
-    let sidebar = Paragraph::new(lines).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(palette.cyan))
-            .title(" Sessions (Ctrl+S) "),
-    );
-    frame.render_widget(sidebar, area);
+    frame.render_widget(Paragraph::new(lines), sections[1]);
+
+    if filtered.len() > cards_per_view {
+        let max_s = filtered.len().saturating_sub(cards_per_view);
+        let mut sb_state = ScrollbarState::new(max_s).position(sel.scroll_offset.min(max_s));
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None);
+        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
+    }
+
+    item_rects
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
@@ -325,114 +519,111 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
         .split(vertical[1])[1]
 }
 
-/// Renders a modal showing the system prompt text, token breakdown, and
-/// plan-mode note.
+/// Renders a scrollable modal showing the system prompt text and token breakdown.
 pub(super) fn render_system_prompt_modal(
     frame: &mut Frame,
     area: Rect,
     app: &App,
     palette: &Palette,
 ) {
-    let popup = centered_rect(78, 72, area);
+    let popup = centered_rect(80, 76, area);
     frame.render_widget(Clear, popup);
 
-    let mut lines = Vec::new();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(" System Prompt (Ctrl+P) ");
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
 
-    // Token breakdown header
-    lines.push(Line::from(Span::styled(
-        " System Prompt Token Breakdown ",
-        Style::default()
-            .fg(palette.cyan)
-            .add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::raw(""));
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(7),
+            Constraint::Min(3),
+            Constraint::Length(2),
+        ])
+        .split(inner);
 
     let remaining = app.compact_tokens.saturating_sub(app.total_tokens);
-    let breakdown = vec![
-        format!(
+    let header_lines = vec![
+        Line::from(Span::styled(
+            " System Prompt Token Breakdown ",
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::raw(format!(
             "  System prompt:  {} tok",
             format_compact_tokens(app.system_prompt_tokens)
-        ),
-        format!(
+        )),
+        Line::raw(format!(
             "  Conversation:   {} tok",
             format_compact_tokens(app.total_tokens.saturating_sub(app.system_prompt_tokens))
-        ),
-        format!(
-            "  Context limit:  {} tok",
-            format_compact_tokens(app.compact_tokens)
-        ),
-        format!("  Remaining:      {} tok", format_compact_tokens(remaining)),
+        )),
+        Line::raw(format!(
+            "  Context limit:  {} tok  (Remaining: {} tok)",
+            format_compact_tokens(app.compact_tokens),
+            format_compact_tokens(remaining)
+        )),
+        Line::from(Span::styled(
+            "  Includes base system prompt + AGENTS.md (Plan Mode adds runtime addendum).",
+            muted_style(),
+        )),
+        Line::from(Span::styled(
+            "─".repeat(inner.width as usize),
+            muted_style(),
+        )),
     ];
-    for part in breakdown {
-        lines.push(Line::raw(part));
-    }
-    lines.push(Line::raw(""));
+    frame.render_widget(Paragraph::new(header_lines), sections[0]);
 
-    // Separator
-    lines.push(Line::raw(
-        "─".repeat(popup.width.saturating_sub(2) as usize),
-    ));
-    lines.push(Line::raw(""));
-
-    // System prompt text (truncated if needed)
-    let prompt_text = &app.system_prompt_text;
-    let max_lines = (popup.height as usize).saturating_sub(6); // reserve header/footer
-    let max_lines = max_lines.max(3);
-
-    if prompt_text.is_empty() {
-        lines.push(Line::raw("  (no system prompt loaded)"));
+    let prompt_lines: Vec<Line<'static>> = if app.system_prompt_text.is_empty() {
+        vec![Line::from(Span::styled(
+            "  (no system prompt loaded)",
+            muted_style(),
+        ))]
     } else {
-        let total_lines = prompt_text.lines().count();
-        let show_all = total_lines <= max_lines;
-        let display_lines = if show_all {
-            total_lines
-        } else {
-            max_lines.saturating_sub(1) // leave room for "..."
-        };
+        app.system_prompt_text
+            .lines()
+            .map(|l| Line::raw(format!("  {l}")))
+            .collect()
+    };
 
-        for line in prompt_text.lines().take(display_lines) {
-            // Truncate long lines to popup width
-            let max_chars = (popup.width as usize).saturating_sub(4);
-            let truncated = if line.chars().count() > max_chars {
-                let head: String = line.chars().take(max_chars.saturating_sub(1)).collect();
-                format!("{head}…")
-            } else {
-                line.to_string()
-            };
-            lines.push(Line::raw(format!("  {truncated}")));
-        }
+    let body = Paragraph::new(prompt_lines).wrap(Wrap { trim: false });
+    let total_rows = body.line_count(sections[1].width.max(1));
+    let max_scroll = total_rows.saturating_sub(sections[1].height as usize);
+    let clamped_scroll = (app.system_prompt_scroll as usize).min(max_scroll) as u16;
+    frame.render_widget(body.scroll((clamped_scroll, 0)), sections[1]);
 
-        if !show_all {
-            lines.push(Line::raw(format!(
-                "  … ({} more lines, total: {})",
-                total_lines.saturating_sub(display_lines),
-                total_lines
-            )));
-        }
+    if max_scroll > 0 {
+        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped_scroll as usize);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None);
+        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
     }
 
-    lines.push(Line::raw(""));
-
-    // Plan mode note
-    lines.push(Line::raw(
-        "  Note: This includes the base system prompt and AGENTS.md.",
-    ));
-    lines.push(Line::raw(
-        "  Plan mode may add additional instructions at runtime.",
-    ));
-    lines.push(Line::raw(""));
-    lines.push(Line::raw("  [Esc] Close"));
-
-    let modal = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(
-                Style::default()
-                    .fg(palette.cyan)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .title(" System Prompt (Ctrl+P) "),
-    );
-
-    frame.render_widget(modal, popup);
+    let scroll_hint = if max_scroll > 0 {
+        format!(
+            "  [j/k PgUp/Dn] Scroll ({}/{})  ",
+            clamped_scroll, max_scroll
+        )
+    } else {
+        "  ".to_string()
+    };
+    let footer = vec![
+        Line::from(Span::styled(
+            "─".repeat(inner.width as usize),
+            muted_style(),
+        )),
+        Line::from(vec![
+            Span::styled(scroll_hint, muted_style()),
+            Span::styled("[Esc] Close", Style::default().add_modifier(Modifier::BOLD)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(footer), sections[2]);
 }

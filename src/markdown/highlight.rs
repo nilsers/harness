@@ -131,7 +131,7 @@ pub(super) fn highlight_code_line(line: &str, lang: &str, palette: &Palette) -> 
     }
 }
 
-fn highlight_diff_line(line: &str, palette: &Palette) -> Span<'static> {
+pub(crate) fn highlight_diff_line(line: &str, palette: &Palette) -> Span<'static> {
     let style = if line.starts_with("+++")
         || line.starts_with("---")
         || line.starts_with("diff ")

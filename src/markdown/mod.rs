@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 
 use crate::theme::Palette;
 use highlight::highlight_code_line;
+pub(crate) use highlight::highlight_diff_line;
 use inline::parse_inline_spans;
 use table::{
     is_table_row, is_table_separator, parse_table_alignments, render_table, split_table_row,
@@ -38,6 +39,7 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
                     &code_block_lang,
                     &code_block_lines,
                     true,
+                    width,
                     palette,
                 );
                 code_block_lines.clear();
@@ -173,6 +175,7 @@ pub fn render_markdown(text: &str, width: u16, palette: &Palette) -> Vec<Line<'s
             &code_block_lang,
             &code_block_lines,
             false,
+            width,
             palette,
         );
     }
@@ -185,10 +188,15 @@ fn flush_code_block(
     lang: &str,
     code_lines: &[String],
     closed: bool,
+    width: u16,
     palette: &Palette,
 ) {
     let label = if lang.is_empty() { "code" } else { lang };
     let chrome_style = Style::default().add_modifier(Modifier::DIM);
+    let box_width = (width as usize).clamp(20, 76);
+    // "┌─ [" (4) + label + "] " (2)
+    let header_used = 6 + label.chars().count();
+    let top_dashes = box_width.saturating_sub(header_used).max(4);
     lines.push(Line::from(vec![
         Span::styled("┌─ ", chrome_style),
         Span::styled(
@@ -197,17 +205,30 @@ fn flush_code_block(
                 .fg(palette.cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" ────────", chrome_style),
+        Span::styled(format!(" {}", "─".repeat(top_dashes)), chrome_style),
     ]));
 
-    for code_line in code_lines {
-        let mut spans = vec![Span::styled("│ ", chrome_style)];
+    let show_line_nums = code_lines.len() >= 2;
+    let num_width = code_lines.len().to_string().len();
+    for (idx, code_line) in code_lines.iter().enumerate() {
+        let mut spans = if show_line_nums {
+            vec![Span::styled(
+                format!("│ {:>width$} │ ", idx + 1, width = num_width),
+                chrome_style,
+            )]
+        } else {
+            vec![Span::styled("│ ", chrome_style)]
+        };
         spans.extend(highlight_code_line(code_line, lang, palette));
         lines.push(Line::from(spans));
     }
 
     if closed {
-        lines.push(Line::from(Span::styled("└─", chrome_style)));
+        let bottom_dashes = box_width.saturating_sub(1).max(4);
+        lines.push(Line::from(Span::styled(
+            format!("└{}", "─".repeat(bottom_dashes)),
+            chrome_style,
+        )));
     }
 }
 

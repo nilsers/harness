@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, Mutex};
@@ -11,7 +11,9 @@ use crate::tool::ToolKind;
 
 use super::clipboard::CopyTarget;
 use super::commands::{handle_slash_command, matching_slash_commands};
-use super::state::{ActiveGoal, AgentStatus, App, MouseSelection, PendingApproval, ScrollState};
+use super::state::{
+    ActiveGoal, AgentStatus, App, MouseSelection, PendingApproval, ScrollState, ToastLevel,
+};
 
 pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app: &mut App,
@@ -74,9 +76,25 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
+    if app.show_system_prompt_modal {
+        handle_system_prompt_modal_key(app, key);
+        return;
+    }
+
     if app.session_selection.is_some() {
-        if let Some(chosen_id) = handle_session_picker_key(&mut app.session_selection, key) {
-            load_selected_session(app, &chosen_id, agent).await;
+        match handle_session_picker_key(&mut app.session_selection, key) {
+            SessionPickerAction::Resume(id) => load_selected_session(app, &id, agent).await,
+            SessionPickerAction::Rename { id, current_title } => {
+                app.rename_mode = Some(id);
+                app.input = if current_title == "Untitled session" {
+                    String::new()
+                } else {
+                    current_title
+                };
+                app.cursor = app.input.chars().count();
+            }
+            SessionPickerAction::Delete(id) => delete_selected_session(app, &id, false),
+            SessionPickerAction::None => {}
         }
         return;
     }
@@ -86,9 +104,25 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             app.session_sidebar = None;
             return;
         }
-        if let Some(chosen_id) = handle_session_picker_key(&mut app.session_sidebar, key) {
-            load_selected_session(app, &chosen_id, agent).await;
+        match handle_session_picker_key(&mut app.session_sidebar, key) {
+            SessionPickerAction::Resume(id) => load_selected_session(app, &id, agent).await,
+            SessionPickerAction::Rename { id, current_title } => {
+                app.rename_mode = Some(id);
+                app.input = if current_title == "Untitled session" {
+                    String::new()
+                } else {
+                    current_title
+                };
+                app.cursor = app.input.chars().count();
+            }
+            SessionPickerAction::Delete(id) => delete_selected_session(app, &id, true),
+            SessionPickerAction::None => {}
         }
+        return;
+    }
+
+    if app.search.active {
+        handle_search_key(app, key);
         return;
     }
 
@@ -101,12 +135,15 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             } else if let Some(ref store) = app.session_store {
                 match store.rename(&session_id, &new_title) {
                     Ok(()) => {
+                        if app.session.id == session_id {
+                            app.session.title = new_title.clone();
+                        }
                         let snapshot = agent.lock().await.messages().to_vec();
                         app.persist_session(snapshot);
-                        app.transcript.push(TranscriptItem::System(format!(
-                            "Session {} renamed to \"{}\".",
-                            session_id, new_title
-                        )));
+                        app.show_toast(
+                            format!("Renamed session to \"{new_title}\""),
+                            ToastLevel::Success,
+                        );
                     }
                     Err(err) => {
                         app.transcript.push(TranscriptItem::Error(err.to_string()));
@@ -255,9 +292,28 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         }
         KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => {
             app.expand_details = !app.expand_details;
+            app.expanded_items.clear();
+            let label = if app.expand_details {
+                "Expanded all thoughts & tool outputs"
+            } else {
+                "Collapsed thoughts & long tool outputs"
+            };
+            app.show_toast(label, ToastLevel::Info);
+        }
+        KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => {
+            if let Some(idx) = latest_collapsible_item(&app.transcript) {
+                app.toggle_item_expanded(idx);
+            } else {
+                app.show_toast("No collapsible block in transcript", ToastLevel::Info);
+            }
+        }
+        KeyCode::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
+            app.selection = None;
+            app.search.active = true;
         }
         KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
             app.show_system_prompt_modal = !app.show_system_prompt_modal;
+            app.system_prompt_scroll = 0;
         }
 
         KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {
@@ -341,6 +397,9 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             app.scroll_down(step);
         }
         KeyCode::Up => {
+            if app.move_cursor_vertical(-1) {
+                return;
+            }
             if let Some(idx) = app.history_idx {
                 if idx > 0 {
                     app.history_idx = Some(idx - 1);
@@ -355,6 +414,9 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             }
         }
         KeyCode::Down => {
+            if app.move_cursor_vertical(1) {
+                return;
+            }
             if let Some(idx) = app.history_idx {
                 if idx + 1 < app.history.len() {
                     app.history_idx = Some(idx + 1);
@@ -372,6 +434,25 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 }
 
 fn handle_approval_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.approval_scroll = app.approval_scroll.saturating_sub(1);
+            return;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.approval_scroll = app.approval_scroll.saturating_add(1);
+            return;
+        }
+        KeyCode::PageUp => {
+            app.approval_scroll = app.approval_scroll.saturating_sub(8);
+            return;
+        }
+        KeyCode::PageDown => {
+            app.approval_scroll = app.approval_scroll.saturating_add(8);
+            return;
+        }
+        _ => {}
+    }
     let decision = match key.code {
         KeyCode::Enter | KeyCode::Char('y') => ApprovalDecision::Approve,
         KeyCode::Char('a') => ApprovalDecision::ApproveAll,
@@ -379,39 +460,252 @@ fn handle_approval_key(app: &mut App, key: KeyEvent) {
         _ => return,
     };
     if let Some(approval) = app.pending_approval.take() {
+        app.approval_scroll = 0;
         let _ = approval.reply.send(decision);
         app.set_status(AgentStatus::Idle);
     }
 }
 
+fn handle_system_prompt_modal_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            app.show_system_prompt_modal = false;
+            app.system_prompt_scroll = 0;
+        }
+        KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
+            app.show_system_prompt_modal = false;
+            app.system_prompt_scroll = 0;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(10);
+        }
+        KeyCode::PageDown => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(10);
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            app.system_prompt_scroll = 0;
+        }
+        _ => {}
+    }
+}
+
+fn handle_search_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            app.search.active = false;
+            app.search.query.clear();
+            app.search.match_rows.clear();
+            app.search.current_match = 0;
+        }
+        KeyCode::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
+            app.search.active = false;
+        }
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            jump_search_match(app, -1);
+        }
+        KeyCode::Enter | KeyCode::Down => {
+            jump_search_match(app, 1);
+        }
+        KeyCode::Up => {
+            jump_search_match(app, -1);
+        }
+        KeyCode::Backspace => {
+            app.search.query.pop();
+            app.search.current_match = 0;
+        }
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.search.query.push(c);
+            app.search.current_match = 0;
+        }
+        _ => {}
+    }
+}
+
+fn jump_search_match(app: &mut App, delta: isize) {
+    let count = app.search.match_rows.len();
+    if count == 0 {
+        return;
+    }
+    let next = (app.search.current_match as isize + delta).rem_euclid(count as isize) as usize;
+    app.search.current_match = next;
+    let row = app.search.match_rows[next];
+    let target = (row.saturating_sub(2) as u16).min(app.max_scroll);
+    app.scroll_state = ScrollState::Manual(target);
+}
+
+fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<usize> {
+    transcript
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, item)| match item {
+            TranscriptItem::Reasoning { .. } => Some(idx),
+            TranscriptItem::ToolResult { output, .. } => {
+                let line_count = output.stdout.lines().count() + output.stderr.lines().count();
+                (line_count > 12).then_some(idx)
+            }
+            _ => None,
+        })
+}
+
+enum SessionPickerAction {
+    None,
+    Resume(String),
+    Rename { id: String, current_title: String },
+    Delete(String),
+}
+
 fn handle_session_picker_key(
     picker: &mut Option<super::state::SessionSelection>,
     key: KeyEvent,
-) -> Option<String> {
-    let sel = picker.as_mut()?;
+) -> SessionPickerAction {
+    let Some(sel) = picker.as_mut() else {
+        return SessionPickerAction::None;
+    };
+
+    // Pending delete confirmation takes priority.
+    if let Some(pending_id) = sel.confirm_delete.clone() {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('d') | KeyCode::Enter => {
+                sel.confirm_delete = None;
+                return SessionPickerAction::Delete(pending_id);
+            }
+            _ => {
+                sel.confirm_delete = None;
+                return SessionPickerAction::None;
+            }
+        }
+    }
+
+    // Active `/` filter input mode.
+    if sel.filter_active {
+        match key.code {
+            KeyCode::Esc => {
+                sel.filter_active = false;
+                sel.filter.clear();
+                sel.clamp_selection();
+            }
+            KeyCode::Enter => {
+                sel.filter_active = false;
+            }
+            KeyCode::Backspace => {
+                sel.filter.pop();
+                sel.clamp_selection();
+            }
+            KeyCode::Up => {
+                sel.selected_index = sel.selected_index.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                let len = sel.filtered_sessions().len();
+                if sel.selected_index + 1 < len {
+                    sel.selected_index += 1;
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                sel.filter.push(c);
+                sel.selected_index = 0;
+                sel.scroll_offset = 0;
+            }
+            _ => {}
+        }
+        return SessionPickerAction::None;
+    }
+
+    let filtered_len = sel.filtered_sessions().len();
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             if sel.selected_index > 0 {
                 sel.selected_index -= 1;
             }
-            None
+            SessionPickerAction::None
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if sel.selected_index + 1 < sel.sessions.len() {
+            if sel.selected_index + 1 < filtered_len {
                 sel.selected_index += 1;
             }
-            None
+            SessionPickerAction::None
+        }
+        KeyCode::Char('/') => {
+            sel.filter_active = true;
+            SessionPickerAction::None
+        }
+        KeyCode::Char('r') => {
+            let chosen = sel
+                .filtered_sessions()
+                .get(sel.selected_index)
+                .map(|s| (s.id.clone(), s.title.clone()));
+            if let Some((id, current_title)) = chosen {
+                *picker = None;
+                SessionPickerAction::Rename { id, current_title }
+            } else {
+                SessionPickerAction::None
+            }
+        }
+        KeyCode::Char('d') => {
+            let chosen = sel
+                .filtered_sessions()
+                .get(sel.selected_index)
+                .map(|s| s.id.clone());
+            if let Some(id) = chosen {
+                sel.confirm_delete = Some(id);
+            }
+            SessionPickerAction::None
         }
         KeyCode::Enter => {
-            let chosen = sel.sessions.get(sel.selected_index).map(|s| s.id.clone());
+            let chosen = sel
+                .filtered_sessions()
+                .get(sel.selected_index)
+                .map(|s| s.id.clone());
             *picker = None;
             chosen
+                .map(SessionPickerAction::Resume)
+                .unwrap_or(SessionPickerAction::None)
         }
         KeyCode::Esc => {
-            *picker = None;
-            None
+            if !sel.filter.is_empty() {
+                sel.filter.clear();
+                sel.clamp_selection();
+            } else {
+                *picker = None;
+            }
+            SessionPickerAction::None
         }
-        _ => None,
+        _ => SessionPickerAction::None,
+    }
+}
+
+fn delete_selected_session(app: &mut App, session_id: &str, is_sidebar: bool) {
+    if session_id == app.session.id {
+        app.show_toast("Cannot delete the active session", ToastLevel::Warning);
+        return;
+    }
+    let Some(ref store) = app.session_store else {
+        app.show_toast("Session storage is unavailable", ToastLevel::Warning);
+        return;
+    };
+    match store.delete(session_id) {
+        Ok(()) => {
+            let picker = if is_sidebar {
+                &mut app.session_sidebar
+            } else {
+                &mut app.session_selection
+            };
+            if let Some(sel) = picker.as_mut() {
+                sel.sessions.retain(|s| s.id != session_id);
+                sel.clamp_selection();
+            }
+            let short = session_id.rsplit('-').next().unwrap_or(session_id);
+            app.show_toast(format!("Deleted session #{short}"), ToastLevel::Success);
+        }
+        Err(err) => {
+            app.show_toast(err, ToastLevel::Warning);
+        }
     }
 }
 
@@ -481,6 +775,7 @@ pub(super) fn handle_agent_event(
             reply,
         } => {
             app.set_status(AgentStatus::AwaitingApproval);
+            app.approval_scroll = 0;
             app.pending_approval = Some(PendingApproval {
                 kind,
                 command,
@@ -491,7 +786,12 @@ pub(super) fn handle_agent_event(
         }
         AgentEvent::Executing { kind, command } => {
             app.tool_started_at = Some(Instant::now());
+            app.clear_live_tool_output();
             app.set_status(AgentStatus::Executing(kind, command));
+        }
+        AgentEvent::ToolOutputChunk(chunk) => {
+            app.push_live_tool_chunk(&chunk);
+            app.mark_unread_if_manual();
         }
         AgentEvent::ToolResult {
             kind,
@@ -502,6 +802,7 @@ pub(super) fn handle_agent_event(
                 .tool_started_at
                 .take()
                 .map(|t| t.elapsed().as_millis() as u64);
+            app.clear_live_tool_output();
             app.set_status(AgentStatus::Idle);
             app.push_transcript(TranscriptItem::ToolResult {
                 kind,
@@ -589,6 +890,7 @@ pub(super) fn handle_agent_event(
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
             app.reasoning_started_at = None;
+            app.clear_live_tool_output();
             active_task.take();
             return true;
         }
@@ -596,6 +898,7 @@ pub(super) fn handle_agent_event(
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
             app.reasoning_started_at = None;
+            app.clear_live_tool_output();
             app.push_transcript(TranscriptItem::Error(err));
             app.mark_unread_if_manual();
         }
@@ -603,15 +906,78 @@ pub(super) fn handle_agent_event(
     false
 }
 
-pub(super) fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
+fn rect_contains(r: ratatui::layout::Rect, col: u16, row: u16) -> bool {
+    col >= r.x
+        && col < r.x.saturating_add(r.width)
+        && row >= r.y
+        && row < r.y.saturating_add(r.height)
+}
+
+pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
+    app: &mut App,
+    mouse: MouseEvent,
+    agent: &Arc<Mutex<Agent<C>>>,
+) {
     match mouse.kind {
         MouseEventKind::ScrollUp => {
-            app.scroll_up(1);
+            if app.show_system_prompt_modal {
+                app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(2);
+            } else if app.pending_approval.is_some() {
+                app.approval_scroll = app.approval_scroll.saturating_sub(2);
+            } else {
+                app.scroll_up(1);
+            }
         }
         MouseEventKind::ScrollDown => {
-            app.scroll_down(1);
+            if app.show_system_prompt_modal {
+                app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(2);
+            } else if app.pending_approval.is_some() {
+                app.approval_scroll = app.approval_scroll.saturating_add(2);
+            } else {
+                app.scroll_down(1);
+            }
         }
-        MouseEventKind::Down(_) => {
+        MouseEventKind::Down(MouseButton::Left) => {
+            // 1. Click on floating "Jump to bottom" pill.
+            if let Some(pill) = app.jump_pill_area {
+                if rect_contains(pill, mouse.column, mouse.row) {
+                    app.scroll_to_bottom();
+                    return;
+                }
+            }
+            // 2. Click on a session row inside the sidebar.
+            if let Some(sb_area) = app.sidebar_area {
+                if rect_contains(sb_area, mouse.column, mouse.row) {
+                    if let Some((_, filtered_idx)) = app
+                        .sidebar_item_rects
+                        .iter()
+                        .find(|(r, _)| rect_contains(*r, mouse.column, mouse.row))
+                        .copied()
+                    {
+                        let chosen_id = app.session_sidebar.as_ref().and_then(|sel| {
+                            sel.filtered_sessions()
+                                .get(filtered_idx)
+                                .map(|s| s.id.clone())
+                        });
+                        if let Some(id) = chosen_id {
+                            app.session_sidebar = None;
+                            load_selected_session(app, &id, agent).await;
+                        }
+                    }
+                    return;
+                }
+            }
+            // 3. Click on a collapsible thought/tool header row in the transcript.
+            if rect_contains(app.transcript_area, mouse.column, mouse.row) {
+                if let Some(&(_, item_idx)) = app
+                    .collapsible_header_rows
+                    .iter()
+                    .find(|&&(y, _)| y == mouse.row)
+                {
+                    app.toggle_item_expanded(item_idx);
+                    return;
+                }
+            }
             app.selection = Some(MouseSelection {
                 anchor: (mouse.column, mouse.row),
                 focus: (mouse.column, mouse.row),

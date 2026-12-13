@@ -6,7 +6,7 @@ use crate::guardrails::{
 use crate::llm::{LlmClient, Message, StreamChunk};
 use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
 use crate::tool::{
-    execute_bash, tool_definitions, BashArgs, ExecuteCodeArgs, ToolKind, ToolOutput,
+    execute_bash_streaming, tool_definitions, BashArgs, ExecuteCodeArgs, ToolKind, ToolOutput,
     BASH_TOOL_NAME, PYTHON_TOOL_NAME,
 };
 
@@ -90,7 +90,23 @@ impl<C: LlmClient> Agent<C> {
         });
         let output = match kind {
             ToolKind::Bash => {
-                execute_bash(payload, &self.workdir, timeout, self.max_output_bytes).await
+                let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
+                let events_fwd = events.clone();
+                let fwd_task = tokio::spawn(async move {
+                    while let Some(chunk) = chunk_rx.recv().await {
+                        let _ = events_fwd.send(AgentEvent::ToolOutputChunk(chunk));
+                    }
+                });
+                let res = execute_bash_streaming(
+                    payload,
+                    &self.workdir,
+                    timeout,
+                    self.max_output_bytes,
+                    Some(chunk_tx),
+                )
+                .await;
+                let _ = fwd_task.await;
+                res
             }
             ToolKind::ExecuteCode => {
                 self.python

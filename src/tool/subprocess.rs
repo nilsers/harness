@@ -5,12 +5,14 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
 
 use crate::guardrails::sensitive_env_vars_to_scrub;
 
 use super::{truncate_output, ToolOutput, MAX_TIMEOUT_SECS};
 
 /// Executes a shell command via `bash -c` inside `workdir`, enforcing `timeout_secs` and output truncation.
+#[cfg(test)]
 pub async fn execute_bash(
     command: &str,
     workdir: &Path,
@@ -23,6 +25,26 @@ pub async fn execute_bash(
         workdir,
         timeout_secs,
         max_output_bytes,
+        None,
+    )
+    .await
+}
+
+/// Executes a shell command via `bash -c` and streams live output chunks to `chunk_tx`.
+pub async fn execute_bash_streaming(
+    command: &str,
+    workdir: &Path,
+    timeout_secs: u64,
+    max_output_bytes: usize,
+    chunk_tx: Option<mpsc::UnboundedSender<String>>,
+) -> Result<ToolOutput> {
+    run_subprocess(
+        "bash",
+        &["-c", command],
+        workdir,
+        timeout_secs,
+        max_output_bytes,
+        chunk_tx,
     )
     .await
 }
@@ -41,6 +63,7 @@ pub async fn execute_code(
         workdir,
         timeout_secs,
         max_output_bytes,
+        None,
     )
     .await
 }
@@ -72,7 +95,11 @@ pub(super) async fn kill_process_group(child: &mut Child) {
 
 /// Reads from `reader` using bounded memory (`O(max_bytes)`), preserving head + tail
 /// on valid UTF-8 boundaries when the stream exceeds `max_bytes`.
-async fn read_bounded_output<R: AsyncRead + Unpin>(mut reader: R, max_bytes: usize) -> String {
+async fn read_bounded_output<R: AsyncRead + Unpin>(
+    mut reader: R,
+    max_bytes: usize,
+    chunk_tx: Option<mpsc::UnboundedSender<String>>,
+) -> String {
     if max_bytes < 64 {
         let mut buf = Vec::with_capacity(max_bytes);
         let mut chunk = [0u8; 8192];
@@ -80,6 +107,9 @@ async fn read_bounded_output<R: AsyncRead + Unpin>(mut reader: R, max_bytes: usi
             match reader.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    if let Some(ref tx) = chunk_tx {
+                        let _ = tx.send(String::from_utf8_lossy(&chunk[..n]).into_owned());
+                    }
                     if buf.len() < max_bytes {
                         let take = (max_bytes - buf.len()).min(n);
                         buf.extend_from_slice(&chunk[..take]);
@@ -104,6 +134,9 @@ async fn read_bounded_output<R: AsyncRead + Unpin>(mut reader: R, max_bytes: usi
             Ok(n) => {
                 total_bytes = total_bytes.saturating_add(n);
                 let data = &chunk[..n];
+                if let Some(ref tx) = chunk_tx {
+                    let _ = tx.send(String::from_utf8_lossy(data).into_owned());
+                }
 
                 let head_rem = head_budget.saturating_sub(head.len());
                 let to_head = head_rem.min(data.len());
@@ -146,6 +179,7 @@ async fn run_subprocess(
     workdir: &Path,
     timeout_secs: u64,
     max_output_bytes: usize,
+    chunk_tx: Option<mpsc::UnboundedSender<String>>,
 ) -> Result<ToolOutput> {
     let clamped_timeout = timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
 
@@ -164,8 +198,12 @@ async fn run_subprocess(
     let stdout_pipe = child.stdout.take().expect("stdout piped");
     let stderr_pipe = child.stderr.take().expect("stderr piped");
 
-    let stdout_task = tokio::spawn(read_bounded_output(stdout_pipe, max_output_bytes));
-    let stderr_task = tokio::spawn(read_bounded_output(stderr_pipe, max_output_bytes));
+    let stdout_task = tokio::spawn(read_bounded_output(
+        stdout_pipe,
+        max_output_bytes,
+        chunk_tx.clone(),
+    ));
+    let stderr_task = tokio::spawn(read_bounded_output(stderr_pipe, max_output_bytes, chunk_tx));
 
     let wait_result =
         tokio::time::timeout(Duration::from_secs(clamped_timeout), child.wait()).await;

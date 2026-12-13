@@ -234,6 +234,13 @@ impl SessionStore {
         }
     }
 
+    /// Deletes a saved session file by exact ID.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let path = self.session_path(id);
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed to delete session {}: {e}", path.display()))
+    }
+
     fn session_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.json"))
     }

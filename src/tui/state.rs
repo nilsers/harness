@@ -1,8 +1,8 @@
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use crate::agent::{ApprovalDecision, ExecutionMode};
@@ -70,11 +70,43 @@ pub struct PendingApproval {
     pub reply: oneshot::Sender<ApprovalDecision>,
 }
 
-/// Interactive session list for `/resume`.
+/// Severity/accent level for ephemeral toast notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastLevel {
+    Info,
+    Success,
+    Warning,
+}
+
+/// Auto-expiring toast notification shown above the input box.
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub message: String,
+    pub level: ToastLevel,
+    pub expires_at: Instant,
+}
+
+/// State for interactive in-transcript search (`Ctrl+F`).
+#[derive(Debug, Default, Clone)]
+pub struct SearchState {
+    pub active: bool,
+    pub query: String,
+    /// Visual scroll rows in the transcript that contain `query`.
+    pub match_rows: Vec<usize>,
+    /// Currently focused index into `match_rows`.
+    pub current_match: usize,
+}
+
+/// Interactive session list for `/resume` and the `Ctrl+S` sidebar.
 pub struct SessionSelection {
     pub sessions: Vec<SessionSummary>,
     pub selected_index: usize,
+    pub scroll_offset: usize,
     pub current_session_id: String,
+    pub filter: String,
+    pub filter_active: bool,
+    /// Session ID pending delete confirmation (`d` twice or `y`).
+    pub confirm_delete: Option<String>,
 }
 
 impl SessionSelection {
@@ -82,7 +114,36 @@ impl SessionSelection {
         Self {
             sessions,
             selected_index: 0,
+            scroll_offset: 0,
             current_session_id,
+            filter: String::new(),
+            filter_active: false,
+            confirm_delete: None,
+        }
+    }
+
+    pub fn filtered_sessions(&self) -> Vec<&SessionSummary> {
+        let needle = self.filter.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.sessions.iter().collect();
+        }
+        self.sessions
+            .iter()
+            .filter(|s| {
+                s.title.to_ascii_lowercase().contains(&needle)
+                    || s.id.to_ascii_lowercase().contains(&needle)
+                    || s.model.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_sessions().len();
+        if len == 0 {
+            self.selected_index = 0;
+            self.scroll_offset = 0;
+        } else if self.selected_index >= len {
+            self.selected_index = len - 1;
         }
     }
 }
@@ -99,6 +160,7 @@ pub enum ScrollState {
 pub struct TranscriptCache {
     pub width: u16,
     pub expand_details: bool,
+    pub expanded_overrides: BTreeSet<usize>,
     pub palette: Option<Palette>,
     pub rendered_count: usize,
     pub first_item: Option<TranscriptItem>,
@@ -106,6 +168,8 @@ pub struct TranscriptCache {
     pub lines: Vec<Line<'static>>,
     /// Prefix sums of wrapped visual row counts for `lines` (`len == lines.len() + 1`, starts at 0).
     pub prefix_heights: Vec<usize>,
+    /// Maps `(first_visual_row, item_idx)` for collapsible items (Thought & long ToolResult).
+    pub collapsible_rows: Vec<(usize, usize)>,
     pub streaming_width: u16,
     pub streaming_palette: Option<Palette>,
     pub streaming_reasoning: String,
@@ -120,9 +184,16 @@ pub struct TranscriptCache {
 }
 
 impl TranscriptCache {
-    pub fn reset_committed(&mut self, width: u16, expand_details: bool, palette: Palette) {
+    pub fn reset_committed(
+        &mut self,
+        width: u16,
+        expand_details: bool,
+        expanded_overrides: &BTreeSet<usize>,
+        palette: Palette,
+    ) {
         self.width = width;
         self.expand_details = expand_details;
+        self.expanded_overrides = expanded_overrides.clone();
         self.palette = Some(palette);
         self.rendered_count = 0;
         self.first_item = None;
@@ -130,6 +201,7 @@ impl TranscriptCache {
         self.lines.clear();
         self.prefix_heights.clear();
         self.prefix_heights.push(0);
+        self.collapsible_rows.clear();
     }
 
     pub fn clear_streaming(&mut self, width: u16, palette: Palette) {
@@ -174,14 +246,21 @@ pub struct App {
     pub visible_cells: Vec<Vec<String>>,
     pub selection: Option<MouseSelection>,
     pub expand_details: bool,
+    /// Per-item expand/collapse overrides (XORed with `expand_details`).
+    pub expanded_items: BTreeSet<usize>,
     pub queued_messages: VecDeque<String>,
     pub slash_selected: usize,
     pub status: AgentStatus,
     pub status_started_at: Option<Instant>,
     pub reasoning_started_at: Option<Instant>,
     pub tool_started_at: Option<Instant>,
+    /// Live tail of the currently executing tool's output (up to 5 recent lines).
+    pub live_tool_output: VecDeque<String>,
+    /// Incomplete trailing line buffer for streaming tool output.
+    pub live_tool_partial: String,
     pub spinner_tick: usize,
     pub pending_approval: Option<PendingApproval>,
+    pub approval_scroll: u16,
     /// When a session has been flagged for renaming (from session selection view),
     /// stores its ID. The user types the new title into the input bar.
     pub rename_mode: Option<String>,
@@ -197,6 +276,18 @@ pub struct App {
     pub system_prompt_tokens: u64,
     pub system_prompt_text: String,
     pub show_system_prompt_modal: bool,
+    pub system_prompt_scroll: u16,
+    /// Auto-dismissing toast notification.
+    pub toast: Option<Toast>,
+    /// In-transcript search state (`Ctrl+F`).
+    pub search: SearchState,
+    /// Last rendered inner input width (used for visual-line Up/Down cursor motion).
+    pub last_input_width: usize,
+    /// Clickable hit-regions populated during `ui::render`.
+    pub jump_pill_area: Option<Rect>,
+    pub sidebar_area: Option<Rect>,
+    pub sidebar_item_rects: Vec<(Rect, usize)>,
+    pub collapsible_header_rows: Vec<(u16, usize)>,
     pub should_quit: bool,
 }
 
@@ -208,21 +299,6 @@ impl App {
         mode: ExecutionMode,
         theme: Theme,
     ) -> Self {
-        let mode_label = match mode {
-            ExecutionMode::Auto => "AUTO-APPROVE (Ctrl+A or /auto to switch to confirmation mode)",
-            ExecutionMode::Confirm => "CONFIRM (Ctrl+A or /auto to switch to auto-approve)",
-            ExecutionMode::Plan => "PLAN (Shift+Tab or /plan off to exit)",
-        };
-        let backend_hint = if is_mlx {
-            format!("Backend: Local MLX ({model})")
-        } else {
-            format!("Model: {model}")
-        };
-        let welcome = format!(
-            "Welcome to Harness — `bash` for files & processes, `execute_code` (stateful Python) for everything else.\n\
-             {backend_hint} | Mode: {mode_label}\n\
-             Type a message and press Enter, or /help for commands."
-        );
         let workdir = PathBuf::from(&workdir_display);
         let session = Session::new(model.clone(), workdir.clone());
         Self {
@@ -237,8 +313,8 @@ impl App {
             session,
             session_store: None,
             session_dirty: false,
-            transcript: vec![TranscriptItem::System(welcome)],
-            transcript_timestamps: vec![unix_now()],
+            transcript: Vec::new(),
+            transcript_timestamps: Vec::new(),
             streaming_content: String::new(),
             streaming_reasoning: String::new(),
             input: String::new(),
@@ -254,14 +330,18 @@ impl App {
             visible_cells: Vec::new(),
             selection: None,
             expand_details: false,
+            expanded_items: BTreeSet::new(),
             queued_messages: VecDeque::new(),
             slash_selected: 0,
             status: AgentStatus::Idle,
             status_started_at: None,
             reasoning_started_at: None,
             tool_started_at: None,
+            live_tool_output: VecDeque::new(),
+            live_tool_partial: String::new(),
             spinner_tick: 0,
             pending_approval: None,
+            approval_scroll: 0,
             rename_mode: None,
             session_selection: None,
             session_sidebar: None,
@@ -275,8 +355,67 @@ impl App {
             system_prompt_tokens: 0,
             system_prompt_text: String::new(),
             show_system_prompt_modal: false,
+            system_prompt_scroll: 0,
+            toast: None,
+            search: SearchState::default(),
+            last_input_width: 80,
+            jump_pill_area: None,
+            sidebar_area: None,
+            sidebar_item_rects: Vec::new(),
+            collapsible_header_rows: Vec::new(),
             should_quit: false,
         }
+    }
+
+    /// Shows a transient toast notification for 3 seconds.
+    pub fn show_toast(&mut self, message: impl Into<String>, level: ToastLevel) {
+        self.toast = Some(Toast {
+            message: message.into(),
+            level,
+            expires_at: Instant::now() + Duration::from_secs(3),
+        });
+    }
+
+    /// Clears the active toast if its expiry has passed. Returns `true` if cleared.
+    pub fn expire_toast(&mut self) -> bool {
+        if let Some(ref toast) = self.toast {
+            if Instant::now() >= toast.expires_at {
+                self.toast = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Toggles expand/collapse for a single transcript item.
+    pub fn toggle_item_expanded(&mut self, idx: usize) {
+        if !self.expanded_items.remove(&idx) {
+            self.expanded_items.insert(idx);
+        }
+    }
+
+    /// Appends a live chunk of streaming tool output, keeping up to 5 recent non-empty lines.
+    pub fn push_live_tool_chunk(&mut self, chunk: &str) {
+        const MAX_LIVE_LINES: usize = 5;
+        for ch in chunk.chars() {
+            if ch == '\n' {
+                let line = std::mem::take(&mut self.live_tool_partial);
+                let trimmed = line.trim_end_matches('\r');
+                if !trimmed.trim().is_empty() {
+                    if self.live_tool_output.len() >= MAX_LIVE_LINES {
+                        self.live_tool_output.pop_front();
+                    }
+                    self.live_tool_output.push_back(trimmed.to_string());
+                }
+            } else {
+                self.live_tool_partial.push(ch);
+            }
+        }
+    }
+
+    pub fn clear_live_tool_output(&mut self) {
+        self.live_tool_output.clear();
+        self.live_tool_partial.clear();
     }
 
     pub(super) fn set_status(&mut self, next: AgentStatus) {
@@ -363,12 +502,11 @@ impl App {
         self.total_tokens = session.usage.total_tokens;
         self.transcript = session.transcript.clone();
         self.transcript_timestamps = session.transcript_timestamps.clone();
-        self.push_transcript(TranscriptItem::System(format!(
-            "Resumed session {} — \"{}\"",
-            session.id, session.title
-        )));
+        self.expanded_items.clear();
+        let label = format!("Resumed #{} — {}", session.id, session.title);
         self.session = session;
         self.session_dirty = true;
+        self.show_toast(label, ToastLevel::Info);
         self.scroll_to_bottom();
     }
 
@@ -379,7 +517,6 @@ impl App {
         } else {
             self.enter_plan_mode();
         }
-        self.scroll_to_bottom();
     }
 
     /// Enters Plan Mode, saving the current mode as `pre_plan_mode`.
@@ -388,9 +525,10 @@ impl App {
             self.pre_plan_mode = self.mode;
         }
         self.mode = ExecutionMode::Plan;
-        self.transcript.push(TranscriptItem::System(
-            "Entered Plan Mode (read-only). Use read-only bash commands (rg, cat, ls, git, etc.) to inspect the codebase. /execute to implement, Shift+Tab to exit.".to_string(),
-        ));
+        self.show_toast(
+            "Plan Mode (read-only) — /execute to implement, Shift+Tab to exit",
+            ToastLevel::Info,
+        );
     }
 
     /// Exits Plan Mode, restoring the saved `pre_plan_mode`.
@@ -398,17 +536,14 @@ impl App {
         let restored = self.pre_plan_mode;
         self.mode = restored;
         let mode_label = match restored {
-            ExecutionMode::Auto => {
-                "Auto-approve ENABLED (commands will execute without prompting)."
-            }
-            ExecutionMode::Confirm => {
-                "Auto-approve DISABLED (you will be prompted before each command)."
-            }
+            ExecutionMode::Auto => "AUTO",
+            ExecutionMode::Confirm => "CONFIRM",
             ExecutionMode::Plan => unreachable!(),
         };
-        self.transcript.push(TranscriptItem::System(format!(
-            "Exited Plan Mode — restored {mode_label}"
-        )));
+        self.show_toast(
+            format!("Exited Plan Mode — restored {mode_label}"),
+            ToastLevel::Info,
+        );
     }
 
     pub(super) fn persist_session(&mut self, messages: Vec<Message>) {
@@ -437,6 +572,7 @@ impl App {
         match self.mode {
             ExecutionMode::Plan => {
                 self.exit_plan_mode();
+                return;
             }
             ExecutionMode::Auto => {
                 self.mode = ExecutionMode::Confirm;
@@ -446,17 +582,45 @@ impl App {
             }
         }
         let label = match self.mode {
-            ExecutionMode::Auto => {
-                "Auto-approve ENABLED (commands will execute without prompting)."
-            }
-            ExecutionMode::Confirm => {
-                "Auto-approve DISABLED (you will be prompted before each command)."
-            }
+            ExecutionMode::Auto => "Mode: AUTO (commands execute without prompting)",
+            ExecutionMode::Confirm => "Mode: CONFIRM (prompts before each command)",
             ExecutionMode::Plan => unreachable!(),
         };
-        self.transcript
-            .push(TranscriptItem::System(label.to_string()));
-        self.scroll_to_bottom();
+        self.show_toast(label, ToastLevel::Info);
+    }
+
+    /// Moves the input cursor up (`delta = -1`) or down (`delta = 1`) across wrapped visual lines.
+    /// Returns `true` if the cursor moved to another visual line, or `false` if already on the
+    /// first/last visual line (allowing the caller to fall back to prompt history).
+    pub fn move_cursor_vertical(&mut self, delta: isize) -> bool {
+        let width = self.last_input_width.max(1);
+        let visual = crate::ui::compute_visual_input_lines(&self.input, width);
+        if visual.len() <= 1 {
+            return false;
+        }
+        let total_chars = self.input.chars().count();
+        let cursor = self.cursor.min(total_chars);
+        let mut cur_row = visual.len() - 1;
+        let mut cur_col = 0usize;
+        for (idx, (_, start, end)) in visual.iter().enumerate() {
+            if cursor >= *start && cursor <= *end {
+                cur_row = idx;
+                cur_col = cursor - *start;
+                if cur_col == width && idx + 1 < visual.len() && visual[idx + 1].1 == cursor {
+                    cur_row = idx + 1;
+                    cur_col = 0;
+                }
+                break;
+            }
+        }
+        let target_row = cur_row as isize + delta;
+        if target_row < 0 || target_row >= visual.len() as isize {
+            return false;
+        }
+        let (_, start, end) = visual[target_row as usize];
+        let row_len = end - start;
+        self.cursor = start + cur_col.min(row_len);
+        true
     }
 
     pub(super) fn insert_char(&mut self, c: char) {

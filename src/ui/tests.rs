@@ -978,5 +978,184 @@ fn renders_session_sidebar_and_context_aware_footer() {
     assert!(sidebar_rendered.contains("#ab12"));
     assert!(sidebar_rendered.contains("Refactor parser"));
     assert!(sidebar_rendered.contains("14 msgs · 12k tok"));
-    assert!(sidebar_rendered.contains("Close Sidebar"));
+    assert!(sidebar_rendered.contains("Filter"));
+    assert!(sidebar_rendered.contains("Rename"));
+    assert!(sidebar_rendered.contains("Delete"));
+}
+
+#[test]
+fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
+    let mut app = App::new(
+        "gpt-4o-mini-2025".to_string(),
+        "/Users/dev/very/long/workspace/project".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.total_tokens = 80_000;
+    app.compact_tokens = 100_000;
+
+    let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    let header = rendered.lines().next().unwrap_or("");
+    assert!(header.contains("CONFIRM"), "narrow header:\n{header}");
+    assert!(header.contains("80%"), "narrow header:\n{header}");
+}
+
+#[test]
+fn renders_welcome_card_when_transcript_is_empty() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Interactive Coding Agent"));
+    assert!(rendered.contains("Quick Shortcuts"));
+    assert!(rendered.contains("Message Harness…"));
+}
+
+#[test]
+fn renders_multiline_line_indicator_and_vertical_cursor_navigation() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "line one\nline two\nline three".to_string();
+    app.cursor = app.input.chars().count();
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Ln 3/3"), "rendered:\n{rendered}");
+
+    assert!(app.move_cursor_vertical(-1));
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered2 = buffer_to_string(&terminal);
+    assert!(rendered2.contains("Ln 2/3"), "rendered:\n{rendered2}");
+
+    assert!(app.move_cursor_vertical(-1));
+    assert!(!app.move_cursor_vertical(-1));
+}
+
+#[test]
+fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::Reasoning {
+        text: "first secret thought".to_string(),
+        duration_ms: Some(120),
+    });
+    app.transcript.push(TranscriptItem::Reasoning {
+        text: "second hidden thought".to_string(),
+        duration_ms: Some(240),
+    });
+    app.toggle_item_expanded(0);
+    app.show_toast("Copied selection", crate::tui::ToastLevel::Success);
+    app.status = AgentStatus::Executing(ToolKind::Bash, "cargo test".to_string());
+    app.push_live_tool_chunk("running 3 tests\ntest alpha ... ok\n");
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 22)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("first secret thought"),
+        "first expanded:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("second hidden thought"),
+        "second collapsed:\n{rendered}"
+    );
+    assert!(rendered.contains("Copied selection"), "toast:\n{rendered}");
+    assert!(
+        rendered.contains("test alpha ... ok"),
+        "live tail:\n{rendered}"
+    );
+
+    // Search bar matches committed transcript.
+    app.search.active = true;
+    app.search.query = "secret".to_string();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let searched = buffer_to_string(&terminal);
+    assert!(searched.contains("FIND"), "search bar:\n{searched}");
+    assert!(searched.contains("(1/1)"), "match count:\n{searched}");
+}
+
+#[test]
+fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.system_prompt_text = (0..40)
+        .map(|i| format!("System instruction line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.show_system_prompt_modal = true;
+    app.system_prompt_scroll = 25;
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("System Prompt (Ctrl+P)"));
+    assert!(
+        rendered.contains("System instruction line 26"),
+        "scrolled:\n{rendered}"
+    );
+    assert!(rendered.contains("[Esc] Close"));
+
+    // Narrow terminal falls back to centered session modal when sidebar is toggled.
+    app.show_system_prompt_modal = false;
+    app.session_sidebar = Some(crate::tui::SessionSelection::new(
+        vec![crate::session::SessionSummary {
+            id: "1700000000-ab12".to_string(),
+            title: "Narrow test".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: std::path::PathBuf::from("/tmp/test"),
+            message_count: 2,
+            total_tokens: 500,
+        }],
+        "1700000000-other".to_string(),
+    ));
+    let mut narrow = Terminal::new(TestBackend::new(52, 16)).unwrap();
+    narrow
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let narrow_rendered = buffer_to_string(&narrow);
+    assert!(
+        narrow_rendered.contains("Resume Session"),
+        "fallback modal:\n{narrow_rendered}"
+    );
+    assert!(narrow_rendered.contains("Narrow test"));
 }

@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use crate::session::TranscriptItem;
 use crate::tool::ToolKind;
 
-use super::state::App;
+use super::state::{App, ToastLevel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyTarget {
@@ -18,34 +18,31 @@ pub enum CopyTarget {
 impl App {
     pub fn copy_text_with_label(&mut self, label: &'static str, text: String) {
         if text.is_empty() {
-            self.transcript
-                .push(TranscriptItem::System("Nothing to copy yet.".to_string()));
-            self.scroll_to_bottom();
+            self.show_toast("Nothing to copy yet.", ToastLevel::Warning);
             return;
         }
         match copy_to_clipboard(&text) {
             Ok(()) => {
                 let chars = text.chars().count();
-                self.transcript.push(TranscriptItem::System(format!(
-                    "Copied {label} ({chars} chars) to clipboard."
-                )));
+                self.show_toast(
+                    format!("Copied {label} ({chars} chars)"),
+                    ToastLevel::Success,
+                );
             }
             Err(err) => {
                 self.transcript.push(TranscriptItem::Error(format!(
                     "Clipboard copy failed: {err:#}"
                 )));
+                self.scroll_to_bottom();
             }
         }
-        self.scroll_to_bottom();
     }
 
     pub fn copy_output(&mut self, target: CopyTarget) {
         match self.extract_copy_text(target) {
             Some((label, text)) => self.copy_text_with_label(label, text),
             None => {
-                self.transcript
-                    .push(TranscriptItem::System("Nothing to copy yet.".to_string()));
-                self.scroll_to_bottom();
+                self.show_toast("Nothing to copy yet.", ToastLevel::Warning);
             }
         }
     }

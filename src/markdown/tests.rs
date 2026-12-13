@@ -66,9 +66,22 @@ fn renders_lists_links_and_fenced_code_blocks() {
     let lines = render_markdown(md, 80, &palette);
     assert_eq!(line_text(&lines[0]), "• First item");
     assert_eq!(line_text(&lines[1]), "1. Second docs (https://example.com)");
-    assert_eq!(line_text(&lines[2]), "┌─ [python] ────────");
+    assert!(line_text(&lines[2]).starts_with("┌─ [python] ────"));
     assert_eq!(line_text(&lines[3]), "│ print('hi')");
-    assert_eq!(line_text(&lines[4]), "└─");
+    assert!(line_text(&lines[4]).starts_with("└────"));
+    assert_eq!(lines[2].width(), lines[4].width());
+}
+
+#[test]
+fn renders_multiline_code_block_with_line_numbers_and_dynamic_width() {
+    let palette = Palette::ansi();
+    let md = "```rust\nlet a = 1;\nlet b = 2;\n```";
+    let lines = render_markdown(md, 40, &palette);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0].width(), 40);
+    assert_eq!(lines[3].width(), 40);
+    assert_eq!(line_text(&lines[1]), "│ 1 │ let a = 1;");
+    assert_eq!(line_text(&lines[2]), "│ 2 │ let b = 2;");
 }
 
 #[test]

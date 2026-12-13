@@ -5,9 +5,11 @@ use ratatui::widgets::{
     Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
 };
 use ratatui::Frame;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::Instant;
 
-use crate::markdown::render_markdown;
+use crate::agent::ExecutionMode;
+use crate::markdown::{highlight_diff_line, render_markdown};
 use crate::session::format_hhmm;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
@@ -23,6 +25,22 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         .border_style(muted_style());
     let inner = block.inner(area);
     let wrap_width = inner.width.max(1);
+    app.jump_pill_area = None;
+    app.collapsible_header_rows.clear();
+
+    // Dedicated empty-state welcome card when no conversation has started yet.
+    if app.transcript.is_empty()
+        && app.streaming_content.is_empty()
+        && app.streaming_reasoning.is_empty()
+        && matches!(app.status, AgentStatus::Idle)
+    {
+        app.max_scroll = 0;
+        app.transcript_viewport_height = inner.height;
+        app.transcript_area = inner;
+        app.search.match_rows.clear();
+        render_welcome_card(frame, area, block, app, palette);
+        return;
+    }
 
     update_committed_cache(
         &mut app.transcript_cache,
@@ -30,6 +48,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         &app.transcript_timestamps,
         inner.width,
         app.expand_details,
+        &app.expanded_items,
         palette,
     );
     update_streaming_cache(
@@ -40,12 +59,33 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         palette,
     );
 
+    // Recompute search match rows when search is active.
+    if app.search.active && !app.search.query.is_empty() {
+        let needle = app.search.query.to_ascii_lowercase();
+        let mut rows = Vec::new();
+        for (idx, line) in app.transcript_cache.lines.iter().enumerate() {
+            let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            if plain.to_ascii_lowercase().contains(&needle) {
+                rows.push(app.transcript_cache.prefix_heights[idx]);
+            }
+        }
+        app.search.match_rows = rows;
+        if app.search.current_match >= app.search.match_rows.len() {
+            app.search.current_match = 0;
+        }
+    } else if !app.search.match_rows.is_empty() {
+        app.search.match_rows.clear();
+        app.search.current_match = 0;
+    }
+
     let mut status_lines = Vec::new();
     append_status_lines(
         &mut status_lines,
         &app.status,
         app.status_started_at,
         app.spinner_tick,
+        &app.live_tool_output,
+        &app.live_tool_partial,
         palette,
     );
     let status_rows: usize = status_lines
@@ -80,7 +120,16 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
 
     let view_start = scroll_offset as usize;
     let view_end = view_start + visible_height as usize;
-    let (visible_lines, local_scroll) = slice_visible_lines(
+
+    // Record screen Y positions of visible collapsible headers for click-to-toggle.
+    for &(visual_row, item_idx) in &app.transcript_cache.collapsible_rows {
+        if visual_row >= view_start && visual_row < view_end {
+            let screen_y = inner.y + (visual_row - view_start) as u16;
+            app.collapsible_header_rows.push((screen_y, item_idx));
+        }
+    }
+
+    let (mut visible_lines, local_scroll) = slice_visible_lines(
         &app.transcript_cache,
         status_lines,
         committed_rows,
@@ -89,6 +138,14 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         view_start,
         view_end,
     );
+
+    if app.search.active && !app.search.query.is_empty() {
+        let needle = app.search.query.to_ascii_lowercase();
+        let hl_style = badge_style(palette.yellow);
+        for line in &mut visible_lines {
+            highlight_line_matches(line, &needle, hl_style);
+        }
+    }
 
     let scrolled = Paragraph::new(visible_lines)
         .wrap(Wrap { trim: false })
@@ -150,10 +207,184 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
                 width: pill_w,
                 height: 1,
             };
+            app.jump_pill_area = Some(pill_area);
             frame.render_widget(Clear, pill_area);
             frame.render_widget(Paragraph::new(Span::styled(label, style)), pill_area);
         }
     }
+}
+
+fn render_welcome_card(
+    frame: &mut Frame,
+    area: Rect,
+    block: Block<'_>,
+    app: &App,
+    palette: &Palette,
+) {
+    let mode_desc = match app.mode {
+        ExecutionMode::Auto => ("AUTO", palette.green, "commands execute without prompting"),
+        ExecutionMode::Confirm => ("CONFIRM", palette.yellow, "prompts before each command"),
+        ExecutionMode::Plan => ("PLAN", palette.blue, "read-only exploration mode"),
+    };
+    let backend_label = if app.is_mlx {
+        format!("Local MLX · {}", app.model)
+    } else {
+        app.model.clone()
+    };
+
+    let mut lines = vec![
+        Line::raw(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(" HARNESS ", badge_style(palette.cyan)),
+            Span::styled(
+                "  Interactive Coding Agent",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("  Model     ", muted_style()),
+            Span::styled(backend_label, Style::default().add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(vec![
+            Span::styled("  Workdir   ", muted_style()),
+            Span::raw(app.workdir_display.clone()),
+        ]),
+        Line::from(vec![
+            Span::styled("  Mode      ", muted_style()),
+            Span::styled(format!(" {} ", mode_desc.0), badge_style(mode_desc.1)),
+            Span::styled(format!("  {}", mode_desc.2), muted_style()),
+        ]),
+        Line::from(vec![
+            Span::styled("  Tools     ", muted_style()),
+            Span::styled("bash", Style::default().fg(palette.yellow)),
+            Span::styled(" (files & processes) · ", muted_style()),
+            Span::styled("execute_code", Style::default().fg(palette.yellow)),
+            Span::styled(" (stateful Python 3 REPL)", muted_style()),
+        ]),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "  Quick Shortcuts",
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                " / ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Browse commands    ", muted_style()),
+            Span::styled(
+                " Shift+Tab ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Plan Mode    ", muted_style()),
+            Span::styled(
+                " Ctrl+S ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Sessions", muted_style()),
+        ]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                " Ctrl+A ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Toggle Auto/Confirm  ", muted_style()),
+            Span::styled(
+                " Ctrl+F ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Search    ", muted_style()),
+            Span::styled(
+                " Ctrl+P ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("System Prompt", muted_style()),
+        ]),
+    ];
+
+    if let Some(ref store) = app.session_store {
+        if let Ok(recent) = store.list() {
+            if !recent.is_empty() {
+                lines.push(Line::raw(""));
+                lines.push(Line::from(Span::styled(
+                    "  Recent Sessions (Ctrl+S to resume)",
+                    Style::default()
+                        .fg(palette.cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                for s in recent.iter().take(3) {
+                    let short = s.id.rsplit('-').next().unwrap_or(&s.id);
+                    let title = if s.title == "Untitled session" {
+                        "(no title)"
+                    } else {
+                        &s.title
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("  • #{short}  "), muted_style()),
+                        Span::raw(truncate_preview(title, 48)),
+                    ]));
+                }
+            }
+        }
+    }
+
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        area,
+    );
+}
+
+fn highlight_line_matches(line: &mut Line<'static>, needle_lower: &str, hl_style: Style) {
+    if needle_lower.is_empty() {
+        return;
+    }
+    let mut new_spans: Vec<Span<'static>> = Vec::with_capacity(line.spans.len());
+    for span in std::mem::take(&mut line.spans) {
+        let text = span.content.as_ref();
+        let lower = text.to_ascii_lowercase();
+        if !lower.contains(needle_lower) {
+            new_spans.push(span);
+            continue;
+        }
+        let base_style = span.style;
+        let mut cursor = 0usize;
+        while let Some(rel) = lower[cursor..].find(needle_lower) {
+            let start = cursor + rel;
+            let end = start + needle_lower.len();
+            if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                break;
+            }
+            if start > cursor {
+                new_spans.push(Span::styled(text[cursor..start].to_string(), base_style));
+            }
+            new_spans.push(Span::styled(text[start..end].to_string(), hl_style));
+            cursor = end;
+        }
+        if cursor < text.len() && text.is_char_boundary(cursor) {
+            new_spans.push(Span::styled(text[cursor..].to_string(), base_style));
+        }
+    }
+    line.spans = new_spans;
 }
 
 fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usize {
@@ -168,11 +399,13 @@ fn update_committed_cache(
     timestamps: &[u64],
     width: u16,
     expand_details: bool,
+    expanded_overrides: &BTreeSet<usize>,
     palette: &Palette,
 ) {
     let invalid = cache.palette != Some(*palette)
         || cache.width != width
         || cache.expand_details != expand_details
+        || cache.expanded_overrides != *expanded_overrides
         || items.len() < cache.rendered_count
         || cache.prefix_heights.len() != cache.lines.len() + 1
         || (cache.rendered_count > 0
@@ -180,7 +413,7 @@ fn update_committed_cache(
                 || items.get(cache.rendered_count - 1) != cache.last_item.as_ref()));
 
     if invalid {
-        cache.reset_committed(width, expand_details, *palette);
+        cache.reset_committed(width, expand_details, expanded_overrides, *palette);
     }
 
     if cache.rendered_count == items.len() {
@@ -195,6 +428,18 @@ fn update_committed_cache(
     for (offset, item) in items[start_idx..].iter().enumerate() {
         let item_idx = start_idx + offset;
         let prev_len = cache.lines.len();
+        let item_expanded = expand_details ^ expanded_overrides.contains(&item_idx);
+        let is_collapsible = match item {
+            TranscriptItem::Reasoning { .. } => true,
+            TranscriptItem::ToolResult { output, .. } => {
+                output.stdout.lines().count() + output.stderr.lines().count()
+                    > COLLAPSE_TOOL_THRESHOLD
+            }
+            _ => false,
+        };
+        if is_collapsible {
+            cache.collapsible_rows.push((running_height, item_idx));
+        }
         append_transcript_item(
             &mut cache.lines,
             item_idx,
@@ -202,7 +447,7 @@ fn update_committed_cache(
             timestamps.get(item_idx).copied(),
             width,
             rule_width,
-            expand_details,
+            item_expanded,
             palette,
         );
         for line in &cache.lines[prev_len..] {
@@ -568,13 +813,24 @@ fn append_transcript_item(
                         .add_modifier(Modifier::DIM | Modifier::ITALIC),
                 )));
             } else {
+                let looks_like_diff = command.contains("diff")
+                    || output_rows
+                        .iter()
+                        .any(|(_, l)| l.starts_with("@@ ") || l.starts_with("diff --git "));
                 for (is_err, l) in output_rows {
-                    let style = if is_err {
-                        Style::default().fg(palette.red)
+                    if is_err {
+                        lines.push(Line::from(Span::styled(
+                            format!("  │ {l}"),
+                            Style::default().fg(palette.red),
+                        )));
+                    } else if looks_like_diff {
+                        lines.push(Line::from(vec![
+                            Span::styled("  │ ", muted_style()),
+                            highlight_diff_line(l, palette),
+                        ]));
                     } else {
-                        muted_style()
-                    };
-                    lines.push(Line::from(Span::styled(format!("  │ {l}"), style)));
+                        lines.push(Line::from(Span::styled(format!("  │ {l}"), muted_style())));
+                    }
                 }
             }
             lines.push(Line::raw(""));
@@ -762,6 +1018,8 @@ fn append_status_lines(
     status: &AgentStatus,
     started_at: Option<Instant>,
     spinner_tick: usize,
+    live_tool_output: &VecDeque<String>,
+    live_tool_partial: &str,
     palette: &Palette,
 ) {
     let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
@@ -804,4 +1062,20 @@ fn append_status_lines(
         }
     };
     lines.push(status_line);
+
+    if matches!(status, AgentStatus::Executing(_, _)) {
+        for out_line in live_tool_output {
+            lines.push(Line::from(Span::styled(
+                format!("  │ {}", truncate_preview(out_line, 100)),
+                muted_style(),
+            )));
+        }
+        let partial_trimmed = live_tool_partial.trim_end_matches('\r');
+        if !partial_trimmed.trim().is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("  │ {}", truncate_preview(partial_trimmed, 100)),
+                muted_style(),
+            )));
+        }
+    }
 }

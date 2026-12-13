@@ -35,7 +35,7 @@ use events::{dispatch_user_prompt, handle_agent_event, handle_key_event, handle_
 #[cfg(test)]
 pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
-pub use state::{AgentStatus, App, ScrollState, SessionSelection, TranscriptCache};
+pub use state::{AgentStatus, App, ScrollState, SessionSelection, ToastLevel, TranscriptCache};
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
 
@@ -159,12 +159,20 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                         needs_redraw = true;
                     }
                     Ok(Event::Mouse(mouse)) => {
-                        handle_mouse_event(&mut app, mouse);
+                        handle_mouse_event(&mut app, mouse, &agent).await;
                         needs_redraw = true;
                     }
                     Ok(Event::Paste(text)) => {
-                        if app.pending_approval.is_none() && app.session_selection.is_none() {
-                            app.insert_str(&text);
+                        if app.pending_approval.is_none()
+                            && app.session_selection.is_none()
+                            && !app.show_system_prompt_modal
+                        {
+                            if app.search.active {
+                                app.search.query.push_str(&text.replace(['\r', '\n'], " "));
+                                app.search.current_match = 0;
+                            } else {
+                                app.insert_str(&text);
+                            }
                             needs_redraw = true;
                         }
                     }
@@ -210,6 +218,9 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                 needs_redraw = true;
             }
             _ = tick.tick() => {
+                if app.expire_toast() {
+                    needs_redraw = true;
+                }
                 if matches!(
                     app.status,
                     AgentStatus::Thinking | AgentStatus::Streaming | AgentStatus::Executing(_, _)

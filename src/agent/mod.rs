@@ -94,6 +94,7 @@ pub enum AgentEvent {
         kind: ToolKind,
         command: String,
     },
+    ToolOutputChunk(String),
     ToolResult {
         kind: ToolKind,
         command: String,

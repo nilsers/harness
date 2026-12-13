@@ -9,7 +9,9 @@ use serde_json::json;
 use crate::llm::{FunctionDefinition, ToolDefinition};
 
 pub use python::PythonSession;
+#[cfg(test)]
 pub use subprocess::execute_bash;
+pub use subprocess::execute_bash_streaming;
 #[cfg(test)]
 pub use subprocess::execute_code;
 
