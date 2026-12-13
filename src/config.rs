@@ -255,7 +255,7 @@ impl Config {
              You have TWO tools:\n\
              1. `bash` — for files, git, searching, builds, tests, and managing processes.\n\
              2. `execute_code` — a persistent stateful Python 3 REPL (variables and imports survive across calls) for computation, data processing, structured transforms, and everything else.\n\
-             Prefer `bash` for shell/filesystem/process tasks and `execute_code` for Python logic and data work. Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) within a single `bash` tool call whenever possible, rather than issuing separate tool calls for each step. Summarize results clearly for the user. All output using ASD-STE100. Prefer glanceable lists instead of long sentences.",
+             Prefer `bash` for shell/filesystem/process tasks and `execute_code` for Python logic and data work. Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) within a single `bash` tool call whenever possible, rather than issuing separate tool calls for each step. Never remove or override uncommitted work; stop and ask the user first. Do not add comments to code unless the user requests them. Summarize results clearly for the user. All output using ASD-STE100. Prefer glanceable lists instead of long sentences.",
             workdir = workdir.display()
         );
 
@@ -408,6 +408,15 @@ mod tests {
 
         let light_cfg = Config::parse_from(["harness", "--theme", "light"]);
         assert_eq!(light_cfg.theme, crate::theme::Theme::Light);
+    }
+
+    #[test]
+    fn default_system_prompt_includes_safety_and_comment_rules() {
+        let cfg = Config::parse_from(["harness"]);
+        let prompt = cfg.resolved_system_prompt();
+        assert!(prompt
+            .contains("Never remove or override uncommitted work; stop and ask the user first."));
+        assert!(prompt.contains("Do not add comments to code unless the user requests them."));
     }
 
     #[test]
