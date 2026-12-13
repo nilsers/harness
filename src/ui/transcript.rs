@@ -147,6 +147,19 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         .scroll((local_scroll, 0));
     frame.render_widget(scrolled, area);
 
+    // Extend user-message band background edge-to-edge across the full transcript width
+    // without relying on trailing-space padding that can trigger extra wrapped rows.
+    {
+        let buf = frame.buffer_mut();
+        for y in inner.y..inner.y + inner.height {
+            if inner.width > 0 && buf[(inner.x, y)].bg == palette.user_bg {
+                for x in inner.x..inner.x + inner.width {
+                    buf[(x, y)].set_bg(palette.user_bg);
+                }
+            }
+        }
+    }
+
     // Snapshot visible transcript cells only when mouse selection is active.
     app.transcript_area = inner;
     if let Some(sel) = app.selection {
@@ -648,9 +661,10 @@ fn append_transcript_item(
         TranscriptItem::User(text) => {
             let band_style = Style::default().bg(palette.user_bg);
             let width = (transcript_width as usize).max(1);
+            let pad_line = Line::from(Span::styled("\u{00A0}", band_style)).style(band_style);
             let ts_label = timestamp
                 .filter(|&s| s > 0)
-                .map(|s| format!("[{}] ", format_hhmm(s)))
+                .map(|s| format!("[{}]", format_hhmm(s)))
                 .unwrap_or_default();
 
             let user_lines: Vec<&str> = if text.is_empty() {
@@ -658,24 +672,31 @@ fn append_transcript_item(
             } else {
                 text.lines().collect()
             };
+            lines.push(pad_line.clone());
             for (idx, l) in user_lines.iter().enumerate() {
-                let left = format!(" {l}");
+                let left = format!("  {l}");
                 let left_w = Span::raw(left.as_str()).width();
-                if idx == 0 && !ts_label.is_empty() && left_w + ts_label.len() + 2 <= width {
-                    let pad = width.saturating_sub(left_w + ts_label.len());
-                    lines.push(Line::from(vec![
-                        Span::styled(left, band_style),
-                        Span::styled(" ".repeat(pad), band_style),
-                        Span::styled(ts_label.clone(), band_style.add_modifier(Modifier::DIM)),
-                    ]));
+                // Reserve 2 right-padding cols so `[HH:MM]` sits cleanly inside the right edge
+                // without trailing spaces that could wrap onto an extra line.
+                let right_margin = 2usize;
+                if idx == 0
+                    && !ts_label.is_empty()
+                    && left_w + ts_label.len() + right_margin + 2 <= width
+                {
+                    let pad = width.saturating_sub(left_w + ts_label.len() + right_margin);
+                    lines.push(
+                        Line::from(vec![
+                            Span::styled(left, band_style),
+                            Span::styled(" ".repeat(pad), band_style),
+                            Span::styled(ts_label.clone(), band_style.add_modifier(Modifier::DIM)),
+                        ])
+                        .style(band_style),
+                    );
                 } else {
-                    let pad = width.saturating_sub(left_w);
-                    lines.push(Line::from(Span::styled(
-                        format!("{left}{}", " ".repeat(pad)),
-                        band_style,
-                    )));
+                    lines.push(Line::from(Span::styled(left, band_style)).style(band_style));
                 }
             }
+            lines.push(pad_line);
             lines.push(Line::raw(""));
         }
         TranscriptItem::Assistant(text) => {

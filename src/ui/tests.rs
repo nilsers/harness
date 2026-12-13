@@ -1220,3 +1220,36 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
     assert!(rendered.contains("(active)"), "active:\n{rendered}");
     assert!(rendered.contains("Set Effort"), "footer:\n{rendered}");
 }
+
+#[test]
+fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::User(
+        "what is this project about?".to_string(),
+    ));
+    app.transcript_timestamps.push(8 * 3600 + 4 * 60); // 08:04
+
+    let palette = Palette::ansi();
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    // Rows 0, 1, 2 must all be contiguously shaded with user_bg across all 80 cols.
+    for y in 0..3u16 {
+        for x in 0..80u16 {
+            assert_eq!(
+                buf[(x, y)].bg,
+                palette.user_bg,
+                "expected shaded user band at ({x}, {y})"
+            );
+        }
+    }
+    // Row 3 is the unshaded blank separator after the user band.
+    assert_eq!(buf[(0, 3)].bg, Color::Reset);
+}
