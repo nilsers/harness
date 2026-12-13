@@ -570,10 +570,18 @@ fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<usize> {
         .find_map(|(idx, item)| match item {
             TranscriptItem::Reasoning { .. } => Some(idx),
             TranscriptItem::ToolResult {
-                output, summary, ..
+                kind,
+                command,
+                output,
+                summary,
+                ..
             } => {
                 let line_count = output.stdout.lines().count() + output.stderr.lines().count();
-                ((summary.is_some() && line_count > 0) || line_count > 12).then_some(idx)
+                let is_read_ok = !output.timed_out
+                    && output.exit_code == Some(0)
+                    && crate::ui::is_read_tool_command(*kind, command);
+                (((summary.is_some() || is_read_ok) && line_count > 0) || line_count > 12)
+                    .then_some(idx)
             }
             _ => None,
         })

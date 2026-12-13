@@ -1,7 +1,14 @@
+mod cache;
+mod format;
 mod overlays;
+mod search;
+mod status;
+mod streaming;
 #[cfg(test)]
 mod tests;
 mod transcript;
+mod transcript_item;
+mod welcome;
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -19,6 +26,7 @@ use overlays::{
     render_system_prompt_modal,
 };
 use transcript::render_transcript;
+pub use transcript_item::is_read_tool_command;
 
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -167,7 +175,7 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.width()).sum()
 }
 
-fn shorten_home(path: &str) -> String {
+pub(super) fn shorten_home(path: &str) -> String {
     if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
         if !home.is_empty() {
             if path == home {

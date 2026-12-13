@@ -1,7 +1,7 @@
 mod clipboard;
 mod commands;
 mod events;
-mod state;
+pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 

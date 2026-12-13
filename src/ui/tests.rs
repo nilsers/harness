@@ -162,10 +162,10 @@ fn highlights_selected_transcript_cells_and_populates_visible_cells() {
     app.transcript.clear();
     app.transcript
         .push(TranscriptItem::Assistant("Select me".to_string()));
-    // Borderless transcript starts at (x=0, y=0); " Select me" is on y=0.
+    // Borderless transcript starts at (x=0, y=0); "Select me" is on y=0.
     app.selection = Some(MouseSelection {
-        anchor: (1, 0),
-        focus: (6, 0),
+        anchor: (0, 0),
+        focus: (5, 0),
     });
 
     let backend = TestBackend::new(60, 12);
@@ -331,9 +331,8 @@ fn uses_only_terminal_theme_colors() {
 
     let backend = TestBackend::new(90, 28);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    let palette = Palette::ansi();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
 
     let buf = terminal.backend().buffer();
     for cell in buf.content() {
@@ -346,13 +345,11 @@ fn uses_only_terminal_theme_colors() {
             cell.fg
         );
         assert!(
-            !matches!(cell.bg, Color::Rgb(_, _, _) | Color::Indexed(_)),
-            "Unexpected hardcoded bg color: {:?}",
-            cell.bg
-        );
-        assert!(
-            matches!(cell.bg, Color::Reset | Color::DarkGray | Color::Gray),
-            "Expected default or standard ANSI shaded background, got: {:?}",
+            cell.bg == Color::Reset
+                || cell.bg == palette.user_bg
+                || cell.bg == palette.tool_ok_bg
+                || cell.bg == palette.tool_err_bg,
+            "Expected default or palette band background, got: {:?}",
             cell.bg
         );
     }
@@ -815,10 +812,10 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
         .unwrap();
     assert!(app.visible_cells.is_empty());
 
-    // Activating selection populates visible_cells (borderless transcript starts at y=0, " Select me").
+    // Activating selection populates visible_cells (borderless transcript starts at y=0, "Select me").
     app.selection = Some(MouseSelection {
-        anchor: (1, 0),
-        focus: (6, 0),
+        anchor: (0, 0),
+        focus: (5, 0),
     });
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
@@ -1340,5 +1337,89 @@ fn debug_mode_badge_renders_in_status_footer_and_slash_autocomplete() {
     assert!(
         rendered.contains("(auto) (debug)"),
         "expected debug mode tag in footer:\n{rendered}"
+    );
+}
+
+#[test]
+fn read_tool_command_renders_compact_shaded_band_with_line_range() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolKind::Bash,
+        command: "sed -n '1,60p' src/main.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "fn main() {}\n// line 2\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: Some(120),
+    });
+
+    let palette = Palette::ansi();
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let collapsed = buffer_to_string(&terminal);
+    assert!(
+        collapsed.contains("read  src/main.rs:1-60"),
+        "expected compact read headline:\n{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("fn main()"),
+        "collapsed read band should hide file body:\n{collapsed}"
+    );
+    // Shaded tool band background (distinct from user_bg) edge-to-edge across all 90 cols.
+    let buf = terminal.backend().buffer();
+    assert_ne!(palette.tool_ok_bg, palette.user_bg);
+    for y in 0..3u16 {
+        for x in 0..90u16 {
+            assert_eq!(
+                buf[(x, y)].bg,
+                palette.tool_ok_bg,
+                "cell ({x}, {y}) should use tool_ok_bg"
+            );
+        }
+    }
+    assert_eq!(buf[(0, 3)].bg, Color::Reset);
+
+    // Expanding shows the file contents.
+    app.expand_details = true;
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let expanded = buffer_to_string(&terminal);
+    assert!(
+        expanded.contains("fn main()"),
+        "expanded read band should show file body:\n{expanded}"
+    );
+}
+
+#[test]
+fn assistant_paragraphs_align_flush_left_without_leading_space() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::Assistant(
+        "The system prompt is built in src/config.rs and wraps cleanly across multiple rows without indent."
+            .to_string(),
+    ));
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    let first_line = rendered.lines().next().unwrap_or("");
+    assert!(
+        first_line.starts_with("The system prompt"),
+        "expected flush-left start with no leading space, got: {first_line:?}"
     );
 }

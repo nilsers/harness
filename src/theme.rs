@@ -68,10 +68,12 @@ pub struct Palette {
     pub magenta: Color,
     pub blue: Color,
     pub user_bg: Color,
+    pub tool_ok_bg: Color,
+    pub tool_err_bg: Color,
 }
 
 impl Palette {
-    /// 16 standard ANSI colours (no true-color).
+    /// 16 standard ANSI foreground colours with subtle tinted backgrounds for user/tool bands.
     pub const fn ansi() -> Self {
         Self {
             cyan: Color::Cyan,
@@ -81,6 +83,8 @@ impl Palette {
             magenta: Color::Magenta,
             blue: Color::Blue,
             user_bg: Color::DarkGray,
+            tool_ok_bg: Color::Rgb(28, 44, 24),
+            tool_err_bg: Color::Rgb(52, 26, 28),
         }
     }
 
@@ -94,6 +98,8 @@ impl Palette {
             magenta: Color::LightMagenta,
             blue: Color::LightBlue,
             user_bg: Color::DarkGray,
+            tool_ok_bg: Color::Rgb(28, 44, 24),
+            tool_err_bg: Color::Rgb(52, 26, 28),
         }
     }
 
@@ -107,6 +113,8 @@ impl Palette {
             magenta: Color::Magenta,
             blue: Color::Blue,
             user_bg: Color::Gray,
+            tool_ok_bg: Color::Rgb(226, 242, 224),
+            tool_err_bg: Color::Rgb(248, 226, 226),
         }
     }
 }
