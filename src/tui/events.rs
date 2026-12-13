@@ -256,6 +256,10 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => {
             app.expand_details = !app.expand_details;
         }
+        KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
+            app.show_system_prompt_modal = !app.show_system_prompt_modal;
+        }
+
         KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {
             app.toggle_session_sidebar();
         }

@@ -1,3 +1,5 @@
+#[allow(dead_code)]
+pub(super) mod compaction;
 mod loop_detector;
 mod turn;
 
@@ -239,6 +241,16 @@ impl<C: LlmClient> Agent<C> {
 
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// Returns the estimated token count for the system prompt (base + AGENTS.md).
+    pub fn system_prompt_tokens(&self) -> u64 {
+        compaction::estimate_message_tokens(&Message::system(self.system_prompt.clone()))
+    }
+
+    /// Returns the raw system prompt text (base + AGENTS.md).
+    pub fn system_prompt_text(&self) -> &str {
+        &self.system_prompt
     }
 
     /// Restores saved conversation messages, ensuring a system prompt is present and

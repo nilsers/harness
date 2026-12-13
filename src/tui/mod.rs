@@ -110,6 +110,8 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
         opts.theme,
     );
     app.reasoning_effort = agent.reasoning_effort();
+    app.system_prompt_tokens = agent.system_prompt_tokens();
+    app.system_prompt_text = agent.system_prompt_text().to_string();
     app.max_goal_iterations = opts.max_goal_iterations;
     app.compact_tokens = opts.compact_tokens;
     app.compact_message_count = opts.compact_message_count;

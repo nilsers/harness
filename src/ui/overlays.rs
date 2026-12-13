@@ -7,7 +7,7 @@ use ratatui::Frame;
 use crate::session::format_relative_age;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
-use crate::tui::{SessionSelection, SlashCommandSpec};
+use crate::tui::{App, SessionSelection, SlashCommandSpec};
 
 use super::{badge_style, format_compact_tokens, muted_style};
 
@@ -323,4 +323,116 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(vertical[1])[1]
+}
+
+/// Renders a modal showing the system prompt text, token breakdown, and
+/// plan-mode note.
+pub(super) fn render_system_prompt_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    palette: &Palette,
+) {
+    let popup = centered_rect(78, 72, area);
+    frame.render_widget(Clear, popup);
+
+    let mut lines = Vec::new();
+
+    // Token breakdown header
+    lines.push(Line::from(Span::styled(
+        " System Prompt Token Breakdown ",
+        Style::default()
+            .fg(palette.cyan)
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::raw(""));
+
+    let remaining = app.compact_tokens.saturating_sub(app.total_tokens);
+    let breakdown = vec![
+        format!(
+            "  System prompt:  {} tok",
+            format_compact_tokens(app.system_prompt_tokens)
+        ),
+        format!(
+            "  Conversation:   {} tok",
+            format_compact_tokens(app.total_tokens.saturating_sub(app.system_prompt_tokens))
+        ),
+        format!(
+            "  Context limit:  {} tok",
+            format_compact_tokens(app.compact_tokens)
+        ),
+        format!("  Remaining:      {} tok", format_compact_tokens(remaining)),
+    ];
+    for part in breakdown {
+        lines.push(Line::raw(part));
+    }
+    lines.push(Line::raw(""));
+
+    // Separator
+    lines.push(Line::raw(
+        "─".repeat(popup.width.saturating_sub(2) as usize),
+    ));
+    lines.push(Line::raw(""));
+
+    // System prompt text (truncated if needed)
+    let prompt_text = &app.system_prompt_text;
+    let max_lines = (popup.height as usize).saturating_sub(6); // reserve header/footer
+    let max_lines = max_lines.max(3);
+
+    if prompt_text.is_empty() {
+        lines.push(Line::raw("  (no system prompt loaded)"));
+    } else {
+        let total_lines = prompt_text.lines().count();
+        let show_all = total_lines <= max_lines;
+        let display_lines = if show_all {
+            total_lines
+        } else {
+            max_lines.saturating_sub(1) // leave room for "..."
+        };
+
+        for line in prompt_text.lines().take(display_lines) {
+            // Truncate long lines to popup width
+            let max_chars = (popup.width as usize).saturating_sub(4);
+            let truncated = if line.chars().count() > max_chars {
+                let head: String = line.chars().take(max_chars.saturating_sub(1)).collect();
+                format!("{head}…")
+            } else {
+                line.to_string()
+            };
+            lines.push(Line::raw(format!("  {truncated}")));
+        }
+
+        if !show_all {
+            lines.push(Line::raw(format!(
+                "  … ({} more lines, total: {})",
+                total_lines.saturating_sub(display_lines),
+                total_lines
+            )));
+        }
+    }
+
+    lines.push(Line::raw(""));
+
+    // Plan mode note
+    lines.push(Line::raw(
+        "  Note: This includes the base system prompt and AGENTS.md.",
+    ));
+    lines.push(Line::raw(
+        "  Plan mode may add additional instructions at runtime.",
+    ));
+    lines.push(Line::raw(""));
+    lines.push(Line::raw("  [Esc] Close"));
+
+    let modal = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .title(" System Prompt (Ctrl+P) "),
+    );
+
+    frame.render_widget(modal, popup);
 }

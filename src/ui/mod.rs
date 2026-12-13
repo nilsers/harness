@@ -15,7 +15,7 @@ use crate::tui::{matching_slash_commands, AgentStatus, App};
 
 use overlays::{
     render_approval_modal, render_session_selection, render_session_sidebar,
-    render_slash_autocomplete,
+    render_slash_autocomplete, render_system_prompt_modal,
 };
 use transcript::render_transcript;
 
@@ -94,6 +94,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             palette,
         );
     }
+    if app.show_system_prompt_modal {
+        render_system_prompt_modal(frame, area, app, palette);
+    }
 }
 
 pub(super) fn badge_style(color: Color) -> Style {
@@ -132,6 +135,12 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         ExecutionMode::Plan => Span::styled(" PLAN ", badge_style(palette.blue)),
     };
 
+    let sys_label = if app.system_prompt_tokens > 0 {
+        format!("sys:{} ", format_compact_tokens(app.system_prompt_tokens))
+    } else {
+        String::new()
+    };
+
     let tokens_span = if app.total_tokens > 0 {
         if let Some(pct) = app
             .total_tokens
@@ -155,15 +164,20 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
             };
             Span::styled(
                 format!(
-                    " | {bar} {pct}% ({}/{}) ",
+                    " | {bar} {pct}% ({}/{}) {} ",
                     format_compact_tokens(app.total_tokens),
-                    format_compact_tokens(app.compact_tokens)
+                    format_compact_tokens(app.compact_tokens),
+                    sys_label
                 ),
                 style,
             )
         } else {
             Span::styled(
-                format!(" | {} tok ", format_compact_tokens(app.total_tokens)),
+                format!(
+                    " | {} tok {} ",
+                    format_compact_tokens(app.total_tokens),
+                    sys_label
+                ),
                 muted_style(),
             )
         }
@@ -433,6 +447,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         push_shortcut(&mut spans, " Ctrl+A ", mode_label, None);
         push_shortcut(&mut spans, " Ctrl+S ", "Sessions", None);
         push_shortcut(&mut spans, " Ctrl+E ", details_label, None);
+        push_shortcut(&mut spans, " Ctrl+P ", "System Prompt", None);
         push_shortcut(&mut spans, " Ctrl+Y ", "Copy", None);
     }
 

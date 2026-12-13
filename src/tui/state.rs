@@ -194,6 +194,9 @@ pub struct App {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    pub system_prompt_tokens: u64,
+    pub system_prompt_text: String,
+    pub show_system_prompt_modal: bool,
     pub should_quit: bool,
 }
 
@@ -269,6 +272,9 @@ impl App {
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0,
+            system_prompt_tokens: 0,
+            system_prompt_text: String::new(),
+            show_system_prompt_modal: false,
             should_quit: false,
         }
     }
