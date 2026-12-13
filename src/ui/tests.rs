@@ -1217,7 +1217,7 @@ fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
     terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
 
     let buf = terminal.backend().buffer();
-    for y in 0..3u16 {
+    for y in 1..4u16 {
         for x in 0..80u16 {
             assert_eq!(
                 buf[(x, y)].bg,
@@ -1226,7 +1226,7 @@ fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
             );
         }
     }
-    assert_eq!(buf[(0, 3)].bg, Color::Reset);
+    assert_eq!(buf[(0, 4)].bg, Color::Reset);
 }
 
 #[test]
@@ -1349,7 +1349,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
     );
     let buf = terminal.backend().buffer();
     assert_ne!(palette.tool_ok_bg, palette.user_bg);
-    for y in 0..3u16 {
+    for y in 1..4u16 {
         for x in 0..90u16 {
             assert_eq!(
                 buf[(x, y)].bg,
@@ -1358,7 +1358,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
             );
         }
     }
-    assert_eq!(buf[(0, 3)].bg, Color::Reset);
+    assert_eq!(buf[(0, 4)].bg, Color::Reset);
 
     app.expand_details = true;
     terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
@@ -1388,7 +1388,7 @@ fn assistant_paragraphs_align_flush_left_without_leading_space() {
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
     let rendered = buffer_to_string(&terminal);
-    let first_line = rendered.lines().next().unwrap_or("");
+    let first_line = rendered.lines().nth(1).unwrap_or("");
     assert!(
         first_line.starts_with("The system prompt"),
         "expected flush-left start with no leading space, got: {first_line:?}"

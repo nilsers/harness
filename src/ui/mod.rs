@@ -42,9 +42,11 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let queue_height = if app.queued_messages.is_empty() { 0 } else { 1 };
     let search_height = if app.search.active { 1 } else { 0 };
 
+    let topbar_height: u16 = 1;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
+            Constraint::Length(topbar_height), // Topbar (version)
             Constraint::Min(5),                // Borderless transcript
             Constraint::Length(search_height), // Search bar (Ctrl+F)
             Constraint::Length(queue_height),  // Queued follow-up banner
@@ -55,12 +57,12 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
 
     app.sidebar_area = None;
     app.sidebar_item_rects.clear();
-    let sidebar_as_modal = app.session_sidebar.is_some() && chunks[0].width < 60;
+    let sidebar_as_modal = app.session_sidebar.is_some() && chunks[1].width < 60;
     let transcript_rect = if app.session_sidebar.is_some() && !sidebar_as_modal {
         let split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(30), Constraint::Length(36)])
-            .split(chunks[0]);
+            .split(chunks[1]);
         render_transcript(frame, split[0], app, palette);
         app.sidebar_area = Some(split[1]);
         if let Some(ref mut sidebar) = app.session_sidebar {
@@ -69,18 +71,19 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         }
         split[0]
     } else {
-        render_transcript(frame, chunks[0], app, palette);
-        chunks[0]
+        render_transcript(frame, chunks[1], app, palette);
+        chunks[1]
     };
 
     if search_height > 0 {
-        render_search_bar(frame, chunks[1], app, palette);
+        render_search_bar(frame, chunks[2], app, palette);
     }
     if queue_height > 0 {
-        render_queue_banner(frame, chunks[2], app, palette);
+        render_queue_banner(frame, chunks[3], app, palette);
     }
-    render_input(frame, chunks[3], app, palette);
-    render_status_footer(frame, chunks[4], app, palette);
+    render_input(frame, chunks[4], app, palette);
+    render_status_footer(frame, chunks[5], app, palette);
+    render_topbar(frame, chunks[0], app, palette);
 
     if app.pending_approval.is_none()
         && app.session_selection.is_none()
@@ -93,9 +96,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         let matches = matching_slash_commands(&app.input);
         if !matches.is_empty() {
             let anchor = if queue_height > 0 {
-                chunks[2]
-            } else {
                 chunks[3]
+            } else {
+                chunks[4]
             };
             render_slash_autocomplete(frame, anchor, &matches, app.slash_selected, palette);
         }
@@ -471,6 +474,15 @@ fn push_shortcut(
     };
     spans.push(Span::styled(key, key_style));
     spans.push(Span::styled(format!(" {label}"), muted_style()));
+}
+
+fn render_topbar(frame: &mut Frame, area: Rect, _app: &App, palette: &Palette) {
+    let version = env!("CARGO_PKG_VERSION");
+    let line = Line::from(vec![Span::styled(
+        format!(" harness v{version} "),
+        badge_style(palette.cyan),
+    )]);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
