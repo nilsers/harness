@@ -35,7 +35,9 @@ use events::{dispatch_user_prompt, handle_agent_event, handle_key_event, handle_
 #[cfg(test)]
 pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
-pub use state::{AgentStatus, App, ScrollState, SessionSelection, ToastLevel, TranscriptCache};
+pub use state::{
+    AgentStatus, App, ModelSelection, ScrollState, SessionSelection, ToastLevel, TranscriptCache,
+};
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
 
@@ -165,6 +167,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                     Ok(Event::Paste(text)) => {
                         if app.pending_approval.is_none()
                             && app.session_selection.is_none()
+                            && app.model_selection.is_none()
                             && !app.show_system_prompt_modal
                         {
                             if app.search.active {

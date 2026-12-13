@@ -1159,3 +1159,53 @@ fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
     );
     assert!(narrow_rendered.contains("Narrow test"));
 }
+
+#[test]
+fn renders_model_selection_modal_with_active_marker_and_filtering() {
+    let mut app = App::new(
+        "qwen3-coder".to_string(),
+        "/tmp/test".to_string(),
+        true,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let sel = crate::tui::ModelSelection::new(
+        vec![
+            "gpt-4o".to_string(),
+            "qwen3-coder".to_string(),
+            "llama-3.3-70b".to_string(),
+        ],
+        "qwen3-coder".to_string(),
+    );
+    assert_eq!(sel.selected_index, 1);
+    app.model_selection = Some(sel);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Select Model (3)"), "modal:\n{rendered}");
+    assert!(
+        rendered.contains("qwen3-coder  (active)"),
+        "active:\n{rendered}"
+    );
+    assert!(rendered.contains("llama-3.3-70b"));
+
+    if let Some(ref mut ms) = app.model_selection {
+        ms.filter_active = true;
+        ms.filter = "llama".to_string();
+        ms.clamp_selection();
+    }
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let filtered = buffer_to_string(&terminal);
+    assert!(
+        filtered.contains("Select Model (1)"),
+        "filtered:\n{filtered}"
+    );
+    assert!(filtered.contains("FILTER  llama"));
+    assert!(filtered.contains("llama-3.3-70b"));
+    assert!(!filtered.contains("gpt-4o"));
+}

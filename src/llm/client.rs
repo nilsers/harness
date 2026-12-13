@@ -24,7 +24,7 @@ pub struct OpenAiClient {
     http: Client,
     base_url: String,
     api_key: Option<String>,
-    model: String,
+    model: RwLock<String>,
     reasoning_effort: RwLock<Option<ReasoningEffort>>,
 }
 
@@ -44,13 +44,13 @@ impl OpenAiClient {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
-            model,
+            model: RwLock::new(model),
             reasoning_effort: RwLock::new(reasoning_effort),
         }
     }
 
-    /// Queries `GET {base_url}/models` and returns the first available model ID.
-    pub async fn fetch_first_model(base_url: &str, api_key: Option<&str>) -> Result<String> {
+    /// Queries `GET {base_url}/models` and returns all available model IDs.
+    pub async fn fetch_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>> {
         let url = format!("{}/models", base_url.trim_end_matches('/'));
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
@@ -84,12 +84,25 @@ impl OpenAiClient {
         let parsed: ModelsResponse = serde_json::from_str(&body)
             .with_context(|| format!("Failed to parse /models response: {body}"))?;
 
-        parsed
-            .data
-            .into_iter()
-            .next()
-            .map(|m| m.id)
-            .ok_or_else(|| anyhow!("Server at {url} returned an empty model list."))
+        let mut ids: Vec<String> = parsed.data.into_iter().map(|m| m.id).collect();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    /// Queries `GET {base_url}/models` and returns the first available model ID.
+    pub async fn fetch_first_model(base_url: &str, api_key: Option<&str>) -> Result<String> {
+        let models = Self::fetch_models(base_url, api_key).await?;
+        models.into_iter().next().ok_or_else(|| {
+            anyhow!(
+                "Server at {}/models returned an empty model list.",
+                base_url.trim_end_matches('/')
+            )
+        })
+    }
+
+    pub fn current_model(&self) -> String {
+        self.model.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     #[cfg(test)]
@@ -121,6 +134,14 @@ impl LlmClient for OpenAiClient {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    fn set_model(&self, model: String) {
+        *self.model.write().unwrap_or_else(|e| e.into_inner()) = model;
+    }
+
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Self::fetch_models(&self.base_url, self.api_key.as_deref()).await
+    }
+
     async fn chat_completion(
         &self,
         messages: &[Message],
@@ -128,7 +149,7 @@ impl LlmClient for OpenAiClient {
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
         let payload = ChatCompletionRequest {
-            model: self.model.clone(),
+            model: self.current_model(),
             messages: messages.to_vec(),
             tools: tools.to_vec(),
             stream: None,
@@ -161,7 +182,7 @@ impl LlmClient for OpenAiClient {
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
         let payload = ChatCompletionRequest {
-            model: self.model.clone(),
+            model: self.current_model(),
             messages: messages.to_vec(),
             tools: tools.to_vec(),
             stream: Some(true),

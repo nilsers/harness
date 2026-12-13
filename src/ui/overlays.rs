@@ -9,9 +9,131 @@ use ratatui::Frame;
 use crate::session::format_relative_age;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
-use crate::tui::{App, SessionSelection, SlashCommandSpec};
+use crate::tui::{App, ModelSelection, SessionSelection, SlashCommandSpec};
 
 use super::{badge_style, format_compact_tokens, muted_style};
+
+pub(super) fn render_model_selection(
+    frame: &mut Frame,
+    area: Rect,
+    sel: &mut ModelSelection,
+    palette: &Palette,
+) {
+    let popup = centered_rect(72, 58, area);
+    frame.render_widget(Clear, popup);
+
+    let filtered: Vec<String> = sel
+        .filtered_models()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if filtered.is_empty() {
+        sel.selected_index = 0;
+        sel.scroll_offset = 0;
+    } else if sel.selected_index >= filtered.len() {
+        sel.selected_index = filtered.len() - 1;
+    }
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(format!(" Select Model ({}) ", filtered.len()));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let show_filter = sel.filter_active || !sel.filter.is_empty();
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(u16::from(show_filter)),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    if show_filter {
+        let cursor = if sel.filter_active { "▌" } else { "" };
+        let filter_line = Line::from(vec![
+            Span::styled(" FILTER ", badge_style(palette.cyan)),
+            Span::raw(format!(" {}{cursor}", sel.filter)),
+        ]);
+        frame.render_widget(Paragraph::new(filter_line), sections[0]);
+    }
+
+    let visible_rows = sections[1].height.max(1) as usize;
+    if sel.selected_index < sel.scroll_offset {
+        sel.scroll_offset = sel.selected_index;
+    } else if sel.selected_index >= sel.scroll_offset + visible_rows {
+        sel.scroll_offset = sel.selected_index + 1 - visible_rows;
+    }
+
+    let mut lines = Vec::new();
+    if filtered.is_empty() {
+        let msg = if sel.filter.is_empty() {
+            "  (no models available)"
+        } else {
+            "  (no models match filter)"
+        };
+        lines.push(Line::from(Span::styled(msg, muted_style())));
+    } else {
+        for (idx, model_id) in filtered
+            .iter()
+            .enumerate()
+            .skip(sel.scroll_offset)
+            .take(visible_rows)
+        {
+            let is_current = model_id == &sel.current_model;
+            let is_selected = idx == sel.selected_index;
+            let marker = if is_selected {
+                "▸"
+            } else if is_current {
+                "*"
+            } else {
+                " "
+            };
+            let suffix = if is_current { "  (active)" } else { "" };
+            let style = if is_selected {
+                badge_style(palette.cyan)
+            } else if is_current {
+                Style::default()
+                    .fg(palette.green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::from(Span::styled(
+                format!("{marker} {model_id}{suffix}"),
+                style,
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), sections[1]);
+
+    if filtered.len() > visible_rows {
+        let max_s = filtered.len().saturating_sub(visible_rows);
+        let mut sb_state = ScrollbarState::new(max_s).position(sel.scroll_offset.min(max_s));
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None);
+        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
+    }
+
+    let footer = Line::from(vec![
+        Span::styled(" j/k ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Nav  ", muted_style()),
+        Span::styled(" Enter ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Select  ", muted_style()),
+        Span::styled(" / ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Filter  ", muted_style()),
+        Span::styled(" Esc ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Close", muted_style()),
+    ]);
+    frame.render_widget(Paragraph::new(footer), sections[2]);
+}
 
 pub(super) fn render_session_selection(
     frame: &mut Frame,

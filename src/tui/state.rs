@@ -97,6 +97,52 @@ pub struct SearchState {
     pub current_match: usize,
 }
 
+/// Interactive model list for `/model`.
+pub struct ModelSelection {
+    pub models: Vec<String>,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub current_model: String,
+    pub filter: String,
+    pub filter_active: bool,
+}
+
+impl ModelSelection {
+    pub fn new(models: Vec<String>, current_model: String) -> Self {
+        let selected_index = models.iter().position(|m| m == &current_model).unwrap_or(0);
+        Self {
+            models,
+            selected_index,
+            scroll_offset: 0,
+            current_model,
+            filter: String::new(),
+            filter_active: false,
+        }
+    }
+
+    pub fn filtered_models(&self) -> Vec<&str> {
+        let needle = self.filter.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.models.iter().map(String::as_str).collect();
+        }
+        self.models
+            .iter()
+            .filter(|m| m.to_ascii_lowercase().contains(&needle))
+            .map(String::as_str)
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_models().len();
+        if len == 0 {
+            self.selected_index = 0;
+            self.scroll_offset = 0;
+        } else if self.selected_index >= len {
+            self.selected_index = len - 1;
+        }
+    }
+}
+
 /// Interactive session list for `/resume` and the `Ctrl+S` sidebar.
 pub struct SessionSelection {
     pub sessions: Vec<SessionSummary>,
@@ -266,6 +312,7 @@ pub struct App {
     pub rename_mode: Option<String>,
     pub session_selection: Option<SessionSelection>,
     pub session_sidebar: Option<SessionSelection>,
+    pub model_selection: Option<ModelSelection>,
     pub active_goal: Option<ActiveGoal>,
     pub max_goal_iterations: usize,
     pub compact_tokens: u64,
@@ -345,6 +392,7 @@ impl App {
             rename_mode: None,
             session_selection: None,
             session_sidebar: None,
+            model_selection: None,
             active_goal: None,
             max_goal_iterations: 30,
             compact_tokens: 96_000,

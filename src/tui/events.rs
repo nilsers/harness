@@ -81,6 +81,17 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
+    if app.model_selection.is_some() {
+        if let Some(chosen_model) = handle_model_picker_key(&mut app.model_selection, key) {
+            agent.lock().await.set_model(chosen_model.clone());
+            app.model = chosen_model.clone();
+            app.session.model = chosen_model.clone();
+            app.session_dirty = true;
+            app.show_toast(format!("Model: {chosen_model}"), ToastLevel::Success);
+        }
+        return;
+    }
+
     if app.session_selection.is_some() {
         match handle_session_picker_key(&mut app.session_selection, key) {
             SessionPickerAction::Resume(id) => load_selected_session(app, &id, agent).await,
@@ -552,6 +563,82 @@ fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<usize> {
             }
             _ => None,
         })
+}
+
+fn handle_model_picker_key(
+    picker: &mut Option<super::state::ModelSelection>,
+    key: KeyEvent,
+) -> Option<String> {
+    let sel = picker.as_mut()?;
+
+    if sel.filter_active {
+        match key.code {
+            KeyCode::Esc => {
+                sel.filter_active = false;
+                sel.filter.clear();
+                sel.clamp_selection();
+            }
+            KeyCode::Enter => {
+                sel.filter_active = false;
+            }
+            KeyCode::Backspace => {
+                sel.filter.pop();
+                sel.clamp_selection();
+            }
+            KeyCode::Up => {
+                sel.selected_index = sel.selected_index.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                let len = sel.filtered_models().len();
+                if sel.selected_index + 1 < len {
+                    sel.selected_index += 1;
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                sel.filter.push(c);
+                sel.selected_index = 0;
+                sel.scroll_offset = 0;
+            }
+            _ => {}
+        }
+        return None;
+    }
+
+    let filtered_len = sel.filtered_models().len();
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            sel.selected_index = sel.selected_index.saturating_sub(1);
+            None
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if sel.selected_index + 1 < filtered_len {
+                sel.selected_index += 1;
+            }
+            None
+        }
+        KeyCode::Char('/') => {
+            sel.filter_active = true;
+            None
+        }
+        KeyCode::Enter => {
+            let chosen = sel
+                .filtered_models()
+                .get(sel.selected_index)
+                .map(|m| (*m).to_string());
+            *picker = None;
+            chosen
+        }
+        KeyCode::Esc => {
+            if !sel.filter.is_empty() {
+                sel.filter.clear();
+                sel.clamp_selection();
+            } else {
+                *picker = None;
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 enum SessionPickerAction {

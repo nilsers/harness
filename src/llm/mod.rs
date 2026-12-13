@@ -25,6 +25,14 @@ pub trait LlmClient: Send + Sync {
         None
     }
 
+    /// Updates the active model name for subsequent requests.
+    fn set_model(&self, _model: String) {}
+
+    /// Fetches available model IDs from the configured endpoint.
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     async fn chat_completion(
         &self,
         messages: &[Message],

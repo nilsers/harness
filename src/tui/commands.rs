@@ -7,7 +7,7 @@ use crate::llm::LlmClient;
 use crate::session::{Session, TranscriptItem};
 
 use super::clipboard::CopyTarget;
-use super::state::{AgentStatus, App, SessionSelection};
+use super::state::{AgentStatus, App, ModelSelection, SessionSelection, ToastLevel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandSpec {
@@ -35,6 +35,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         args: "<objective>",
         description: "Run autonomous goal mode",
         takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/model",
+        args: "[name]",
+        description: "Select or switch the active LLM model",
+        takes_args: false,
     },
     SlashCommandSpec {
         name: "/resume",
@@ -254,6 +260,32 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                     .await;
             });
             *active_task = Some(handle);
+        }
+        "/model" => {
+            let target = rest.trim();
+            if !target.is_empty() {
+                agent.lock().await.set_model(target.to_string());
+                app.model = target.to_string();
+                app.session.model = target.to_string();
+                app.session_dirty = true;
+                app.show_toast(format!("Model: {target}"), ToastLevel::Success);
+                return;
+            }
+            let result = agent.lock().await.list_models().await;
+            match result {
+                Ok(mut models) => {
+                    if !models.contains(&app.model) {
+                        models.insert(0, app.model.clone());
+                    }
+                    app.model_selection = Some(ModelSelection::new(models, app.model.clone()));
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(format!(
+                        "Failed to fetch models: {err:#}"
+                    )));
+                    app.scroll_to_bottom();
+                }
+            }
         }
         "/resume" => {
             let rest = rest.trim();
