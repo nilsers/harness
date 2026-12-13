@@ -160,6 +160,17 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     let mut needs_redraw = true;
 
     loop {
+        if app.upgrade_pending && active_task.is_none() {
+            app.push_transcript(TranscriptItem::System(
+                "Relaunching with updated binary…".to_string(),
+            ));
+            drop(tokio::spawn(async {
+                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                crate::upgrade::self_relaunch().ok();
+            }));
+            break;
+        }
+
         if needs_redraw {
             let palette = app.theme.palette();
             guard.terminal.draw(|f| ui::render(f, &mut app, &palette))?;
@@ -259,7 +270,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                 if let Some(latest) = maybe_update {
                     app.show_toast(
                         format!(
-                            "Update available: v{latest} (current v{}) — run `harness upgrade`",
+                            "Update available: v{latest} (current v{}) — `/upgrade --install` or `harness upgrade`",
                             env!("CARGO_PKG_VERSION")
                         ),
                         ToastLevel::Info,

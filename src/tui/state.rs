@@ -356,6 +356,7 @@ pub struct App {
     pub sidebar_item_rects: Vec<(Rect, usize)>,
     pub collapsible_header_rows: Vec<(u16, usize)>,
     pub should_quit: bool,
+    pub upgrade_pending: bool,
 }
 
 impl App {
@@ -438,6 +439,7 @@ impl App {
             sidebar_item_rects: Vec::new(),
             collapsible_header_rows: Vec::new(),
             should_quit: false,
+            upgrade_pending: false,
         }
     }
 

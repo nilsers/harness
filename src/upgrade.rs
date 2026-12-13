@@ -586,6 +586,15 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+/// Relaunches the current executable with the same arguments.
+/// The current process exits immediately after spawning the child.
+pub fn self_relaunch() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let args: Vec<String> = std::env::args().collect();
+    std::process::Command::new(&exe).args(&args[1..]).spawn()?;
+    std::process::exit(0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
