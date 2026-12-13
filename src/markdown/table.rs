@@ -166,5 +166,5 @@ pub(super) fn render_table(
 }
 
 fn spans_display_width(spans: &[Span<'_>]) -> usize {
-    Line::from(spans.to_vec()).width()
+    spans.iter().map(Span::width).sum()
 }

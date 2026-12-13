@@ -401,8 +401,13 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn read_script_description(path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(path).ok()?;
-    for line in content.lines().take(10) {
+    use std::io::{BufRead, BufReader};
+    let file = std::fs::File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    for line in reader.lines().take(10) {
+        let Ok(line) = line else {
+            break;
+        };
         let trimmed = line.trim();
         let rest = trimmed
             .strip_prefix("# description:")

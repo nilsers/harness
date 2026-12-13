@@ -14,7 +14,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use futures::StreamExt;
+use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::{self, Stdout};
@@ -118,6 +118,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
         opts.mode,
         opts.theme,
     );
+    app.shared_mode = agent.shared_mode();
     app.reasoning_effort = agent.reasoning_effort();
     app.system_prompt_tokens = agent.system_prompt_tokens();
     app.system_prompt_text = agent.system_prompt_text().to_string();
@@ -125,6 +126,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     app.compact_tokens = opts.compact_tokens;
     app.compact_message_count = opts.compact_message_count;
     app.session_store = opts.session_store;
+    app.refresh_recent_sessions();
     app.prefs_store = opts.prefs_store;
     app.base_url = opts.base_url;
     if let Some(session) = opts.initial_session {
@@ -200,16 +202,12 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                         needs_redraw = true;
                     }
                     Ok(Event::Mouse(mouse)) => {
-                        handle_mouse_event(&mut app, mouse, &agent).await;
-                        needs_redraw = true;
+                        if handle_mouse_event(&mut app, mouse, &agent, &active_task).await {
+                            needs_redraw = true;
+                        }
                     }
                     Ok(Event::Paste(text)) => {
-                        if app.pending_approval.is_none()
-                            && app.session_selection.is_none()
-                            && app.model_selection.is_none()
-                            && app.effort_selection.is_none()
-                            && !app.show_system_prompt_modal
-                        {
+                        if !app.has_blocking_modal() && app.session_sidebar.is_none() {
                             if app.search.active {
                                 app.search.query.push_str(&text.replace(['\r', '\n'], " "));
                                 app.search.current_match = 0;
@@ -223,7 +221,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                         needs_redraw = true;
                     }
                     Err(e) => {
-                        app.transcript.push(TranscriptItem::Error(format!(
+                        app.push_transcript(TranscriptItem::Error(format!(
                             "Terminal event error: {e}"
                         )));
                         needs_redraw = true;
@@ -275,6 +273,44 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                     ));
                     needs_redraw = true;
                 }
+            }
+            maybe_upgrade_done = async {
+                match app.upgrade_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                app.upgrade_rx = None;
+                match maybe_upgrade_done {
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::Upgraded { from, to, .. })) => {
+                        app.push_transcript(TranscriptItem::System(format!(
+                            "Upgraded from v{from} to v{to}. Relaunching…",
+                        )));
+                        app.upgrade_pending = true;
+                    }
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::AlreadyUpToDate { current, .. })) => {
+                        app.push_transcript(TranscriptItem::System(format!(
+                            "You are up to date — v{current} is the latest.",
+                        )));
+                    }
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::UpdateAvailable { current, latest })) => {
+                        app.push_transcript(TranscriptItem::System(format!(
+                            "Update available: v{latest} (current v{current}).",
+                        )));
+                    }
+                    Ok(Err(err)) => {
+                        app.push_transcript(TranscriptItem::Error(format!(
+                            "Upgrade failed: {err:#}",
+                        )));
+                    }
+                    Err(_) => {
+                        app.push_transcript(TranscriptItem::Error(
+                            "Upgrade task terminated unexpectedly.".to_string(),
+                        ));
+                    }
+                }
+                app.scroll_to_bottom();
+                needs_redraw = true;
             }
             _ = tick.tick() => {
                 if app.expire_toast() {

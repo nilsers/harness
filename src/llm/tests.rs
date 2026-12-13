@@ -8,14 +8,16 @@ use super::{
 
 #[test]
 fn serializes_request_with_single_tool_and_tool_message() {
+    let messages = vec![
+        Message::system("sys"),
+        Message::user("hi"),
+        Message::tool("call_1", "exit_code: 0\nhello\n"),
+    ];
+    let tools = vec![execute_code_tool_definition()];
     let req = ChatCompletionRequest {
         model: "gpt-4o".to_string(),
-        messages: vec![
-            Message::system("sys"),
-            Message::user("hi"),
-            Message::tool("call_1", "exit_code: 0\nhello\n"),
-        ],
-        tools: vec![execute_code_tool_definition()],
+        messages: &messages,
+        tools: &tools,
         stream: None,
         stream_options: None,
         reasoning_effort: None,
@@ -41,10 +43,11 @@ fn serializes_reasoning_effort_when_set_and_updates_dynamically() {
     client.set_reasoning_effort(Some(ReasoningEffort::High));
     assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::High));
 
+    let messages = vec![Message::user("hi")];
     let req = ChatCompletionRequest {
         model: "qwen".to_string(),
-        messages: vec![Message::user("hi")],
-        tools: vec![],
+        messages: &messages,
+        tools: &[],
         stream: Some(true),
         stream_options: None,
         reasoning_effort: client.reasoning_effort(),

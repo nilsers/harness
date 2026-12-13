@@ -3,14 +3,15 @@ mod subprocess;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::llm::{FunctionDefinition, ToolDefinition};
+use crate::session::unix_now;
 
 pub use python::PythonSession;
 #[cfg(test)]
@@ -33,10 +34,7 @@ pub fn spill_log_dir() -> PathBuf {
 pub fn next_spill_log_path(label: &str) -> Option<PathBuf> {
     let dir = spill_log_dir();
     std::fs::create_dir_all(&dir).ok()?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let ts = unix_now();
     let pid = std::process::id();
     let seq = SPILL_LOG_COUNTER.fetch_add(1, Ordering::Relaxed);
     let safe_label: String = label
@@ -229,12 +227,12 @@ pub fn truncate_output(text: &str, max_bytes: usize) -> String {
 
 /// Strips ANSI escape sequences (CSI, OSC, and simple ESC codes) and collapses
 /// carriage-return (`\r`) progress overwrites while preserving UTF-8 and `\n`.
-pub fn sanitize_terminal_output(text: &str) -> String {
+pub fn sanitize_terminal_output(text: &str) -> Cow<'_, str> {
     if !text.contains('\x1b') && !text.contains('\r') {
-        return text.to_string();
+        return Cow::Borrowed(text);
     }
     let no_ansi = strip_ansi_escapes(text);
-    collapse_carriage_returns(&no_ansi)
+    Cow::Owned(collapse_carriage_returns(&no_ansi))
 }
 
 fn strip_ansi_escapes(text: &str) -> String {

@@ -523,15 +523,17 @@ pub fn sha256_hex(data: &[u8]) -> String {
     ];
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
+    let (full_chunks, remainder) = data.as_chunks::<64>();
+    let mut tail = [0u8; 128];
+    let rem_len = remainder.len();
+    tail[..rem_len].copy_from_slice(remainder);
+    tail[rem_len] = 0x80;
+    let tail_blocks = if rem_len + 1 + 8 <= 64 { 1 } else { 2 };
+    let tail_total = tail_blocks * 64;
+    tail[tail_total - 8..tail_total].copy_from_slice(&bit_len.to_be_bytes());
+    let tail_chunks = tail[..tail_total].as_chunks::<64>().0;
 
-    for chunk in padded.as_chunks::<64>().0 {
+    for chunk in full_chunks.iter().chain(tail_chunks.iter()) {
         let mut w = [0u32; 64];
         for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes(*word);

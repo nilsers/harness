@@ -46,7 +46,7 @@ struct WorkerReply {
 }
 
 const PYTHON_DRIVER: &str = r#"
-import contextlib, io, json, os, sys, time, traceback
+import collections, contextlib, io, json, os, sys, time, traceback
 
 _spill_seq = 0
 
@@ -57,7 +57,8 @@ class _BoundedStream(io.TextIOBase):
         self._tail_limit = self._limit - self._head_limit
         self._head = []
         self._head_len = 0
-        self._tail = ""
+        self._tail = collections.deque()
+        self._tail_len = 0
         self._total = 0
         self._spill_dir = spill_dir
         self._spill_label = spill_label
@@ -114,7 +115,7 @@ class _BoundedStream(io.TextIOBase):
                 self._open_spill()
                 if self._spill_file is not None:
                     self._write_spill("".join(self._head))
-                    self._write_spill(self._tail)
+                    self._write_spill("".join(self._tail))
                     self._write_spill(s)
         self._total = next_total
         if self._head_len < self._head_limit:
@@ -125,10 +126,22 @@ class _BoundedStream(io.TextIOBase):
             s = s[rem:]
         if s and self._tail_limit > 0:
             if len(s) >= self._tail_limit:
-                self._tail = s[-self._tail_limit:]
+                self._tail.clear()
+                trimmed = s[-self._tail_limit:]
+                self._tail.append(trimmed)
+                self._tail_len = len(trimmed)
             else:
-                combined = self._tail + s
-                self._tail = combined[-self._tail_limit:]
+                self._tail.append(s)
+                self._tail_len += len(s)
+                while self._tail_len > self._tail_limit:
+                    excess = self._tail_len - self._tail_limit
+                    first = self._tail[0]
+                    if len(first) <= excess:
+                        self._tail.popleft()
+                        self._tail_len -= len(first)
+                    else:
+                        self._tail[0] = first[excess:]
+                        self._tail_len -= excess
         return n
 
     def flush(self):
@@ -148,12 +161,13 @@ class _BoundedStream(io.TextIOBase):
 
     def getvalue(self):
         head = "".join(self._head)
+        tail = "".join(self._tail)
         if self._total <= self._limit:
-            return head + self._tail
-        omitted = max(0, self._total - len(head) - len(self._tail))
+            return head + tail
+        omitted = max(0, self._total - len(head) - len(tail))
         if self._spill_path:
-            return f"{head}\n... [truncated {omitted} chars; full output: {self._spill_path}] ...\n{self._tail}"
-        return f"{head}\n... [truncated {omitted} chars] ...\n{self._tail}"
+            return f"{head}\n... [truncated {omitted} chars; full output: {self._spill_path}] ...\n{tail}"
+        return f"{head}\n... [truncated {omitted} chars] ...\n{tail}"
 
 _real_stdout = sys.stdout
 _globals = {"__name__": "__main__"}

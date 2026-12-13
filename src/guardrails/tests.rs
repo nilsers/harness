@@ -92,6 +92,9 @@ fn allows_readonly_bash_commands() {
         "pwd",
         "echo hello",
         "git show HEAD~1",
+        "git --no-pager status",
+        "FOO=bar ls -la",
+        "rg \"a > b\" src/",
         "gh status",
     ];
     for cmd in safe_cmds {
@@ -118,6 +121,7 @@ fn blocks_mutation_bash_commands() {
         "touch a",
         "mkdir d",
         "cat $(rm -rf /tmp/x)",
+        "sleep 10 &",
         "rg foo | tee out.txt",
         "cat ~/.ssh/id_ed25519",
     ];

@@ -4,7 +4,7 @@ use ratatui::text::Span;
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LangKind {
+pub(super) enum LangKind {
     Diff,
     HashComment(&'static [&'static str]),
     SlashComment(&'static [&'static str]),
@@ -102,7 +102,7 @@ const GO_KEYWORDS: &[&str] = &[
 
 const JSON_KEYWORDS: &[&str] = &["true", "false", "null"];
 
-fn classify_lang(lang: &str) -> LangKind {
+pub(super) fn classify_lang(lang: &str) -> LangKind {
     match lang.trim().to_ascii_lowercase().as_str() {
         "diff" | "patch" => LangKind::Diff,
         "rust" | "rs" => LangKind::SlashComment(RUST_KEYWORDS),
@@ -118,8 +118,12 @@ fn classify_lang(lang: &str) -> LangKind {
     }
 }
 
-pub(super) fn highlight_code_line(line: &str, lang: &str, palette: &Palette) -> Vec<Span<'static>> {
-    match classify_lang(lang) {
+pub(super) fn highlight_code_line_with_kind(
+    line: &str,
+    kind: LangKind,
+    palette: &Palette,
+) -> Vec<Span<'static>> {
+    match kind {
         LangKind::Diff => vec![highlight_diff_line(line, palette)],
         LangKind::Plain => vec![Span::styled(
             line.to_string(),

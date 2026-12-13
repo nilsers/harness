@@ -8,8 +8,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::theme::Palette;
-use highlight::highlight_code_line;
 pub(crate) use highlight::highlight_diff_line;
+use highlight::{classify_lang, highlight_code_line_with_kind};
 use inline::parse_inline_spans;
 use table::{
     is_table_row, is_table_separator, parse_table_alignments, render_table, split_table_row,
@@ -197,6 +197,7 @@ fn flush_code_block(
 
     let show_line_nums = code_lines.len() >= 2;
     let num_width = code_lines.len().to_string().len();
+    let lang_kind = classify_lang(lang);
     for (idx, code_line) in code_lines.iter().enumerate() {
         let mut spans = if show_line_nums {
             vec![Span::styled(
@@ -206,7 +207,7 @@ fn flush_code_block(
         } else {
             vec![Span::styled("│ ", chrome_style)]
         };
-        spans.extend(highlight_code_line(code_line, lang, palette));
+        spans.extend(highlight_code_line_with_kind(code_line, lang_kind, palette));
         lines.push(Line::from(spans));
     }
 

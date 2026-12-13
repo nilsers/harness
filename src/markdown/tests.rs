@@ -207,3 +207,12 @@ fn highlights_diff_and_rust_code_blocks() {
     assert_eq!(find_span("fn").unwrap().style.fg, Some(palette.magenta));
     assert_eq!(find_span("\"hi\"").unwrap().style.fg, Some(palette.green));
 }
+
+#[test]
+fn link_parser_does_not_swallow_preceding_brackets_or_embed_osc8() {
+    let palette = Palette::ansi();
+    let lines = render_markdown("- [x] see [docs](https://example.com)", 80, &palette);
+    let rendered = line_text(&lines[0]);
+    assert!(rendered.contains("[x] see docs (https://example.com)"));
+    assert!(!rendered.contains('\x1b'));
+}

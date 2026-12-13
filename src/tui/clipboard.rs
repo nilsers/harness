@@ -30,7 +30,7 @@ impl App {
                 );
             }
             Err(err) => {
-                self.transcript.push(TranscriptItem::Error(format!(
+                self.push_transcript(TranscriptItem::Error(format!(
                     "Clipboard copy failed: {err:#}"
                 )));
                 self.scroll_to_bottom();
@@ -166,7 +166,7 @@ fn copy_to_clipboard(text: &str) -> Result<()> {
             .args(*args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
         {
             Ok(mut child) => {

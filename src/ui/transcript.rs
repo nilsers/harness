@@ -53,20 +53,27 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     );
 
     if app.search.active && !app.search.query.is_empty() {
-        let needle = app.search.query.to_ascii_lowercase();
-        let mut rows = Vec::new();
-        for (idx, line) in app.transcript_cache.lines.iter().enumerate() {
-            let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-            if plain.to_ascii_lowercase().contains(&needle) {
-                rows.push(app.transcript_cache.prefix_heights[idx]);
+        let cache_gen = app.transcript_cache.generation;
+        if app.search.last_query != app.search.query || app.search.last_cache_gen != cache_gen {
+            let needle = app.search.query.to_ascii_lowercase();
+            let mut rows = Vec::new();
+            for (idx, line) in app.transcript_cache.lines.iter().enumerate() {
+                let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                if plain.to_ascii_lowercase().contains(&needle) {
+                    rows.push(app.transcript_cache.prefix_heights[idx]);
+                }
             }
+            app.search.match_rows = rows;
+            app.search.last_query.clear();
+            app.search.last_query.push_str(&app.search.query);
+            app.search.last_cache_gen = cache_gen;
         }
-        app.search.match_rows = rows;
         if app.search.current_match >= app.search.match_rows.len() {
             app.search.current_match = 0;
         }
-    } else if !app.search.match_rows.is_empty() {
+    } else if !app.search.match_rows.is_empty() || !app.search.last_query.is_empty() {
         app.search.match_rows.clear();
+        app.search.last_query.clear();
         app.search.current_match = 0;
     }
 
@@ -91,10 +98,10 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         .streaming_prefix_heights
         .last()
         .unwrap_or(&0);
-    let total_lines = (committed_rows + streaming_rows + status_rows).min(u16::MAX as usize) as u16;
+    let total_lines = committed_rows + streaming_rows + status_rows;
 
     let visible_height = inner.height;
-    let max_scroll = total_lines.saturating_sub(visible_height);
+    let max_scroll = total_lines.saturating_sub(visible_height as usize);
 
     app.max_scroll = max_scroll;
     app.transcript_viewport_height = visible_height;
@@ -110,7 +117,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         }
     };
 
-    let view_start = scroll_offset as usize;
+    let view_start = scroll_offset;
     let view_end = view_start + visible_height as usize;
 
     for &(visual_row, item_idx) in &app.transcript_cache.collapsible_rows {
@@ -186,8 +193,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     }
 
     if max_scroll > 0 {
-        let mut scrollbar_state =
-            ScrollbarState::new(max_scroll as usize).position(scroll_offset as usize);
+        let mut scrollbar_state = ScrollbarState::new(max_scroll).position(scroll_offset);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .begin_symbol(None)
             .end_symbol(None);

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
-use crate::agent::{ApprovalDecision, ExecutionMode};
+use crate::agent::{ApprovalDecision, ExecutionMode, SharedExecutionMode};
 use crate::config::ReasoningEffort;
 use crate::llm::{Message, Usage};
 use crate::prefs::PrefsStore;
@@ -90,6 +90,8 @@ pub struct SearchState {
     pub query: String,
     pub match_rows: Vec<usize>,
     pub current_match: usize,
+    pub last_query: String,
+    pub last_cache_gen: u64,
 }
 
 pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
@@ -257,11 +259,12 @@ impl UpgradeSelection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollState {
     FollowBottom,
-    Manual(u16),
+    Manual(usize),
 }
 
 #[derive(Debug, Default)]
 pub struct TranscriptCache {
+    pub generation: u64,
     pub width: u16,
     pub expand_details: bool,
     pub expanded_overrides: BTreeSet<usize>,
@@ -292,6 +295,7 @@ impl TranscriptCache {
         expanded_overrides: &BTreeSet<usize>,
         palette: Palette,
     ) {
+        self.generation = self.generation.wrapping_add(1);
         self.width = width;
         self.expand_details = expand_details;
         self.expanded_overrides = expanded_overrides.clone();
@@ -325,10 +329,12 @@ pub struct App {
     pub theme: Theme,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub mode: ExecutionMode,
+    pub shared_mode: SharedExecutionMode,
     pub pre_plan_mode: ExecutionMode,
     pub debug_mode: bool,
     pub session: Session,
     pub session_store: Option<SessionStore>,
+    pub recent_sessions: Vec<SessionSummary>,
     pub prefs_store: Option<PrefsStore>,
     pub base_url: String,
     pub session_dirty: bool,
@@ -341,7 +347,7 @@ pub struct App {
     pub history: Vec<String>,
     pub history_idx: Option<usize>,
     pub scroll_state: ScrollState,
-    pub max_scroll: u16,
+    pub max_scroll: usize,
     pub transcript_viewport_height: u16,
     pub unread_below: bool,
     pub transcript_area: Rect,
@@ -402,6 +408,11 @@ impl App {
         let workdir = PathBuf::from(&workdir_display);
         let git_branch = detect_git_branch(&workdir);
         let session = Session::new(model.clone(), workdir.clone());
+        let pre_plan_mode = if mode == ExecutionMode::Plan {
+            ExecutionMode::Confirm
+        } else {
+            mode
+        };
         Self {
             model,
             workdir,
@@ -411,10 +422,12 @@ impl App {
             theme,
             reasoning_effort: None,
             mode,
-            pre_plan_mode: mode,
+            shared_mode: SharedExecutionMode::new(mode),
+            pre_plan_mode,
             debug_mode: false,
             session,
             session_store: None,
+            recent_sessions: Vec::new(),
             prefs_store: None,
             base_url: String::new(),
             session_dirty: false,
@@ -624,11 +637,29 @@ impl App {
         }
     }
 
+    pub fn has_blocking_modal(&self) -> bool {
+        self.pending_approval.is_some()
+            || self.show_system_prompt_modal
+            || self.effort_selection.is_some()
+            || self.model_selection.is_some()
+            || self.session_selection.is_some()
+            || self.upgrade_selection.is_some()
+    }
+
+    pub fn refresh_recent_sessions(&mut self) {
+        self.recent_sessions = self
+            .session_store
+            .as_ref()
+            .and_then(|s| s.list().ok())
+            .unwrap_or_default();
+    }
+
     pub fn enter_plan_mode(&mut self) {
         if self.mode != ExecutionMode::Plan {
             self.pre_plan_mode = self.mode;
         }
         self.mode = ExecutionMode::Plan;
+        self.shared_mode.set(ExecutionMode::Plan);
         self.show_toast(
             "Plan Mode (read-only) — /execute to implement, Shift+Tab to exit",
             ToastLevel::Info,
@@ -636,8 +667,12 @@ impl App {
     }
 
     pub fn exit_plan_mode(&mut self) {
-        let restored = self.pre_plan_mode;
+        let restored = match self.pre_plan_mode {
+            ExecutionMode::Plan => ExecutionMode::Confirm,
+            other => other,
+        };
         self.mode = restored;
+        self.shared_mode.set(restored);
         let mode_label = match restored {
             ExecutionMode::Auto => "AUTO",
             ExecutionMode::Confirm => "CONFIRM",
@@ -685,9 +720,11 @@ impl App {
             total_tokens: self.total_tokens,
         };
         if let Err(err) = store.save(&mut self.session) {
-            self.transcript.push(TranscriptItem::Error(format!(
+            self.push_transcript(TranscriptItem::Error(format!(
                 "Failed to save session: {err:#}"
             )));
+        } else {
+            self.refresh_recent_sessions();
         }
     }
 
@@ -704,6 +741,7 @@ impl App {
                 self.mode = ExecutionMode::Auto;
             }
         }
+        self.shared_mode.set(self.mode);
         let label = match self.mode {
             ExecutionMode::Auto => "Mode: AUTO (commands execute without prompting)",
             ExecutionMode::Confirm => "Mode: CONFIRM (prompts before each command)",
@@ -868,11 +906,11 @@ impl App {
         }
     }
 
-    pub(super) fn half_page_lines(&self) -> u16 {
-        (self.transcript_viewport_height / 2).max(5)
+    pub(super) fn half_page_lines(&self) -> usize {
+        ((self.transcript_viewport_height / 2) as usize).max(5)
     }
 
-    pub(super) fn scroll_up(&mut self, lines: u16) {
+    pub(super) fn scroll_up(&mut self, lines: usize) {
         self.selection = None;
         if self.max_scroll == 0 {
             return;
@@ -884,7 +922,7 @@ impl App {
         self.scroll_state = ScrollState::Manual(current.saturating_sub(lines));
     }
 
-    pub(super) fn scroll_down(&mut self, lines: u16) {
+    pub(super) fn scroll_down(&mut self, lines: usize) {
         self.selection = None;
         if let ScrollState::Manual(offset) = self.scroll_state {
             let next = offset.saturating_add(lines).min(self.max_scroll);
@@ -976,8 +1014,9 @@ fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
         if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
             return Some(branch.to_string());
         }
-        if trimmed.len() >= 7 {
-            return Some(trimmed[..7].to_string());
+        let short: String = trimmed.chars().take(7).collect();
+        if short.chars().count() == 7 {
+            return Some(short);
         }
         return None;
     }

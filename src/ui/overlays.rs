@@ -194,11 +194,7 @@ pub(super) fn render_model_selection(
 
     if filtered.len() > visible_rows {
         let max_s = filtered.len().saturating_sub(visible_rows);
-        let mut sb_state = ScrollbarState::new(max_s).position(sel.scroll_offset.min(max_s));
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None);
-        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
+        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
     }
 
     let footer = Line::from(vec![
@@ -340,11 +336,7 @@ pub(super) fn render_session_selection(
 
     if filtered.len() > visible_rows {
         let max_s = filtered.len().saturating_sub(visible_rows);
-        let mut sb_state = ScrollbarState::new(max_s).position(sel.scroll_offset.min(max_s));
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None);
-        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
+        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
     }
 
     let footer = Line::from(vec![
@@ -441,11 +433,7 @@ pub(super) fn render_approval_modal(
     frame.render_widget(body_paragraph.scroll((clamped_scroll, 0)), sections[0]);
 
     if max_scroll > 0 {
-        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped_scroll as usize);
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None);
-        frame.render_stateful_widget(scrollbar, sections[0], &mut sb_state);
+        render_vertical_scrollbar(frame, sections[0], max_scroll, clamped_scroll as usize);
     }
 
     let actions = vec![
@@ -690,14 +678,18 @@ pub(super) fn render_session_sidebar(
 
     if filtered.len() > cards_per_view {
         let max_s = filtered.len().saturating_sub(cards_per_view);
-        let mut sb_state = ScrollbarState::new(max_s).position(sel.scroll_offset.min(max_s));
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None);
-        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
+        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
     }
 
     item_rects
+}
+
+fn render_vertical_scrollbar(frame: &mut Frame, area: Rect, max_scroll: usize, position: usize) {
+    let mut sb_state = ScrollbarState::new(max_scroll).position(position);
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None);
+    frame.render_stateful_widget(scrollbar, area, &mut sb_state);
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
@@ -800,11 +792,7 @@ pub(super) fn render_system_prompt_modal(
     frame.render_widget(body.scroll((clamped_scroll, 0)), sections[1]);
 
     if max_scroll > 0 {
-        let mut sb_state = ScrollbarState::new(max_scroll).position(clamped_scroll as usize);
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None);
-        frame.render_stateful_widget(scrollbar, sections[1], &mut sb_state);
+        render_vertical_scrollbar(frame, sections[1], max_scroll, clamped_scroll as usize);
     }
 
     let scroll_hint = if max_scroll > 0 {

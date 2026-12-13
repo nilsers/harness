@@ -37,8 +37,8 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let prefix = input_prefix(app);
     let inner_input_width = area.width.saturating_sub(prefix.len() as u16).max(1) as usize;
     app.last_input_width = inner_input_width;
-    let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width).len();
-    let input_height = (visual_input_lines.clamp(1, MAX_INPUT_VISIBLE_LINES) as u16) + 2;
+    let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width);
+    let input_height = (visual_input_lines.len().clamp(1, MAX_INPUT_VISIBLE_LINES) as u16) + 2;
     let queue_height = if app.queued_messages.is_empty() { 0 } else { 1 };
     let search_height = if app.search.active { 1 } else { 0 };
 
@@ -81,18 +81,11 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     if queue_height > 0 {
         render_queue_banner(frame, chunks[3], app, palette);
     }
-    render_input(frame, chunks[4], app, palette);
+    render_input(frame, chunks[4], app, &visual_input_lines, palette);
     render_status_footer(frame, chunks[5], app, palette);
     render_topbar(frame, chunks[0], app, palette);
 
-    if app.pending_approval.is_none()
-        && app.session_selection.is_none()
-        && app.model_selection.is_none()
-        && app.effort_selection.is_none()
-        && !app.show_system_prompt_modal
-        && !app.search.active
-        && app.rename_mode.is_none()
-    {
+    if !app.has_blocking_modal() && !app.search.active && app.rename_mode.is_none() {
         let matches = matching_slash_commands(&app.input);
         if !matches.is_empty() {
             let anchor = if queue_height > 0 {
@@ -105,12 +98,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     }
 
     if let Some(ref toast) = app.toast {
-        if app.pending_approval.is_none()
-            && app.session_selection.is_none()
-            && app.model_selection.is_none()
-            && app.effort_selection.is_none()
-            && !app.show_system_prompt_modal
-        {
+        if !app.has_blocking_modal() {
             render_toast(
                 frame,
                 transcript_rect,
@@ -182,15 +170,19 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 }
 
 pub(super) fn shorten_home(path: &str) -> String {
-    if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
-        if !home.is_empty() {
-            if path == home {
-                return "~".to_string();
-            }
-            if let Some(rest) = path.strip_prefix(&home) {
-                if rest.starts_with('/') {
-                    return format!("~{rest}");
-                }
+    static HOME_DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let home = HOME_DIR.get_or_init(|| {
+        std::env::var_os("HOME")
+            .and_then(|h| h.into_string().ok())
+            .filter(|h| !h.is_empty())
+    });
+    if let Some(home) = home.as_deref() {
+        if path == home {
+            return "~".to_string();
+        }
+        if let Some(rest) = path.strip_prefix(home) {
+            if rest.starts_with('/') {
+                return format!("~{rest}");
             }
         }
     }
@@ -335,7 +327,13 @@ pub(crate) fn compute_visual_input_lines(input: &str, width: usize) -> Vec<(Stri
     rows
 }
 
-fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+fn render_input(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    visual_lines: &[(String, usize, usize)],
+    palette: &Palette,
+) {
     let is_idle = matches!(app.status, AgentStatus::Idle);
     let border_style = if app.rename_mode.is_some() {
         Style::default()
@@ -375,7 +373,6 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let available = chunks[1].width.max(1) as usize;
     let visible_rows = chunks[1].height.max(1) as usize;
 
-    let visual_lines = compute_visual_input_lines(&app.input, available);
     let total_chars = app.input.chars().count();
     let cursor = app.cursor.min(total_chars);
 
@@ -446,12 +443,8 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     frame.render_widget(Paragraph::new(prefix_lines), chunks[0]);
     frame.render_widget(Paragraph::new(visible_text), chunks[1]);
 
-    if app.pending_approval.is_none()
-        && app.session_selection.is_none()
+    if !app.has_blocking_modal()
         && app.session_sidebar.is_none()
-        && app.model_selection.is_none()
-        && app.effort_selection.is_none()
-        && !app.show_system_prompt_modal
         && !app.search.active
         && chunks[1].width > 0
         && chunks[1].height > 0

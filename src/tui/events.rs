@@ -49,8 +49,8 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 ) {
     if key.modifiers == KeyModifiers::CONTROL
         && key.code == KeyCode::Char('c')
-        && app.pending_approval.is_none()
-        && app.session_selection.is_none()
+        && !app.has_blocking_modal()
+        && app.session_sidebar.is_none()
         && app.rename_mode.is_none()
     {
         if let Some(handle) = active_task.take() {
@@ -80,8 +80,32 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
+    if app.upgrade_selection.is_some() {
+        if handle_upgrade_selection_key(&mut app.upgrade_selection, key) {
+            if app.upgrade_rx.is_some() || app.upgrade_pending {
+                app.show_toast("Upgrade already in progress", ToastLevel::Warning);
+            } else {
+                app.push_transcript(TranscriptItem::System(
+                    "Downloading and installing update…".to_string(),
+                ));
+                app.scroll_to_bottom();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    let result = crate::upgrade::run_upgrade(false, None, false).await;
+                    let _ = tx.send(result);
+                });
+                app.upgrade_rx = Some(rx);
+            }
+        }
+        return;
+    }
+
     if app.effort_selection.is_some() {
         if let Some(chosen_effort) = handle_effort_picker_key(&mut app.effort_selection, key) {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             agent.lock().await.set_reasoning_effort(chosen_effort);
             app.reasoning_effort = chosen_effort;
             app.persist_effort_pref(chosen_effort);
@@ -93,6 +117,10 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 
     if app.model_selection.is_some() {
         if let Some(chosen_model) = handle_model_picker_key(&mut app.model_selection, key) {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             agent.lock().await.set_model(chosen_model.clone());
             app.model = chosen_model.clone();
             app.session.model = chosen_model.clone();
@@ -105,7 +133,13 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 
     if app.session_selection.is_some() {
         match handle_session_picker_key(&mut app.session_selection, key) {
-            SessionPickerAction::Resume(id) => load_selected_session(app, &id, agent).await,
+            SessionPickerAction::Resume(id) => {
+                if active_task.is_some() {
+                    app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                } else {
+                    load_selected_session(app, &id, agent).await;
+                }
+            }
             SessionPickerAction::Rename { id, current_title } => {
                 app.rename_mode = Some(id);
                 app.input = if current_title == "Untitled session" {
@@ -115,7 +149,10 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
                 };
                 app.cursor = app.input.chars().count();
             }
-            SessionPickerAction::Delete(id) => delete_selected_session(app, &id, false),
+            SessionPickerAction::Delete(id) => {
+                delete_selected_session(app, &id, false);
+                app.refresh_recent_sessions();
+            }
             SessionPickerAction::None => {}
         }
         return;
@@ -127,7 +164,13 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             return;
         }
         match handle_session_picker_key(&mut app.session_sidebar, key) {
-            SessionPickerAction::Resume(id) => load_selected_session(app, &id, agent).await,
+            SessionPickerAction::Resume(id) => {
+                if active_task.is_some() {
+                    app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                } else {
+                    load_selected_session(app, &id, agent).await;
+                }
+            }
             SessionPickerAction::Rename { id, current_title } => {
                 app.rename_mode = Some(id);
                 app.input = if current_title == "Untitled session" {
@@ -137,7 +180,10 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
                 };
                 app.cursor = app.input.chars().count();
             }
-            SessionPickerAction::Delete(id) => delete_selected_session(app, &id, true),
+            SessionPickerAction::Delete(id) => {
+                delete_selected_session(app, &id, true);
+                app.refresh_recent_sessions();
+            }
             SessionPickerAction::None => {}
         }
         return;
@@ -149,72 +195,72 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     }
 
     if let Some(session_id) = app.rename_mode.clone() {
-        if key.code == KeyCode::Enter {
-            let new_title = app.input.trim().to_string();
-            if new_title.is_empty() {
-                app.transcript
-                    .push(TranscriptItem::Error("Title cannot be empty.".to_string()));
-            } else if let Some(ref store) = app.session_store {
-                match store.rename(&session_id, &new_title) {
-                    Ok(()) => {
-                        if app.session.id == session_id {
-                            app.session.title = new_title.clone();
+        match key.code {
+            KeyCode::Enter => {
+                let new_title = app.input.trim().to_string();
+                if new_title.is_empty() {
+                    app.push_transcript(TranscriptItem::Error(
+                        "Title cannot be empty.".to_string(),
+                    ));
+                } else if let Some(ref store) = app.session_store {
+                    match store.rename(&session_id, &new_title) {
+                        Ok(()) => {
+                            if app.session.id == session_id {
+                                app.session.title = new_title.clone();
+                            }
+                            if active_task.is_none() {
+                                let snapshot = agent.lock().await.messages().to_vec();
+                                app.persist_session(snapshot);
+                            } else {
+                                app.refresh_recent_sessions();
+                            }
+                            app.show_toast(
+                                format!("Renamed session to \"{new_title}\""),
+                                ToastLevel::Success,
+                            );
                         }
-                        let snapshot = agent.lock().await.messages().to_vec();
-                        app.persist_session(snapshot);
-                        app.show_toast(
-                            format!("Renamed session to \"{new_title}\""),
-                            ToastLevel::Success,
-                        );
+                        Err(err) => {
+                            app.push_transcript(TranscriptItem::Error(err.to_string()));
+                        }
                     }
-                    Err(err) => {
-                        app.transcript.push(TranscriptItem::Error(err.to_string()));
-                    }
+                } else {
+                    app.push_transcript(TranscriptItem::Error(
+                        "Session storage is unavailable.".to_string(),
+                    ));
                 }
-            } else {
-                app.transcript.push(TranscriptItem::Error(
-                    "Session storage is unavailable.".to_string(),
-                ));
+                app.rename_mode = None;
+                app.input.clear();
+                app.cursor = 0;
+                app.scroll_to_bottom();
             }
-            app.rename_mode = None;
-            app.input.clear();
-            app.cursor = 0;
-            app.scroll_to_bottom();
-            return;
+            KeyCode::Esc => {
+                app.rename_mode = None;
+                app.input.clear();
+                app.cursor = 0;
+            }
+            KeyCode::Backspace => app.backspace(),
+            KeyCode::Delete => app.delete_char(),
+            KeyCode::Left => app.cursor = app.cursor.saturating_sub(1),
+            KeyCode::Right => app.cursor = (app.cursor + 1).min(app.input.chars().count()),
+            KeyCode::Home => app.cursor = 0,
+            KeyCode::End => app.cursor = app.input.chars().count(),
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                app.insert_char(c);
+            }
+            _ => {}
         }
-        if key.code == KeyCode::Esc {
-            app.rename_mode = None;
-            app.input.clear();
-            app.cursor = 0;
-            return;
-        }
-    }
-
-    if ((key.code == KeyCode::Enter
-        && (key.modifiers.contains(KeyModifiers::SHIFT)
-            || key.modifiers.contains(KeyModifiers::ALT)))
-        || (key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('j')))
-        && app.rename_mode.is_none()
-    {
-        app.insert_char('\n');
         return;
     }
 
-    if app.upgrade_selection.is_some() {
-        if handle_upgrade_selection_key(&mut app.upgrade_selection, key) {
-            app.upgrade_pending = true;
-            app.push_transcript(TranscriptItem::System(
-                "Downloading and installing update…".to_string(),
-            ));
-            app.scroll_to_bottom();
-            // Spawn upgrade task via oneshot
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            tokio::spawn(async move {
-                let result = crate::upgrade::run_upgrade(false, None, false).await;
-                let _ = tx.send(result);
-            });
-            app.upgrade_rx = Some(rx);
-        }
+    if (key.code == KeyCode::Enter
+        && (key.modifiers.contains(KeyModifiers::SHIFT)
+            || key.modifiers.contains(KeyModifiers::ALT)))
+        || (key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('j'))
+    {
+        app.insert_char('\n');
         return;
     }
 
@@ -276,9 +322,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 
     match key.code {
         KeyCode::Enter => {
-            if app.pending_approval.is_some() || app.session_selection.is_some() {
-                return;
-            }
             let input = std::mem::take(&mut app.input);
             if input.trim().is_empty() {
                 app.cursor = 0;
@@ -293,16 +336,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             dispatch_user_prompt(app, input, agent, event_tx, active_task);
         }
         KeyCode::Esc => {
-            if app.pending_approval.take().is_some() {
-                app.set_status(AgentStatus::Idle);
-            }
-            if app.session_selection.take().is_some() {
-                app.scroll_to_bottom();
-            }
-            if app.rename_mode.take().is_some() {
-                app.input.clear();
-                app.cursor = 0;
-            } else if app.input.is_empty() {
+            if app.input.is_empty() {
                 if let Some(queued) = app.queued_messages.pop_back() {
                     app.cursor = queued.chars().count();
                     app.input = queued;
@@ -310,15 +344,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             }
         }
         KeyCode::BackTab => {
-            if app.pending_approval.is_none() && app.session_selection.is_none() {
-                app.toggle_plan_mode();
-                let mut guard = agent.lock().await;
-                if app.mode == ExecutionMode::Plan {
-                    guard.enter_plan_mode();
-                } else {
-                    guard.exit_plan_mode();
-                }
-            }
+            app.toggle_plan_mode();
         }
         KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
             app.toggle_auto_approve();
@@ -571,7 +597,7 @@ fn jump_search_match(app: &mut App, delta: isize) {
     let next = (app.search.current_match as isize + delta).rem_euclid(count as isize) as usize;
     app.search.current_match = next;
     let row = app.search.match_rows[next];
-    let target = (row.saturating_sub(2) as u16).min(app.max_scroll);
+    let target = row.saturating_sub(2).min(app.max_scroll);
     app.scroll_state = ScrollState::Manual(target);
 }
 
@@ -992,8 +1018,12 @@ pub(super) fn handle_agent_event(
             app.total_tokens = usage.total_tokens;
         }
         AgentEvent::AutoApproveChanged(is_auto) => {
-            if is_auto {
-                app.mode = ExecutionMode::Auto;
+            if app.mode != ExecutionMode::Plan {
+                app.mode = if is_auto {
+                    ExecutionMode::Auto
+                } else {
+                    ExecutionMode::Confirm
+                };
             }
         }
         AgentEvent::GoalStarted {
@@ -1060,37 +1090,6 @@ Press Enter or 'u' in the popup to upgrade.",
             app.reasoning_started_at = None;
             app.clear_live_tool_output();
             active_task.take();
-            // Poll upgrade task result
-            if let Some(mut rx) = app.upgrade_rx.take() {
-                match rx.try_recv() {
-                    Ok(Ok(crate::upgrade::UpgradeOutcome::Upgraded { from, to, .. })) => {
-                        app.push_transcript(TranscriptItem::System(format!(
-                            "Upgraded from v{from} to v{to}. Relaunching…",
-                        )));
-                        app.upgrade_pending = true;
-                        return true;
-                    }
-                    Ok(Ok(crate::upgrade::UpgradeOutcome::AlreadyUpToDate { current, .. })) => {
-                        app.push_transcript(TranscriptItem::System(format!(
-                            "You are up to date — v{current} is the latest.",
-                        )));
-                    }
-                    Ok(Ok(crate::upgrade::UpgradeOutcome::UpdateAvailable { current, latest })) => {
-                        app.push_transcript(TranscriptItem::System(format!(
-                            "Update available: v{latest} (current v{current}).",
-                        )));
-                    }
-                    Ok(Err(err)) => {
-                        app.push_transcript(TranscriptItem::Error(format!(
-                            "Upgrade failed: {err:#}",
-                        )));
-                    }
-                    Err(_) => {
-                        // Task not yet complete; it will be polled again
-                        app.upgrade_rx = Some(rx);
-                    }
-                }
-            }
             return true;
         }
         AgentEvent::Error(err) => {
@@ -1116,31 +1115,37 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
     app: &mut App,
     mouse: MouseEvent,
     agent: &Arc<Mutex<Agent<C>>>,
-) {
+    active_task: &Option<JoinHandle<()>>,
+) -> bool {
     match mouse.kind {
         MouseEventKind::ScrollUp => {
             if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(2);
             } else if app.pending_approval.is_some() {
                 app.approval_scroll = app.approval_scroll.saturating_sub(2);
-            } else {
+            } else if !app.has_blocking_modal() {
                 app.scroll_up(1);
             }
+            true
         }
         MouseEventKind::ScrollDown => {
             if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(2);
             } else if app.pending_approval.is_some() {
                 app.approval_scroll = app.approval_scroll.saturating_add(2);
-            } else {
+            } else if !app.has_blocking_modal() {
                 app.scroll_down(1);
             }
+            true
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            if app.has_blocking_modal() {
+                return false;
+            }
             if let Some(pill) = app.jump_pill_area {
                 if rect_contains(pill, mouse.column, mouse.row) {
                     app.scroll_to_bottom();
-                    return;
+                    return true;
                 }
             }
             if let Some(sb_area) = app.sidebar_area {
@@ -1157,11 +1162,18 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
                                 .map(|s| s.id.clone())
                         });
                         if let Some(id) = chosen_id {
-                            app.session_sidebar = None;
-                            load_selected_session(app, &id, agent).await;
+                            if active_task.is_some() {
+                                app.show_toast(
+                                    "Wait for current turn to finish",
+                                    ToastLevel::Warning,
+                                );
+                            } else {
+                                app.session_sidebar = None;
+                                load_selected_session(app, &id, agent).await;
+                            }
                         }
                     }
-                    return;
+                    return true;
                 }
             }
             if rect_contains(app.transcript_area, mouse.column, mouse.row) {
@@ -1171,20 +1183,24 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
                     .find(|&&(y, _)| y == mouse.row)
                 {
                     app.toggle_item_expanded(item_idx);
-                    return;
+                    return true;
                 }
             }
             app.selection = Some(MouseSelection {
                 anchor: (mouse.column, mouse.row),
                 focus: (mouse.column, mouse.row),
             });
+            true
         }
         MouseEventKind::Drag(_) | MouseEventKind::Up(_) => {
             if let Some(ref mut sel) = app.selection {
                 sel.focus = (mouse.column, mouse.row);
+                true
+            } else {
+                false
             }
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -1202,13 +1218,10 @@ fn handle_upgrade_selection_key(picker: &mut Option<UpgradeSelection>, key: KeyE
             }
             KeyCode::Esc => {
                 *picker = None;
-                true
+                false
             }
             _ => false,
         },
-        UpgradeSelectionState::Running => {
-            // Block all keys during upgrade
-            true
-        }
+        UpgradeSelectionState::Running => false,
     }
 }

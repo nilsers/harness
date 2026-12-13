@@ -112,26 +112,24 @@ pub(super) fn parse_inline_spans(
 
         if let Some(after_open) = rest.strip_prefix('[') {
             if let Some(close_bracket) = after_open.find("](") {
-                let after_mid = &after_open[close_bracket + 2..];
-                if let Some(close_paren) = after_mid.find(')') {
-                    flush_plain(&mut plain, &mut spans);
-                    let label = &after_open[..close_bracket];
-                    let url = &after_mid[..close_paren];
-                    let link_style = base_style
-                        .fg(palette.blue)
-                        .add_modifier(Modifier::UNDERLINED);
-                    // OSC 8 terminal hyperlink: clickable link
-                    let url_escaped = url.replace(['\x1b', '\x5c'], "");
-                    let link_text = if !url.is_empty() && url != label {
-                        format!("{} ({})", label, url)
-                    } else {
-                        label.to_string()
-                    };
-                    let clickable =
-                        format!("\x1b]8;;{}\x1b\\{}\x1b]8;;\x1b\\", url_escaped, link_text);
-                    spans.push(Span::styled(clickable, link_style));
-                    i += 1 + close_bracket + 2 + close_paren + 1;
-                    continue;
+                let label = &after_open[..close_bracket];
+                if !label.contains('[') && !label.contains(']') {
+                    let after_mid = &after_open[close_bracket + 2..];
+                    if let Some(close_paren) = after_mid.find(')') {
+                        flush_plain(&mut plain, &mut spans);
+                        let url = &after_mid[..close_paren];
+                        let link_style = base_style
+                            .fg(palette.blue)
+                            .add_modifier(Modifier::UNDERLINED);
+                        let link_text = if !url.is_empty() && url != label {
+                            format!("{label} ({url})")
+                        } else {
+                            label.to_string()
+                        };
+                        spans.push(Span::styled(link_text, link_style));
+                        i += 1 + close_bracket + 2 + close_paren + 1;
+                        continue;
+                    }
                 }
             }
         }

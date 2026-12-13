@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use futures::StreamExt;
+use futures_util::StreamExt;
 use reqwest::Client;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -50,13 +50,23 @@ impl OpenAiClient {
     }
 
     pub async fn fetch_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>> {
-        let url = format!("{}/models", base_url.trim_end_matches('/'));
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(MODELS_FETCH_TIMEOUT_SECS))
             .build()
             .unwrap_or_else(|_| Client::new());
-        let mut req = http.get(&url);
+        Self::fetch_models_with_client(&http, base_url, api_key).await
+    }
+
+    async fn fetch_models_with_client(
+        http: &Client,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let url = format!("{}/models", base_url.trim_end_matches('/'));
+        let mut req = http
+            .get(&url)
+            .timeout(Duration::from_secs(MODELS_FETCH_TIMEOUT_SECS));
         if let Some(key) = api_key {
             if !key.is_empty() {
                 req = req.bearer_auth(key);
@@ -115,7 +125,7 @@ impl OpenAiClient {
         self.model.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn post_completions(&self, payload: &ChatCompletionRequest) -> reqwest::RequestBuilder {
+    fn post_completions(&self, payload: &ChatCompletionRequest<'_>) -> reqwest::RequestBuilder {
         let url = format!("{}/chat/completions", self.base_url);
         let mut req = self.http.post(url).json(payload);
         if let Some(ref key) = self.api_key {
@@ -148,7 +158,7 @@ impl LlmClient for OpenAiClient {
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {
-        Self::fetch_models(&self.base_url, self.api_key.as_deref()).await
+        Self::fetch_models_with_client(&self.http, &self.base_url, self.api_key.as_deref()).await
     }
 
     async fn chat_completion(
@@ -159,8 +169,8 @@ impl LlmClient for OpenAiClient {
         let url = format!("{}/chat/completions", self.base_url);
         let payload = ChatCompletionRequest {
             model: self.current_model(),
-            messages: messages.to_vec(),
-            tools: tools.to_vec(),
+            messages,
+            tools,
             stream: None,
             stream_options: None,
             reasoning_effort: self.reasoning_effort(),
@@ -217,8 +227,8 @@ impl LlmClient for OpenAiClient {
         let url = format!("{}/chat/completions", self.base_url);
         let payload = ChatCompletionRequest {
             model: self.current_model(),
-            messages: messages.to_vec(),
-            tools: tools.to_vec(),
+            messages,
+            tools,
             stream: Some(true),
             stream_options: Some(StreamOptions {
                 include_usage: true,
@@ -294,32 +304,39 @@ impl LlmClient for OpenAiClient {
         }
 
         let mut acc = SseAccumulator::new();
-        let mut line_buf = String::new();
+        let mut raw_buf: Vec<u8> = Vec::new();
         let mut byte_stream = resp.bytes_stream();
 
         while let Some(item) = byte_stream.next().await {
             let bytes = item.context("Error reading SSE stream chunk")?;
-            let text = String::from_utf8_lossy(&bytes);
-            line_buf.push_str(&text);
+            raw_buf.extend_from_slice(&bytes);
 
-            while let Some(newline_pos) = line_buf.find('\n') {
-                let line = line_buf[..newline_pos].to_string();
-                line_buf.drain(..=newline_pos);
+            let mut cursor = 0;
+            while let Some(rel_nl) = raw_buf[cursor..].iter().position(|&b| b == b'\n') {
+                let line_end = cursor + rel_nl;
+                let line = String::from_utf8_lossy(&raw_buf[cursor..line_end]);
                 if debug_log::is_enabled() && !line.trim().is_empty() {
                     debug_log::log("llm.sse", line.trim_end());
                 }
                 for delta in acc.feed_line(&line)? {
                     let _ = chunks.send(delta);
                 }
+                cursor = line_end + 1;
+            }
+            if cursor > 0 {
+                raw_buf.drain(..cursor);
             }
         }
 
-        if !line_buf.trim().is_empty() {
-            if debug_log::is_enabled() {
-                debug_log::log("llm.sse", line_buf.trim_end());
-            }
-            for delta in acc.feed_line(&line_buf)? {
-                let _ = chunks.send(delta);
+        if !raw_buf.is_empty() {
+            let line = String::from_utf8_lossy(&raw_buf);
+            if !line.trim().is_empty() {
+                if debug_log::is_enabled() {
+                    debug_log::log("llm.sse", line.trim_end());
+                }
+                for delta in acc.feed_line(&line)? {
+                    let _ = chunks.send(delta);
+                }
             }
         }
 

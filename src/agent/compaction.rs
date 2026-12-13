@@ -272,7 +272,7 @@ fn build_mid_turn_resume_prompt(user_input: &str, summary: &str) -> String {
 impl<C: LlmClient> Agent<C> {
     pub(super) fn needs_compaction_with(&self, policy: CompactionPolicy) -> bool {
         let token_triggered =
-            policy.compact_tokens > 0 && self.cumulative_tokens >= policy.compact_tokens;
+            policy.compact_tokens > 0 && self.context_tokens >= policy.compact_tokens;
         let message_triggered = policy.compact_tokens == 0
             && policy.compact_message_count > 0
             && self.messages.len() >= policy.compact_message_count;
@@ -293,7 +293,7 @@ impl<C: LlmClient> Agent<C> {
         let request_prompt = build_compaction_request_prompt(mode);
 
         let summary = self
-            .request_compaction_summary(self.messages.clone(), &request_prompt)
+            .request_compaction_summary(self.messages.clone(), &request_prompt, events)
             .await;
 
         let summary = match summary {
@@ -303,7 +303,7 @@ impl<C: LlmClient> Agent<C> {
                 if shrunk.len() < self.messages.len()
                     || estimate_messages_tokens(&shrunk) < estimate_messages_tokens(&self.messages)
                 {
-                    self.request_compaction_summary(shrunk, &request_prompt)
+                    self.request_compaction_summary(shrunk, &request_prompt, events)
                         .await
                 } else {
                     None
@@ -336,7 +336,7 @@ impl<C: LlmClient> Agent<C> {
                     )),
                 ],
             };
-            self.cumulative_tokens = estimate_messages_tokens(&self.messages);
+            self.context_tokens = estimate_messages_tokens(&self.messages);
             let after = self.messages.len();
             let _ = events.send(AgentEvent::ContextCompacted { before, after });
             return CompactionOutcome::Compacted { summary };
@@ -346,7 +346,7 @@ impl<C: LlmClient> Agent<C> {
             if let Some(trimmed) = fallback_trim_messages(&self.system_prompt, &self.messages, mode)
             {
                 self.messages = trimmed;
-                self.cumulative_tokens = estimate_messages_tokens(&self.messages);
+                self.context_tokens = estimate_messages_tokens(&self.messages);
                 let after = self.messages.len();
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
                 return CompactionOutcome::FallbackTrimmed;
@@ -360,6 +360,7 @@ impl<C: LlmClient> Agent<C> {
         &mut self,
         mut summary_messages: Vec<Message>,
         request_prompt: &str,
+        events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> Option<String> {
         summary_messages.push(Message::user(request_prompt));
 
@@ -370,6 +371,7 @@ impl<C: LlmClient> Agent<C> {
             .ok()?;
         if let Some(usage) = resp.usage {
             self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
+            let _ = events.send(AgentEvent::UsageUpdated(usage));
         }
         resp.choices
             .into_iter()

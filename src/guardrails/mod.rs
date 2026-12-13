@@ -29,7 +29,11 @@ pub fn classify_command_risk(kind: ToolKind, payload: &str) -> CommandRisk {
 pub fn classify_plan_mode_command(kind: ToolKind, payload: &str) -> PlanModeDecision {
     let lower = payload.to_ascii_lowercase();
 
-    if let CommandRisk::HighRisk { reason } = classify_command_risk(kind, payload) {
+    let risk = match kind {
+        ToolKind::Bash => risk::classify_bash_risk(&lower),
+        ToolKind::ExecuteCode => risk::classify_python_risk(&lower),
+    };
+    if let CommandRisk::HighRisk { reason } = risk {
         return PlanModeDecision::BlockMutation {
             reason: format!("Blocked in Plan Mode: {reason}"),
         };

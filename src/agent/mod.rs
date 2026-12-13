@@ -1,6 +1,7 @@
-#[allow(dead_code)]
 pub(super) mod compaction;
 mod loop_detector;
+#[cfg(test)]
+mod tests;
 mod turn;
 
 use std::path::PathBuf;
@@ -12,13 +13,13 @@ use crate::components::ComponentRegistry;
 use crate::config::{Config, ReasoningEffort};
 use crate::debug_log;
 use crate::goal::{
-    build_compaction_prompt, build_goal_initial_prompt, build_goal_nudge_prompt,
-    build_post_compaction_prompt, build_verification_failed_prompt, parse_goal_signal, GoalOutcome,
-    GoalSignal,
+    build_goal_initial_prompt, build_goal_nudge_prompt, build_post_compaction_prompt,
+    build_verification_failed_prompt, parse_goal_signal, GoalOutcome, GoalSignal,
 };
 use crate::llm::{LlmClient, Message, Usage};
 use crate::tool::{PythonSession, ToolKind, ToolOutput};
 
+use compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
 use turn::TurnOutcome;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,10 +151,10 @@ pub struct Agent<C: LlmClient> {
     pub(super) compact_tokens: u64,
     pub(super) compact_message_count: usize,
     pub(super) max_tokens: Option<u64>,
+    pub(super) context_tokens: u64,
     pub(super) cumulative_tokens: u64,
     pub(super) stream: bool,
     pub(super) mode: SharedExecutionMode,
-    pre_plan_mode: ExecutionMode,
 }
 
 impl<C: LlmClient> Agent<C> {
@@ -162,7 +163,6 @@ impl<C: LlmClient> Agent<C> {
         let messages = vec![Message::system(system_prompt.clone())];
         let workdir = config.resolved_workdir();
         let components = ComponentRegistry::load(&workdir);
-        let pre_plan_mode = mode.get();
         Self {
             client,
             messages,
@@ -176,57 +176,31 @@ impl<C: LlmClient> Agent<C> {
             compact_tokens: config.compact_tokens,
             compact_message_count: config.compact_message_count,
             max_tokens: config.max_tokens,
+            context_tokens: 0,
             cumulative_tokens: 0,
             stream: config.streaming_enabled(),
             mode,
-            pre_plan_mode,
         }
-    }
-
-    pub fn enter_plan_mode(&mut self) {
-        if !self.mode.is_plan() {
-            self.pre_plan_mode = self.mode.get();
-        }
-        self.mode.set(ExecutionMode::Plan);
-    }
-
-    pub fn exit_plan_mode(&mut self) -> ExecutionMode {
-        let restored = self.pre_plan_mode;
-        self.mode.set(restored);
-        restored
     }
 
     pub fn execution_mode(&self) -> ExecutionMode {
         self.mode.get()
     }
 
+    pub fn shared_mode(&self) -> SharedExecutionMode {
+        self.mode.clone()
+    }
+
     pub fn clear_history(&mut self) {
         self.messages = vec![Message::system(self.system_prompt.clone())];
+        self.context_tokens = 0;
         self.cumulative_tokens = 0;
         self.python.reset();
-        self.compact_tokens = 96_000;
-        self.compact_message_count = 0;
-    }
-
-    fn needs_compaction(&self) -> bool {
-        let token_triggered =
-            self.compact_tokens > 0 && self.cumulative_tokens >= self.compact_tokens;
-        let message_triggered = self.compact_tokens == 0
-            && self.compact_message_count > 0
-            && self.messages.len() >= self.compact_message_count;
-        token_triggered || message_triggered
-    }
-
-    fn needs_compaction_helper(&self, compact_tokens: u64, compact_message_count: usize) -> bool {
-        let token_triggered = compact_tokens > 0 && self.cumulative_tokens >= compact_tokens;
-        let message_triggered = compact_tokens == 0
-            && compact_message_count > 0
-            && self.messages.len() >= compact_message_count;
-        token_triggered || message_triggered
     }
 
     pub fn set_cumulative_tokens(&mut self, total: u64) {
         self.cumulative_tokens = total;
+        self.context_tokens = compaction::estimate_messages_tokens(&self.messages);
     }
 
     pub fn reasoning_effort(&self) -> Option<ReasoningEffort> {
@@ -291,10 +265,21 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub async fn run_turn(&mut self, user_input: &str, events: mpsc::UnboundedSender<AgentEvent>) {
-        if self.needs_compaction() {
+        let policy = CompactionPolicy {
+            compact_tokens: self.compact_tokens,
+            compact_message_count: self.compact_message_count,
+        };
+        if self.needs_compaction_with(policy) {
             self.compact_conversation(&events).await;
         }
-        let _ = self.run_turn_inner(user_input, &events).await;
+        let _ = self
+            .run_turn_inner(
+                user_input,
+                policy,
+                CompactionMode::MidTurnInteractive { user_input },
+                &events,
+            )
+            .await;
         let _ = events.send(AgentEvent::TurnFinished);
     }
 
@@ -302,42 +287,18 @@ impl<C: LlmClient> Agent<C> {
         &mut self,
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> bool {
-        if self.messages.len() <= 2 {
-            return false;
+        let outcome = self
+            .compact_with_mode(CompactionMode::BetweenTurns, true, events)
+            .await;
+        if outcome.did_compact() {
+            debug_log::log(
+                "agent.compact",
+                &format!("compacted conversation -> {} messages", self.messages.len()),
+            );
+            true
+        } else {
+            false
         }
-        self.repair_dangling_tool_calls();
-        let before = self.messages.len();
-        let mut summary_messages = self.messages.clone();
-        summary_messages.push(Message::user(
-            "Summarize the conversation so far concisely (key decisions, files touched, current state, and open items) so we can continue seamlessly.",
-        ));
-
-        if let Ok(resp) = self.client.chat_completion(&summary_messages, &[]).await {
-            if let Some(usage) = resp.usage {
-                self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
-                let _ = events.send(AgentEvent::UsageUpdated(usage));
-            }
-            if let Some(summary) = resp
-                .choices
-                .into_iter()
-                .next()
-                .and_then(|c| c.message.content)
-                .filter(|s| !s.trim().is_empty())
-            {
-                self.messages = vec![
-                    Message::system(self.system_prompt.clone()),
-                    Message::user(format!("Conversation summary so far:\n{summary}")),
-                ];
-                let after = self.messages.len();
-                debug_log::log(
-                    "agent.compact",
-                    &format!("compacted conversation {before} -> {after} messages"),
-                );
-                let _ = events.send(AgentEvent::ContextCompacted { before, after });
-                return true;
-            }
-        }
-        false
     }
 
     pub async fn run_goal(
@@ -370,34 +331,36 @@ impl<C: LlmClient> Agent<C> {
                 max_iterations,
             });
 
-            if self.needs_compaction_helper(compact_tokens, compact_message_count) {
+            let goal_policy = CompactionPolicy {
+                compact_tokens,
+                compact_message_count,
+            };
+            if self.needs_compaction_with(goal_policy) {
                 let _ = events.send(AgentEvent::GoalCompacting);
-                self.repair_dangling_tool_calls();
-                let before = self.messages.len();
-                let mut summary_messages = self.messages.clone();
-                summary_messages.push(Message::user(build_compaction_prompt(objective)));
-                if let Ok(resp) = self.client.chat_completion(&summary_messages, &[]).await {
-                    if let Some(usage) = resp.usage {
-                        self.cumulative_tokens =
-                            self.cumulative_tokens.saturating_add(usage.total_tokens);
-                        let _ = events.send(AgentEvent::UsageUpdated(usage));
-                    }
-                    if let Some(summary) = resp
-                        .choices
-                        .into_iter()
-                        .next()
-                        .and_then(|c| c.message.content)
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        self.messages = vec![Message::system(self.system_prompt.clone())];
-                        let after = self.messages.len();
-                        let _ = events.send(AgentEvent::ContextCompacted { before, after });
-                        prompt = build_post_compaction_prompt(objective, &summary, verify_code);
-                    }
+                if let CompactionOutcome::Compacted { summary } = self
+                    .compact_with_mode(
+                        CompactionMode::GoalBetweenIterations { objective },
+                        true,
+                        &events,
+                    )
+                    .await
+                {
+                    prompt = build_post_compaction_prompt(objective, &summary, verify_code);
                 }
             }
 
-            match self.run_turn_inner(&prompt, &events).await {
+            match self
+                .run_turn_inner(
+                    &prompt,
+                    goal_policy,
+                    CompactionMode::GoalMidTurn {
+                        objective,
+                        verify_code,
+                    },
+                    &events,
+                )
+                .await
+            {
                 TurnOutcome::Aborted => {
                     let _ = events.send(AgentEvent::TurnFinished);
                     return GoalOutcome::Blocked("Goal execution aborted.".to_string());

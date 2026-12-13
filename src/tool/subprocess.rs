@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
@@ -86,11 +87,12 @@ pub(super) fn configure_sandboxed_command(cmd: &mut Command) {
 pub(super) async fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        let _ = std::process::Command::new("kill")
+        let _ = Command::new("kill")
             .args(["-KILL", &format!("-{pid}")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .await;
     }
     let _ = child.kill().await;
     let _ = child.wait().await;
@@ -274,9 +276,14 @@ async fn run_subprocess(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
+    static EXE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let exe_dir = EXE_DIR
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        })
+        .clone();
     if !extra_path_dirs.is_empty() || exe_dir.is_some() {
         let existing = std::env::var_os("PATH").unwrap_or_default();
         let mut paths: Vec<PathBuf> = extra_path_dirs.to_vec();

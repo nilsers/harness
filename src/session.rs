@@ -184,15 +184,15 @@ impl SessionStore {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(session) = read_session_file(&path) {
+            if let Ok(meta) = read_session_meta(&path) {
                 out.push(SessionSummary {
-                    id: session.id,
-                    title: session.title,
-                    updated_at: session.updated_at,
-                    model: session.model,
-                    workdir: session.workdir,
-                    message_count: session.messages.len(),
-                    total_tokens: session.usage.total_tokens,
+                    id: meta.id,
+                    title: meta.title,
+                    updated_at: meta.updated_at,
+                    model: meta.model,
+                    workdir: meta.workdir,
+                    message_count: meta.messages.len(),
+                    total_tokens: meta.usage.total_tokens,
                 });
             }
         }
@@ -240,10 +240,30 @@ impl SessionStore {
     }
 }
 
+#[derive(Deserialize)]
+struct SessionMeta {
+    id: String,
+    title: String,
+    updated_at: u64,
+    model: String,
+    workdir: PathBuf,
+    #[serde(default)]
+    messages: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    usage: Usage,
+}
+
+fn read_session_meta(path: &Path) -> Result<SessionMeta> {
+    let file = fs::File::open(path)
+        .with_context(|| format!("Failed to open session file {}", path.display()))?;
+    serde_json::from_reader(std::io::BufReader::new(file))
+        .with_context(|| format!("Failed to parse session metadata {}", path.display()))
+}
+
 fn read_session_file(path: &Path) -> Result<Session> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read session file {}", path.display()))?;
-    serde_json::from_str(&raw)
+    let file = fs::File::open(path)
+        .with_context(|| format!("Failed to open session file {}", path.display()))?;
+    serde_json::from_reader(std::io::BufReader::new(file))
         .with_context(|| format!("Failed to parse session file {}", path.display()))
 }
 

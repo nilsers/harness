@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
@@ -13,6 +14,7 @@ use crate::tool::{
     ExecuteCodeArgs, ToolKind, ToolOutput, BASH_TOOL_NAME, PYTHON_TOOL_NAME,
 };
 
+use super::compaction::{is_context_length_error, CompactionMode, CompactionPolicy};
 use super::loop_detector::{LoopAction, LoopDetector};
 use super::{Agent, AgentEvent, ApprovalDecision, ExecutionMode};
 
@@ -29,7 +31,7 @@ enum ApprovalOutcome {
 }
 
 impl<C: LlmClient> Agent<C> {
-    fn build_messages_for_llm(&self) -> Vec<Message> {
+    fn build_messages_for_llm(&self) -> Cow<'_, [Message]> {
         if self.mode.is_plan() {
             let mut msgs = self.messages.clone();
             if let Some(first) = msgs.first_mut() {
@@ -39,9 +41,9 @@ impl<C: LlmClient> Agent<C> {
                     first.content = Some(content);
                 }
             }
-            msgs
+            Cow::Owned(msgs)
         } else {
-            self.messages.clone()
+            Cow::Borrowed(&self.messages)
         }
     }
 
@@ -223,6 +225,8 @@ impl<C: LlmClient> Agent<C> {
     pub(super) async fn run_turn_inner(
         &mut self,
         user_input: &str,
+        compaction_policy: CompactionPolicy,
+        mid_turn_mode: CompactionMode<'_>,
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> TurnOutcome {
         self.repair_dangling_tool_calls();
@@ -243,14 +247,18 @@ impl<C: LlmClient> Agent<C> {
         let mut loop_detector = LoopDetector::default();
 
         for turn_idx in 0..self.max_turns {
+            if turn_idx > 0 && self.needs_compaction_with(compaction_policy) {
+                self.compact_with_mode(mid_turn_mode, true, events).await;
+            }
             debug_log::log(
                 "agent.turn",
                 &format!(
-                    "round {}/{} mode={:?} messages={} cumulative_tokens={}",
+                    "round {}/{} mode={:?} messages={} context_tokens={} cumulative_tokens={}",
                     turn_idx + 1,
                     self.max_turns,
                     self.mode.get(),
                     self.messages.len(),
+                    self.context_tokens,
                     self.cumulative_tokens
                 ),
             );
@@ -264,46 +272,60 @@ impl<C: LlmClient> Agent<C> {
                 }
             }
 
-            let _ = events.send(AgentEvent::Thinking);
+            let mut retried_after_overflow = false;
+            let response = loop {
+                let _ = events.send(AgentEvent::Thinking);
+                let llm_messages = self.build_messages_for_llm();
 
-            let response = if self.stream {
-                let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
-                let events_fwd = events.clone();
-                let forwarder = tokio::spawn(async move {
-                    while let Some(chunk) = chunk_rx.recv().await {
-                        match chunk {
-                            StreamChunk::TextDelta(s) => {
-                                let _ = events_fwd.send(AgentEvent::AssistantDelta(s));
-                            }
-                            StreamChunk::ReasoningDelta(s) => {
-                                let _ = events_fwd.send(AgentEvent::ReasoningDelta(s));
+                let res = if self.stream {
+                    let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
+                    let events_fwd = events.clone();
+                    let forwarder = tokio::spawn(async move {
+                        while let Some(chunk) = chunk_rx.recv().await {
+                            match chunk {
+                                StreamChunk::TextDelta(s) => {
+                                    let _ = events_fwd.send(AgentEvent::AssistantDelta(s));
+                                }
+                                StreamChunk::ReasoningDelta(s) => {
+                                    let _ = events_fwd.send(AgentEvent::ReasoningDelta(s));
+                                }
                             }
                         }
+                    });
+
+                    let res = self
+                        .client
+                        .chat_completion_stream(&llm_messages, &tools, chunk_tx)
+                        .await;
+                    let _ = forwarder.await;
+                    res
+                } else {
+                    self.client.chat_completion(&llm_messages, &tools).await
+                };
+                drop(llm_messages);
+
+                match res {
+                    Ok(resp) => break resp,
+                    Err(err) if !retried_after_overflow && is_context_length_error(&err) => {
+                        retried_after_overflow = true;
+                        let outcome = self.compact_with_mode(mid_turn_mode, true, events).await;
+                        if outcome.did_compact() {
+                            continue;
+                        }
+                        let _ = events.send(AgentEvent::AssistantMessageDone);
+                        let _ = events.send(AgentEvent::Error(format!("{err:#}")));
+                        return TurnOutcome::Aborted;
                     }
-                });
-
-                let res = self
-                    .client
-                    .chat_completion_stream(&self.build_messages_for_llm(), &tools, chunk_tx)
-                    .await;
-                let _ = forwarder.await;
-                res
-            } else {
-                self.client
-                    .chat_completion(&self.build_messages_for_llm(), &tools)
-                    .await
-            };
-
-            let response = match response {
-                Ok(resp) => resp,
-                Err(err) => {
-                    let _ = events.send(AgentEvent::AssistantMessageDone);
-                    let _ = events.send(AgentEvent::Error(format!("{err:#}")));
-                    return TurnOutcome::Aborted;
+                    Err(err) => {
+                        let _ = events.send(AgentEvent::AssistantMessageDone);
+                        let _ = events.send(AgentEvent::Error(format!("{err:#}")));
+                        return TurnOutcome::Aborted;
+                    }
                 }
             };
 
             if let Some(usage) = response.usage {
+                self.context_tokens = usage.total_tokens;
                 self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
                 let _ = events.send(AgentEvent::UsageUpdated(usage));
             }

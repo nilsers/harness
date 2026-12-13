@@ -77,11 +77,11 @@ pub struct StreamOptions {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ChatCompletionRequest {
+pub struct ChatCompletionRequest<'a> {
     pub model: String,
-    pub messages: Vec<Message>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<ToolDefinition>,
+    pub messages: &'a [Message],
+    #[serde(skip_serializing_if = "<[ToolDefinition]>::is_empty")]
+    pub tools: &'a [ToolDefinition],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

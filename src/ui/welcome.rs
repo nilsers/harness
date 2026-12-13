@@ -111,29 +111,25 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
         ]),
     ];
 
-    if let Some(ref store) = app.session_store {
-        if let Ok(recent) = store.list() {
-            if !recent.is_empty() {
-                lines.push(Line::raw(""));
-                lines.push(Line::from(Span::styled(
-                    "  Recent Sessions (Ctrl+S to resume)",
-                    Style::default()
-                        .fg(palette.cyan)
-                        .add_modifier(Modifier::BOLD),
-                )));
-                for s in recent.iter().take(3) {
-                    let short = s.id.rsplit('-').next().unwrap_or(&s.id);
-                    let title = if s.title == "Untitled session" {
-                        "(no title)"
-                    } else {
-                        &s.title
-                    };
-                    lines.push(Line::from(vec![
-                        Span::styled(format!("  • #{short}  "), muted_style()),
-                        Span::raw(truncate_preview(title, 48)),
-                    ]));
-                }
-            }
+    if !app.recent_sessions.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            "  Recent Sessions (Ctrl+S to resume)",
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        )));
+        for s in app.recent_sessions.iter().take(3) {
+            let short = s.id.rsplit('-').next().unwrap_or(&s.id);
+            let title = if s.title == "Untitled session" {
+                "(no title)"
+            } else {
+                &s.title
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("  • #{short}  "), muted_style()),
+                Span::raw(truncate_preview(title, 48)),
+            ]));
         }
     }
 

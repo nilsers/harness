@@ -162,8 +162,20 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
 
     match cmd.as_str() {
         "/help" => {
-            let help = "Commands:\n  /plan [on|off|<task>]  — Enter/exit Plan Mode (read-only research)\n  /execute [notes]     — Exit Plan Mode and implement the plan\n  /goal <objective>    — Run autonomous goal mode\n  /debug [on|off|<path>] — Toggle verbose debug logging to a file\n  /sessions            — Toggle recent sessions sidebar (Ctrl+S)\n  /resume [id]         — List or resume saved sessions\n  /new                 — Start a new session\n  /rename <title>      — Rename current session\n  /clear               — Clear conversation history\n  /compact             — Compact conversation history\n  /copy [code|tool|all]— Copy response, code block, tool output, or transcript\n  /auto                — Toggle auto-approve (Ctrl+A)\n  /stats               — Show message count and token usage\n  /quit, /exit         — Quit harness\nShortcuts: Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Tab complete".to_string();
-            app.push_transcript(TranscriptItem::System(help));
+            let mut lines = vec!["Commands:".to_string()];
+            for spec in SLASH_COMMANDS {
+                let usage = if spec.args.is_empty() {
+                    spec.name.to_string()
+                } else {
+                    format!("{} {}", spec.name, spec.args)
+                };
+                lines.push(format!("  {usage:<24} — {}", spec.description));
+            }
+            lines.push(
+                "Shortcuts: Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
+                    .to_string(),
+            );
+            app.push_transcript(TranscriptItem::System(lines.join("\n")));
             app.scroll_to_bottom();
         }
         "/debug" => {
@@ -250,30 +262,24 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             let rest = rest.trim();
             if rest.is_empty() {
                 app.toggle_plan_mode();
-                let mut guard = agent.lock().await;
-                if app.mode == ExecutionMode::Plan {
-                    guard.enter_plan_mode();
-                } else {
-                    guard.exit_plan_mode();
-                }
             } else if rest.eq_ignore_ascii_case("on") {
                 app.enter_plan_mode();
-                agent.lock().await.enter_plan_mode();
             } else if rest.eq_ignore_ascii_case("off") {
                 if app.mode == ExecutionMode::Plan {
                     app.exit_plan_mode();
-                    agent.lock().await.exit_plan_mode();
                 } else {
-                    app.transcript.push(TranscriptItem::Error(
+                    app.push_transcript(TranscriptItem::Error(
                         "Not in Plan Mode. Use /plan <task> to enter Plan Mode.".to_string(),
                     ));
                     app.scroll_to_bottom();
                 }
             } else {
+                if active_task.is_some() {
+                    app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                    return;
+                }
                 app.enter_plan_mode();
-                agent.lock().await.enter_plan_mode();
-                app.transcript
-                    .push(TranscriptItem::User(format!("/plan {rest}")));
+                app.push_transcript(TranscriptItem::User(format!("/plan {rest}")));
                 app.scroll_to_bottom();
                 app.set_status(AgentStatus::Thinking);
 
@@ -289,10 +295,14 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/execute" | "/exec" => {
             if app.mode != ExecutionMode::Plan {
-                app.transcript.push(TranscriptItem::Error(
+                app.push_transcript(TranscriptItem::Error(
                     "Not in Plan Mode. Use /plan <task> to create a plan first.".to_string(),
                 ));
                 app.scroll_to_bottom();
+                return;
+            }
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return;
             }
             let notes = if rest.trim().is_empty() {
@@ -302,9 +312,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             };
             let prompt = crate::plan::build_execute_plan_prompt(notes.as_deref());
             app.exit_plan_mode();
-            agent.lock().await.exit_plan_mode();
-            app.transcript
-                .push(TranscriptItem::User(format!("/execute {}", rest.trim())));
+            app.push_transcript(TranscriptItem::User(format!("/execute {}", rest.trim())));
             app.scroll_to_bottom();
             app.set_status(AgentStatus::Thinking);
 
@@ -318,22 +326,24 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/goal" => {
             if rest.is_empty() {
-                app.transcript.push(TranscriptItem::Error(
+                app.push_transcript(TranscriptItem::Error(
                     "Usage: /goal <objective>".to_string(),
                 ));
                 app.scroll_to_bottom();
                 return;
             }
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             if app.mode == ExecutionMode::Plan {
                 app.exit_plan_mode();
-                agent.lock().await.exit_plan_mode();
             }
             let objective = rest.to_string();
             app.session
                 .set_title_from_prompt_if_default(&format!("Goal: {objective}"));
             app.session_dirty = true;
-            app.transcript
-                .push(TranscriptItem::User(format!("/goal {objective}")));
+            app.push_transcript(TranscriptItem::User(format!("/goal {objective}")));
             app.scroll_to_bottom();
             app.set_status(AgentStatus::Thinking);
 
@@ -358,6 +368,10 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             *active_task = Some(handle);
         }
         "/model" => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             let target = rest.trim();
             if !target.is_empty() {
                 agent.lock().await.set_model(target.to_string());
@@ -390,6 +404,10 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 app.effort_selection = Some(EffortSelection::new(app.reasoning_effort));
                 return;
             }
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             let parsed = if matches!(target.as_str(), "default" | "auto" | "unset") {
                 Ok(None)
             } else {
@@ -412,7 +430,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         "/resume" => {
             let rest = rest.trim();
             let Some(ref store) = app.session_store else {
-                app.transcript.push(TranscriptItem::Error(
+                app.push_transcript(TranscriptItem::Error(
                     "Session storage is unavailable.".to_string(),
                 ));
                 app.scroll_to_bottom();
@@ -422,7 +440,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 match store.list() {
                     Ok(list) => {
                         if list.is_empty() {
-                            app.transcript.push(TranscriptItem::Error(
+                            app.push_transcript(TranscriptItem::Error(
                                 "No saved sessions found.".to_string(),
                             ));
                         } else {
@@ -431,11 +449,14 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                         }
                     }
                     Err(err) => {
-                        app.transcript
-                            .push(TranscriptItem::Error(format!("{err:#}")));
+                        app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
                     }
                 }
                 app.scroll_to_bottom();
+                return;
+            }
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return;
             }
             match store.load(rest) {
@@ -447,22 +468,29 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                     app.apply_loaded_session(loaded);
                 }
                 Err(err) => {
-                    app.transcript
-                        .push(TranscriptItem::Error(format!("{err:#}")));
+                    app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
                     app.scroll_to_bottom();
                 }
             }
         }
         "/new" => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             agent.lock().await.clear_history();
             app.session = Session::new(app.model.clone(), app.workdir.clone());
             app.session_dirty = false;
             app.transcript.clear();
             app.transcript_timestamps.clear();
+            app.expanded_items.clear();
+            app.selection = None;
+            app.search = Default::default();
             app.scroll_to_bottom();
             app.prompt_tokens = 0;
             app.completion_tokens = 0;
             app.total_tokens = 0;
+            app.refresh_recent_sessions();
             app.push_transcript(TranscriptItem::System(format!(
                 "Started new session {}.",
                 app.session.id
@@ -470,7 +498,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/rename" => {
             if rest.is_empty() {
-                app.transcript.push(TranscriptItem::Error(
+                app.push_transcript(TranscriptItem::Error(
                     "Usage: /rename <new title>".to_string(),
                 ));
                 app.scroll_to_bottom();
@@ -478,22 +506,35 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             }
             app.session.title = rest.to_string();
             app.session_dirty = true;
-            let snapshot = agent.lock().await.messages().to_vec();
-            app.persist_session(snapshot);
-            app.transcript.push(TranscriptItem::System(format!(
+            if active_task.is_none() {
+                let snapshot = agent.lock().await.messages().to_vec();
+                app.persist_session(snapshot);
+            }
+            app.push_transcript(TranscriptItem::System(format!(
                 "Renamed session {} to \"{}\".",
                 app.session.id, app.session.title
             )));
             app.scroll_to_bottom();
         }
         "/clear" => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             agent.lock().await.clear_history();
             app.transcript.clear();
             app.transcript_timestamps.clear();
+            app.expanded_items.clear();
+            app.selection = None;
+            app.search = Default::default();
             app.scroll_to_bottom();
             app.push_transcript(TranscriptItem::System("Conversation cleared.".to_string()));
         }
         "/compact" => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
             app.set_status(AgentStatus::Thinking);
             let agent_clone = Arc::clone(agent);
             let tx_clone = event_tx.clone();
@@ -513,13 +554,17 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.toggle_auto_approve();
         }
         "/stats" => {
-            let msg_count = agent.lock().await.message_count();
+            let msg_count = if active_task.is_none() {
+                agent.lock().await.message_count()
+            } else {
+                app.transcript.len()
+            };
             let stats = format!(
                 "Messages in context: {msg_count}\n\
                  Tokens — prompt: {}, completion: {}, total: {}",
                 app.prompt_tokens, app.completion_tokens, app.total_tokens
             );
-            app.transcript.push(TranscriptItem::System(stats));
+            app.push_transcript(TranscriptItem::System(stats));
             app.scroll_to_bottom();
         }
         "/quit" | "/exit" => {
@@ -541,7 +586,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 let mut lines = Vec::new();
                 for (i, entry) in entries.iter().enumerate() {
                     let num = start + i + 1;
-                    let display = if entry.len() > 120 {
+                    let display = if entry.chars().count() > 120 {
                         format!("{}...", entry.chars().take(120).collect::<String>())
                     } else {
                         entry.clone()
@@ -559,7 +604,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.scroll_to_bottom();
         }
         "/upgrade" => {
-            if app.upgrade_pending {
+            if app.upgrade_rx.is_some() || app.upgrade_pending {
                 app.push_transcript(TranscriptItem::Error(
                     "Upgrade already in progress.".to_string(),
                 ));
@@ -568,8 +613,6 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             }
             let install = rest.trim().eq_ignore_ascii_case("--install");
             if install {
-                // Direct install: same as popup upgrade
-                app.upgrade_pending = true;
                 app.push_transcript(TranscriptItem::System(
                     "Downloading and installing update…".to_string(),
                 ));
@@ -581,7 +624,10 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 });
                 app.upgrade_rx = Some(rx);
             } else {
-                // Check-only: open the popup if update is available
+                if active_task.is_some() {
+                    app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                    return;
+                }
                 app.set_status(AgentStatus::Thinking);
                 let tx_clone = event_tx.clone();
                 let handle = tokio::spawn(async move {
@@ -612,7 +658,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             }
         }
         other => {
-            app.transcript.push(TranscriptItem::Error(format!(
+            app.push_transcript(TranscriptItem::Error(format!(
                 "Unknown command '{other}'. Type /help for available commands."
             )));
             app.scroll_to_bottom();

@@ -404,7 +404,7 @@ pub fn filter_pytest(command: &str, raw: &ToolOutput) -> FilteredOutput {
     } else if clean_stdout.is_empty() {
         clean_stderr
     } else {
-        format!("{clean_stdout}\n{clean_stderr}")
+        std::borrow::Cow::Owned(format!("{clean_stdout}\n{clean_stderr}"))
     };
 
     let summary_line = combined

@@ -28,9 +28,34 @@ fn has_output_redirection(lower: &str) -> bool {
     let chars: Vec<char> = lower.chars().collect();
     let mut i = 0;
     let len = chars.len();
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut escape_next = false;
 
     while i < len {
-        if chars[i] == '>' {
+        let c = chars[i];
+        if escape_next {
+            escape_next = false;
+            i += 1;
+            continue;
+        }
+        if c == '\\' && !in_single_quote {
+            escape_next = true;
+            i += 1;
+            continue;
+        }
+        if c == '\'' && !in_double_quote {
+            in_single_quote = !in_single_quote;
+            i += 1;
+            continue;
+        }
+        if c == '"' && !in_single_quote {
+            in_double_quote = !in_double_quote;
+            i += 1;
+            continue;
+        }
+
+        if !in_single_quote && !in_double_quote && c == '>' {
             i += 1;
             if i < len && chars[i] == '>' {
                 i += 1;
@@ -58,15 +83,56 @@ fn has_output_redirection(lower: &str) -> bool {
 }
 
 fn has_command_substitution_or_background(lower: &str) -> bool {
-    if lower.contains("$(") || lower.contains('`') {
-        return true;
-    }
-    for token in lower.split(|c: char| c.is_whitespace() || c == ';') {
-        let trimmed = token
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '.' && c != '-');
-        if trimmed == "&" {
+    let chars: Vec<char> = lower.chars().collect();
+    let len = chars.len();
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut escape_next = false;
+    let mut i = 0;
+
+    while i < len {
+        let c = chars[i];
+        if escape_next {
+            escape_next = false;
+            i += 1;
+            continue;
+        }
+        if c == '\\' && !in_single_quote {
+            escape_next = true;
+            i += 1;
+            continue;
+        }
+        if c == '\'' && !in_double_quote {
+            in_single_quote = !in_single_quote;
+            i += 1;
+            continue;
+        }
+        if c == '"' && !in_single_quote {
+            in_double_quote = !in_double_quote;
+            i += 1;
+            continue;
+        }
+
+        if !in_single_quote && (c == '`' || (c == '$' && i + 1 < len && chars[i + 1] == '(')) {
             return true;
         }
+
+        if !in_single_quote && !in_double_quote && c == '&' {
+            // Allow `&&` (logical AND)
+            if i + 1 < len && chars[i + 1] == '&' {
+                i += 2;
+                continue;
+            }
+            // Allow fd redirections like `2>&1`, `>&2`, `<&0`
+            let prev = i.checked_sub(1).map(|p| chars[p]);
+            if matches!(prev, Some('>') | Some('<')) {
+                i += 1;
+                continue;
+            }
+            // Any other unquoted `&` (including `cmd &` or `&>file`) is backgrounding / redirection
+            return true;
+        }
+        i += 1;
     }
     false
 }
@@ -321,44 +387,40 @@ fn classify_gh_plan_mode(segment: &str) -> PlanModeDecision {
     }
 }
 
-fn strip_global_git_options(segment: &str) -> String {
-    let words: Vec<&str> = segment.split_whitespace().collect();
-    let mut result = Vec::new();
+fn filter_global_git_options<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut result = Vec::with_capacity(words.len());
     let mut skip_next = false;
 
-    for word in words {
+    for &word in words {
         if skip_next {
             skip_next = false;
             continue;
         }
-        if word == "-C" || word == "--no-pager" || word == "-c" {
+        if matches!(word, "-c" | "--git-dir" | "--work-tree") {
             skip_next = true;
+            continue;
+        }
+        if matches!(word, "--no-pager" | "--bare" | "--no-replace-objects")
+            || word.starts_with("--git-dir=")
+            || word.starts_with("--work-tree=")
+        {
             continue;
         }
         result.push(word);
     }
 
-    result.join(" ")
+    result
+}
+
+fn strip_global_git_options(segment: &str) -> String {
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    filter_global_git_options(&words).join(" ")
 }
 
 fn git_subcommand(segment: &str) -> Option<&str> {
     let words: Vec<&str> = segment.split_whitespace().collect();
-    if words.is_empty() {
-        return None;
-    }
-    let mut skip_next = false;
-    for word in &words[1..] {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if *word == "-C" || *word == "--no-pager" || *word == "-c" {
-            skip_next = true;
-            continue;
-        }
-        return Some(word);
-    }
-    None
+    let rest = words.get(1..)?;
+    filter_global_git_options(rest).into_iter().next()
 }
 
 fn first_subcommand(segment: &str) -> Option<&str> {
@@ -368,17 +430,14 @@ fn first_subcommand(segment: &str) -> Option<&str> {
 }
 
 fn strip_env_assignments(segment: &str) -> &str {
-    let mut remaining = segment;
-    loop {
-        if let Some(eq_pos) = remaining.find('=') {
-            let var_part = &remaining[..eq_pos];
-            if var_part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !var_part.is_empty()
-                && (var_part.as_bytes()[0].is_ascii_alphabetic() || var_part.as_bytes()[0] == b'_')
+    let mut remaining = segment.trim_start();
+    while let Some(first) = remaining.split_whitespace().next() {
+        if let Some((var, _)) = first.split_once('=') {
+            if !var.is_empty()
+                && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && (var.as_bytes()[0].is_ascii_alphabetic() || var.as_bytes()[0] == b'_')
             {
-                remaining = remaining[eq_pos + 1..].trim_start();
+                remaining = remaining[first.len()..].trim_start();
                 continue;
             }
         }

@@ -11,7 +11,10 @@ use super::transcript_item::{
 };
 
 pub(super) fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usize {
-    Paragraph::new(vec![line.clone()])
+    if wrap_width == 0 || line.width() <= wrap_width as usize {
+        return 1;
+    }
+    Paragraph::new(line.clone())
         .wrap(Wrap { trim: false })
         .line_count(wrap_width)
 }
@@ -93,6 +96,7 @@ pub(super) fn update_committed_cache(
         }
     }
 
+    cache.generation = cache.generation.wrapping_add(1);
     cache.rendered_count = items.len();
     cache.first_item = items.first().cloned();
     cache.last_item = items.last().cloned();

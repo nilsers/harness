@@ -14,7 +14,7 @@ pub use client::OpenAiClient;
 #[cfg(test)]
 pub use sse::SseAccumulator;
 #[cfg(test)]
-pub use types::{ChatCompletionRequest, ModelsResponse};
+pub use types::{ChatCompletionRequest, Choice, FunctionCall, ModelsResponse, ToolCall};
 pub use types::{
     ChatCompletionResponse, FunctionDefinition, Message, StreamChunk, ToolDefinition, Usage,
 };
