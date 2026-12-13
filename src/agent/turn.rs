@@ -27,7 +27,7 @@ use super::{Agent, AgentEvent, ApprovalDecision, ExecutionMode};
 pub(super) enum TurnOutcome {
     Completed(String),
     DoomLoop(String),
-    Aborted,
+    Aborted(String),
 }
 
 enum ApprovalOutcome {
@@ -305,7 +305,10 @@ impl<C: LlmClient> Agent<C> {
                         "Token budget exceeded ({} / {} tokens). Stopping.",
                         self.cumulative_tokens, budget
                     )));
-                    return TurnOutcome::Aborted;
+                    return TurnOutcome::Aborted(format!(
+                        "Token budget exceeded ({} / {} tokens). Stopping.",
+                        self.cumulative_tokens, budget
+                    ));
                 }
             }
 
@@ -363,14 +366,16 @@ impl<C: LlmClient> Agent<C> {
                         if outcome.did_compact() {
                             continue;
                         }
+                        let reason = format!("{err:#}");
                         let _ = events.send(AgentEvent::AssistantMessageDone);
-                        let _ = events.send(AgentEvent::Error(format!("{err:#}")));
-                        return TurnOutcome::Aborted;
+                        let _ = events.send(AgentEvent::Error(reason.clone()));
+                        return TurnOutcome::Aborted(reason);
                     }
                     Err(err) => {
+                        let reason = format!("{err:#}");
                         let _ = events.send(AgentEvent::AssistantMessageDone);
-                        let _ = events.send(AgentEvent::Error(format!("{err:#}")));
-                        return TurnOutcome::Aborted;
+                        let _ = events.send(AgentEvent::Error(reason.clone()));
+                        return TurnOutcome::Aborted(reason);
                     }
                 }
             };
@@ -378,10 +383,9 @@ impl<C: LlmClient> Agent<C> {
             let usage_opt = response.usage;
             let Some(choice) = response.choices.into_iter().next() else {
                 let _ = events.send(AgentEvent::AssistantMessageDone);
-                let _ = events.send(AgentEvent::Error(
-                    "Model returned no choices in response.".to_string(),
-                ));
-                return TurnOutcome::Aborted;
+                let reason = "Model returned no choices in response.".to_string();
+                let _ = events.send(AgentEvent::Error(reason.clone()));
+                return TurnOutcome::Aborted(reason);
             };
 
             let assistant_msg = choice.message;
@@ -563,7 +567,9 @@ impl<C: LlmClient> Agent<C> {
                         }
                         ApprovalOutcome::Aborted => {
                             debug_log::log("guardrail.approval", "decision=abort");
-                            return TurnOutcome::Aborted;
+                            return TurnOutcome::Aborted(
+                                "Execution cancelled by user.".to_string(),
+                            );
                         }
                     }
                 }
@@ -585,7 +591,7 @@ impl<C: LlmClient> Agent<C> {
             }
         }
 
-        TurnOutcome::Aborted
+        TurnOutcome::Aborted("Max turns reached.".to_string())
     }
 }
 

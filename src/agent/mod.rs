@@ -424,14 +424,17 @@ impl<C: LlmClient> Agent<C> {
         if self.needs_compaction_for_incoming(policy, user_input) {
             self.compact_conversation(&events).await;
         }
-        let _ = self
+        if let TurnOutcome::Aborted(reason) = self
             .run_turn_inner(
                 user_input,
                 policy,
                 CompactionMode::MidTurnInteractive { user_input },
                 &events,
             )
-            .await;
+            .await
+        {
+            let _ = events.send(AgentEvent::Error(reason));
+        }
         let _ = events.send(AgentEvent::TurnFinished);
     }
 
@@ -520,9 +523,9 @@ impl<C: LlmClient> Agent<C> {
                 )
                 .await
             {
-                TurnOutcome::Aborted => {
+                TurnOutcome::Aborted(reason) => {
                     let _ = events.send(AgentEvent::TurnFinished);
-                    return GoalOutcome::Blocked("Goal execution aborted.".to_string());
+                    return GoalOutcome::Blocked(reason);
                 }
                 TurnOutcome::DoomLoop(reason) => {
                     let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
