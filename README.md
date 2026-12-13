@@ -41,6 +41,24 @@ curl -fsSLO https://github.com/nilsers/harness/releases/latest/download/harness-
 shasum -a 256 -c harness-macos-aarch64.tar.gz.sha256
 ```
 
+### Upgrading
+
+`harness` checks for new releases in the background on startup (at most once every 24 hours) and shows a toast notification when an update is available.
+
+To upgrade in place (with SHA-256 checksum verification and atomic binary replacement):
+
+```sh
+harness upgrade
+```
+
+Other upgrade options:
+
+```sh
+harness upgrade --check           # check without installing
+harness upgrade --version 0.2.0   # install a specific release
+harness upgrade --force           # reinstall current version
+```
+
 ### From source
 
 ```sh
@@ -88,6 +106,7 @@ harness --continue
 | `HARNESS_THEME` | `--theme` | TUI theme: `ansi`, `dark`, `light` |
 | `HARNESS_DEBUG` | `--debug` | Enable file-backed debug logging |
 | `HARNESS_DEBUG_LOG` | `--debug-log` | Custom debug log file path |
+| `HARNESS_NO_UPDATE_CHECK` | `--no-update-check` | Disable background startup update check |
 
 Run `harness --help` for the full list of options.
 

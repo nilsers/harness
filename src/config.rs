@@ -56,6 +56,24 @@ impl FromStr for ReasoningEffort {
 #[derive(Debug, Clone, Subcommand)]
 pub enum SubCommand {
     Run(RunArgs),
+    /// Check for and install the latest harness release from GitHub
+    #[command(visible_alias = "update")]
+    Upgrade(UpgradeArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct UpgradeArgs {
+    /// Only check whether a newer version is available without installing
+    #[arg(long, default_value_t = false)]
+    pub check: bool,
+
+    /// Install a specific version (e.g. 0.2.0) instead of latest
+    #[arg(long)]
+    pub version: Option<String>,
+
+    /// Reinstall even if already on the target version
+    #[arg(long, default_value_t = false)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -154,6 +172,10 @@ pub struct Config {
 
     #[arg(long, env = "HARNESS_DEBUG_LOG")]
     pub debug_log: Option<PathBuf>,
+
+    /// Disable the background startup check for newer releases
+    #[arg(long, env = "HARNESS_NO_UPDATE_CHECK", default_value_t = false)]
+    pub no_update_check: bool,
 }
 
 impl Config {
@@ -328,6 +350,7 @@ mod tests {
             rename: None,
             debug: false,
             debug_log: None,
+            no_update_check: false,
         };
         let prompt = cfg.resolved_system_prompt();
         assert!(!prompt.contains("# Rules"));
@@ -392,5 +415,31 @@ mod tests {
             custom_cfg.resolved_debug_log_path(),
             Some(PathBuf::from("/tmp/my-harness.log"))
         );
+    }
+
+    #[test]
+    fn parses_upgrade_subcommand_and_no_update_check_flag() {
+        let default_cfg = Config::parse_from(["harness"]);
+        assert!(!default_cfg.no_update_check);
+
+        let no_check_cfg = Config::parse_from(["harness", "--no-update-check"]);
+        assert!(no_check_cfg.no_update_check);
+
+        let upgrade_cfg = Config::parse_from([
+            "harness",
+            "update",
+            "--check",
+            "--version",
+            "0.2.0",
+            "--force",
+        ]);
+        match upgrade_cfg.command {
+            Some(SubCommand::Upgrade(args)) => {
+                assert!(args.check);
+                assert_eq!(args.version.as_deref(), Some("0.2.0"));
+                assert!(args.force);
+            }
+            other => panic!("Expected Upgrade subcommand, got {other:?}"),
+        }
     }
 }

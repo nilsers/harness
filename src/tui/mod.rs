@@ -57,6 +57,7 @@ pub struct TuiOptions {
     pub base_url: String,
     pub initial_session: Option<Session>,
     pub theme: Theme,
+    pub check_for_updates: bool,
 }
 
 struct TerminalGuard {
@@ -140,6 +141,18 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     let agent = Arc::new(Mutex::new(agent));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let mut active_task: Option<JoinHandle<()>> = None;
+
+    let mut update_rx = if opts.check_for_updates {
+        let (tx, rx) = mpsc::channel::<crate::upgrade::SemVer>(1);
+        tokio::spawn(async move {
+            if let Some(latest) = crate::upgrade::check_for_update_background().await {
+                let _ = tx.send(latest).await;
+            }
+        });
+        Some(rx)
+    } else {
+        None
+    };
 
     let mut term_events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -235,6 +248,24 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                     }
                 }
                 needs_redraw = true;
+            }
+            maybe_update = async {
+                match update_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                update_rx = None;
+                if let Some(latest) = maybe_update {
+                    app.show_toast(
+                        format!(
+                            "Update available: v{latest} (current v{}) — run `harness upgrade`",
+                            env!("CARGO_PKG_VERSION")
+                        ),
+                        ToastLevel::Info,
+                    );
+                    needs_redraw = true;
+                }
             }
             _ = tick.tick() => {
                 if app.expire_toast() {

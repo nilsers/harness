@@ -13,6 +13,7 @@ mod theme;
 mod tool;
 mod tui;
 mod ui;
+mod upgrade;
 
 use anyhow::Result;
 use clap::Parser;
@@ -53,6 +54,32 @@ async fn main() -> Result<()> {
                 actual_path.display()
             ),
         );
+    }
+
+    if let Some(SubCommand::Upgrade(ref upgrade_args)) = config.command {
+        match upgrade::run_upgrade(
+            upgrade_args.check,
+            upgrade_args.version.as_deref(),
+            upgrade_args.force,
+        )
+        .await?
+        {
+            upgrade::UpgradeOutcome::AlreadyUpToDate { current, latest } => {
+                println!("harness v{current} is already up to date (latest: v{latest}).");
+            }
+            upgrade::UpgradeOutcome::UpdateAvailable { current, latest } => {
+                println!(
+                    "Update available: v{latest} (current: v{current}). Run `harness upgrade` to install."
+                );
+            }
+            upgrade::UpgradeOutcome::Upgraded { from, to, exe_path } => {
+                println!(
+                    "Upgraded harness from v{from} to v{to} ({}).",
+                    exe_path.display()
+                );
+            }
+        }
+        return Ok(());
     }
 
     if let Some(SubCommand::Run(ref run_args)) = config.command {
@@ -239,6 +266,7 @@ async fn main() -> Result<()> {
             base_url,
             initial_session,
             theme: config.theme,
+            check_for_updates: !config.no_update_check,
         },
     )
     .await
