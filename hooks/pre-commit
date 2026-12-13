@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# pre-commit: run fmt + clippy before each commit
+set -euo pipefail
+
+echo "pre-commit: running cargo fmt --check ..."
+if ! cargo fmt --check; then
+    echo "ERROR: cargo fmt --check failed. Run 'cargo fmt' and stage the changes."
+    exit 1
+fi
+
+echo "pre-commit: running cargo clippy --all-targets -- -D warnings ..."
+if ! cargo clippy --all-targets -- -D warnings; then
+    echo "ERROR: cargo clippy --all-targets -- -D warnings failed. Fix the warnings."
+    exit 1
+fi
+
+echo "pre-commit: all checks passed."
+exit 0

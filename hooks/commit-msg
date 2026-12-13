@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Enforce Conventional Commits with Semver-aware breaking-change validation
+# Usage: git commit -m "type(scope): description"
+
+MSG_FILE="$1"
+MSG=$(head -1 "$MSG_FILE")
+
+# Strip leading/trailing whitespace
+MSG=$(echo "$MSG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+
+# Allow empty message (merge commits, etc.)
+if [ -z "$MSG" ]; then
+  exit 0
+fi
+
+# Conventional Commits pattern (with optional breaking-change marker !)
+# type(scope)!: description  OR  type!: description  OR  type(scope): description
+PATTERN="^(feat|fix|chore|docs|refactor|style|test|perf|ci|build|revert)(\([a-zA-Z0-9_-]+\))?!?:[[:space:]].+$"
+
+if ! echo "$MSG" | grep -Eq "$PATTERN"; then
+  echo "ERROR: Commit message does not follow Conventional Commits format."
+  echo ""
+  echo "  Format: type(scope): description"
+  echo "  Types:  feat | fix | chore | docs | refactor | style | test | perf | ci | build | revert"
+  echo ""
+  echo "  Examples:"
+  echo "    feat(tui): add search overlay"
+  echo "    fix(agent): handle empty tool responses"
+  echo "    docs: update README"
+  echo ""
+  echo "  Your message: $MSG"
+  exit 1
+fi
+
+# Extract type, optional scope, and breaking-change flag
+TYPE=$(echo "$MSG" | sed -E 's/^(feat|fix|chore|docs|refactor|style|test|perf|ci|build|revert)(\([a-zA-Z0-9_-]+\))?!?:.*/\1/')
+HAS_BANG=$(echo "$MSG" | grep -oE '^[a-z]+(\([a-zA-Z0-9_-]+\))?!?:' | grep -c '!')
+
+# Read full commit body for BREAKING CHANGE: marker
+BODY=""
+if [ -f "$MSG_FILE" ]; then
+  BODY=$(tail -n +2 "$MSG_FILE")
+fi
+HAS_BREAKING_BODY=$(echo "$BODY" | grep -c "^BREAKING CHANGE:")
+
+# Determine if this is a breaking change
+IS_BREAKING=0
+if [ "$HAS_BANG" -gt 0 ] || [ "$HAS_BREAKING_BODY" -gt 0 ]; then
+  IS_BREAKING=1
+fi
+
+# Breaking changes must use feat or fix (not chore, docs, refactor, etc.)
+if [ "$IS_BREAKING" -eq 1 ]; then
+  if [ "$TYPE" != "feat" ] && [ "$TYPE" != "fix" ]; then
+    echo "ERROR: Breaking change detected but type is '$TYPE'."
+    echo ""
+    echo "  Breaking changes require type 'feat' or 'fix' (e.g., feat(api)!: ...)."
+    echo "  Types like chore, docs, refactor, style, test, perf, ci, build, revert"
+    echo "  must not introduce breaking changes."
+    echo ""
+    echo "  Your message: $MSG"
+    exit 1
+  fi
+fi
+
+exit 0
