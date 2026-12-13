@@ -14,8 +14,9 @@ use crate::theme::Palette;
 use crate::tui::{matching_slash_commands, AgentStatus, App, ToastLevel};
 
 use overlays::{
-    render_approval_modal, render_model_selection, render_session_selection,
-    render_session_sidebar, render_slash_autocomplete, render_system_prompt_modal,
+    render_approval_modal, render_effort_selection, render_model_selection,
+    render_session_selection, render_session_sidebar, render_slash_autocomplete,
+    render_system_prompt_modal,
 };
 use transcript::render_transcript;
 
@@ -83,6 +84,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     if app.pending_approval.is_none()
         && app.session_selection.is_none()
         && app.model_selection.is_none()
+        && app.effort_selection.is_none()
         && !app.show_system_prompt_modal
         && !app.search.active
         && app.rename_mode.is_none()
@@ -102,6 +104,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         if app.pending_approval.is_none()
             && app.session_selection.is_none()
             && app.model_selection.is_none()
+            && app.effort_selection.is_none()
             && !app.show_system_prompt_modal
         {
             render_toast(
@@ -115,6 +118,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         }
     }
 
+    if let Some(ref sel) = app.effort_selection {
+        render_effort_selection(frame, area, sel, palette);
+    }
     if let Some(ref mut sel) = app.model_selection {
         render_model_selection(frame, area, sel, palette);
     }
@@ -619,6 +625,7 @@ fn render_input(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         && app.session_selection.is_none()
         && app.session_sidebar.is_none()
         && app.model_selection.is_none()
+        && app.effort_selection.is_none()
         && !app.show_system_prompt_modal
         && !app.search.active
         && chunks[1].width > 0
@@ -655,7 +662,11 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         "Expand"
     };
 
-    if app.model_selection.is_some() {
+    if app.effort_selection.is_some() {
+        push_shortcut(&mut spans, " j/k ", "Navigate", Some(palette.blue));
+        push_shortcut(&mut spans, " Enter ", "Set Effort", Some(palette.green));
+        push_shortcut(&mut spans, " Esc ", "Close", None);
+    } else if app.model_selection.is_some() {
         push_shortcut(&mut spans, " j/k ", "Navigate", Some(palette.cyan));
         push_shortcut(&mut spans, " Enter ", "Select Model", Some(palette.green));
         push_shortcut(&mut spans, " / ", "Filter", None);

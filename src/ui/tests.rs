@@ -1209,3 +1209,28 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
     assert!(filtered.contains("llama-3.3-70b"));
     assert!(!filtered.contains("gpt-4o"));
 }
+
+#[test]
+fn renders_effort_selection_modal_with_preselected_active_level() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.reasoning_effort = Some(crate::config::ReasoningEffort::Medium);
+    let sel = crate::tui::EffortSelection::new(app.reasoning_effort);
+    assert_eq!(sel.selected_index, 4); // default, none, minimal, low, medium
+    app.effort_selection = Some(sel);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Reasoning Effort"), "modal:\n{rendered}");
+    assert!(rendered.contains("medium"), "medium:\n{rendered}");
+    assert!(rendered.contains("(active)"), "active:\n{rendered}");
+    assert!(rendered.contains("Set Effort"), "footer:\n{rendered}");
+}

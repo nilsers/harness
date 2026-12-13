@@ -105,14 +105,6 @@ impl OpenAiClient {
         self.model.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    #[cfg(test)]
-    pub(super) fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
-        *self
-            .reasoning_effort
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = effort;
-    }
-
     fn post_completions(&self, payload: &ChatCompletionRequest) -> reqwest::RequestBuilder {
         let url = format!("{}/chat/completions", self.base_url);
         let mut req = self.http.post(url).json(payload);
@@ -132,6 +124,13 @@ impl LlmClient for OpenAiClient {
             .reasoning_effort
             .read()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = effort;
     }
 
     fn set_model(&self, model: String) {

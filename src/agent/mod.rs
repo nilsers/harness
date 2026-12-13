@@ -236,6 +236,10 @@ impl<C: LlmClient> Agent<C> {
         self.client.reasoning_effort()
     }
 
+    pub fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
+        self.client.set_reasoning_effort(effort);
+    }
+
     pub fn set_model(&self, model: String) {
         self.client.set_model(model);
     }

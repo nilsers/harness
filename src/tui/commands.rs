@@ -3,11 +3,14 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode};
+use crate::config::ReasoningEffort;
 use crate::llm::LlmClient;
 use crate::session::{Session, TranscriptItem};
 
 use super::clipboard::CopyTarget;
-use super::state::{AgentStatus, App, ModelSelection, SessionSelection, ToastLevel};
+use super::state::{
+    AgentStatus, App, EffortSelection, ModelSelection, SessionSelection, ToastLevel,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandSpec {
@@ -40,6 +43,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/model",
         args: "[name]",
         description: "Select or switch the active LLM model",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/effort",
+        args: "[default|none|minimal|low|medium|high]",
+        description: "Select or set reasoning effort level",
         takes_args: false,
     },
     SlashCommandSpec {
@@ -268,6 +277,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 app.model = target.to_string();
                 app.session.model = target.to_string();
                 app.session_dirty = true;
+                app.persist_model_pref(target);
                 app.show_toast(format!("Model: {target}"), ToastLevel::Success);
                 return;
             }
@@ -283,6 +293,31 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                     app.push_transcript(TranscriptItem::Error(format!(
                         "Failed to fetch models: {err:#}"
                     )));
+                    app.scroll_to_bottom();
+                }
+            }
+        }
+        "/effort" => {
+            let target = rest.trim().to_ascii_lowercase();
+            if target.is_empty() {
+                app.effort_selection = Some(EffortSelection::new(app.reasoning_effort));
+                return;
+            }
+            let parsed = if matches!(target.as_str(), "default" | "auto" | "unset") {
+                Ok(None)
+            } else {
+                target.parse::<ReasoningEffort>().map(Some)
+            };
+            match parsed {
+                Ok(effort) => {
+                    agent.lock().await.set_reasoning_effort(effort);
+                    app.reasoning_effort = effort;
+                    app.persist_effort_pref(effort);
+                    let label = effort.map(|e| e.as_str()).unwrap_or("default");
+                    app.show_toast(format!("Reasoning effort: {label}"), ToastLevel::Success);
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(err));
                     app.scroll_to_bottom();
                 }
             }

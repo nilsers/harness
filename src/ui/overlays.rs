@@ -9,9 +9,87 @@ use ratatui::Frame;
 use crate::session::format_relative_age;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
-use crate::tui::{App, ModelSelection, SessionSelection, SlashCommandSpec};
+use crate::tui::{
+    App, EffortSelection, ModelSelection, SessionSelection, SlashCommandSpec, EFFORT_OPTIONS,
+};
 
 use super::{badge_style, format_compact_tokens, muted_style};
+
+pub(super) fn render_effort_selection(
+    frame: &mut Frame,
+    area: Rect,
+    sel: &EffortSelection,
+    palette: &Palette,
+) {
+    let popup_w = 60u16.min(area.width.saturating_sub(4)).max(24);
+    let popup_h = (EFFORT_OPTIONS.len() as u16 + 4).min(area.height);
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(popup_w) / 2,
+        y: area.y + area.height.saturating_sub(popup_h) / 2,
+        width: popup_w,
+        height: popup_h,
+    };
+    frame.render_widget(Clear, popup);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(palette.blue)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(" Reasoning Effort ");
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(1), Constraint::Length(1)])
+        .split(inner);
+
+    let mut lines = Vec::with_capacity(EFFORT_OPTIONS.len());
+    for (idx, (effort, name, desc)) in EFFORT_OPTIONS.iter().enumerate() {
+        let is_selected = idx == sel.selected_index;
+        let is_current = *effort == sel.current_effort;
+        let marker = if is_selected {
+            "▸"
+        } else if is_current {
+            "*"
+        } else {
+            " "
+        };
+        let active_tag = if is_current { " (active)" } else { "" };
+        if is_selected {
+            lines.push(Line::from(Span::styled(
+                format!("{marker} {:<8} {desc}{active_tag}", name),
+                badge_style(palette.blue),
+            )));
+        } else {
+            let name_style = if is_current {
+                Style::default()
+                    .fg(palette.green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().add_modifier(Modifier::BOLD)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{marker} {:<8} ", name), name_style),
+                Span::styled(format!("{desc}{active_tag}"), muted_style()),
+            ]));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), sections[0]);
+
+    let footer = Line::from(vec![
+        Span::styled(" j/k ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Nav  ", muted_style()),
+        Span::styled(" Enter ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Select  ", muted_style()),
+        Span::styled(" Esc ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Close", muted_style()),
+    ]);
+    frame.render_widget(Paragraph::new(footer), sections[1]);
+}
 
 pub(super) fn render_model_selection(
     frame: &mut Frame,

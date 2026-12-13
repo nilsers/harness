@@ -5,6 +5,7 @@ mod guardrails;
 mod llm;
 mod markdown;
 mod plan;
+mod prefs;
 mod session;
 mod theme;
 mod tool;
@@ -21,6 +22,7 @@ use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
 use crate::config::{Config, DEFAULT_OPENAI_MODEL};
 use crate::goal::GoalOutcome;
 use crate::llm::{LlmClient, OpenAiClient};
+use crate::prefs::PrefsStore;
 use crate::session::{format_relative_age, SessionStore};
 
 #[tokio::main]
@@ -79,13 +81,23 @@ async fn main() -> Result<()> {
     };
 
     let base_url = config.resolved_base_url();
+    let prefs_store = PrefsStore::global().ok();
+    let saved_prefs = prefs_store
+        .as_ref()
+        .and_then(|s| s.load().ok())
+        .unwrap_or_default();
+
     let model = match config.explicit_model() {
         Some(m) => m,
-        None if config.mlx => {
-            OpenAiClient::fetch_first_model(&base_url, config.api_key.as_deref()).await?
-        }
-        None => DEFAULT_OPENAI_MODEL.to_string(),
+        None => match saved_prefs.model_for(&base_url) {
+            Some(saved) => saved.to_string(),
+            None if config.mlx => {
+                OpenAiClient::fetch_first_model(&base_url, config.api_key.as_deref()).await?
+            }
+            None => DEFAULT_OPENAI_MODEL.to_string(),
+        },
     };
+    let reasoning_effort = config.reasoning_effort.or(saved_prefs.reasoning_effort);
 
     let mode = SharedExecutionMode::new(if config.auto_approve() {
         ExecutionMode::Auto
@@ -95,10 +107,10 @@ async fn main() -> Result<()> {
     let workdir_display = workdir.display().to_string();
 
     let client = Arc::new(OpenAiClient::new(
-        base_url,
+        base_url.clone(),
         config.api_key.clone(),
         model.clone(),
-        config.reasoning_effort,
+        reasoning_effort,
     ));
     let mut agent = Agent::new(client, &config, mode);
     if let Some(ref session) = initial_session {
@@ -134,6 +146,8 @@ async fn main() -> Result<()> {
             compact_tokens: config.compact_tokens,
             compact_message_count: config.compact_message_count,
             session_store,
+            prefs_store,
+            base_url,
             initial_session,
             theme: config.theme,
         },

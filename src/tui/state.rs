@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 use crate::agent::{ApprovalDecision, ExecutionMode};
 use crate::config::ReasoningEffort;
 use crate::llm::{Message, Usage};
+use crate::prefs::PrefsStore;
 use crate::session::{unix_now, Session, SessionStore, SessionSummary, TranscriptItem};
 use crate::theme::{Palette, Theme};
 use crate::tool::ToolKind;
@@ -95,6 +96,47 @@ pub struct SearchState {
     pub match_rows: Vec<usize>,
     /// Currently focused index into `match_rows`.
     pub current_match: usize,
+}
+
+/// All selectable reasoning effort options (ordered from server default through highest).
+pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
+    (None, "default", "Server default (omit reasoning_effort)"),
+    (Some(ReasoningEffort::None), "none", "Disable reasoning"),
+    (
+        Some(ReasoningEffort::Minimal),
+        "minimal",
+        "Lightest reasoning budget",
+    ),
+    (Some(ReasoningEffort::Low), "low", "Fast, brief reasoning"),
+    (
+        Some(ReasoningEffort::Medium),
+        "medium",
+        "Balanced reasoning depth",
+    ),
+    (
+        Some(ReasoningEffort::High),
+        "high",
+        "Deepest reasoning budget",
+    ),
+];
+
+/// Interactive reasoning effort selector for `/effort`.
+pub struct EffortSelection {
+    pub selected_index: usize,
+    pub current_effort: Option<ReasoningEffort>,
+}
+
+impl EffortSelection {
+    pub fn new(current_effort: Option<ReasoningEffort>) -> Self {
+        let selected_index = EFFORT_OPTIONS
+            .iter()
+            .position(|(opt, _, _)| *opt == current_effort)
+            .unwrap_or(0);
+        Self {
+            selected_index,
+            current_effort,
+        }
+    }
 }
 
 /// Interactive model list for `/model`.
@@ -274,6 +316,8 @@ pub struct App {
     pub pre_plan_mode: ExecutionMode,
     pub session: Session,
     pub session_store: Option<SessionStore>,
+    pub prefs_store: Option<PrefsStore>,
+    pub base_url: String,
     pub session_dirty: bool,
     pub transcript: Vec<TranscriptItem>,
     pub transcript_timestamps: Vec<u64>,
@@ -313,6 +357,7 @@ pub struct App {
     pub session_selection: Option<SessionSelection>,
     pub session_sidebar: Option<SessionSelection>,
     pub model_selection: Option<ModelSelection>,
+    pub effort_selection: Option<EffortSelection>,
     pub active_goal: Option<ActiveGoal>,
     pub max_goal_iterations: usize,
     pub compact_tokens: u64,
@@ -359,6 +404,8 @@ impl App {
             pre_plan_mode: mode,
             session,
             session_store: None,
+            prefs_store: None,
+            base_url: String::new(),
             session_dirty: false,
             transcript: Vec::new(),
             transcript_timestamps: Vec::new(),
@@ -393,6 +440,7 @@ impl App {
             session_selection: None,
             session_sidebar: None,
             model_selection: None,
+            effort_selection: None,
             active_goal: None,
             max_goal_iterations: 30,
             compact_tokens: 96_000,
@@ -592,6 +640,26 @@ impl App {
             format!("Exited Plan Mode — restored {mode_label}"),
             ToastLevel::Info,
         );
+    }
+
+    pub(super) fn persist_model_pref(&self, model: &str) {
+        let Some(ref store) = self.prefs_store else {
+            return;
+        };
+        let mut prefs = store.load().unwrap_or_default();
+        if !self.base_url.is_empty() {
+            prefs.set_model(&self.base_url, model.to_string());
+        }
+        let _ = store.save(&prefs);
+    }
+
+    pub(super) fn persist_effort_pref(&self, effort: Option<ReasoningEffort>) {
+        let Some(ref store) = self.prefs_store else {
+            return;
+        };
+        let mut prefs = store.load().unwrap_or_default();
+        prefs.reasoning_effort = effort;
+        let _ = store.save(&prefs);
     }
 
     pub(super) fn persist_session(&mut self, messages: Vec<Message>) {

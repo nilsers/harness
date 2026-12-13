@@ -25,6 +25,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode};
 use crate::llm::LlmClient;
+use crate::prefs::PrefsStore;
 pub use crate::session::TranscriptItem;
 use crate::session::{Session, SessionStore};
 use crate::theme::Theme;
@@ -36,7 +37,8 @@ use events::{dispatch_user_prompt, handle_agent_event, handle_key_event, handle_
 pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
 pub use state::{
-    AgentStatus, App, ModelSelection, ScrollState, SessionSelection, ToastLevel, TranscriptCache,
+    AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection, ToastLevel,
+    TranscriptCache, EFFORT_OPTIONS,
 };
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
@@ -50,6 +52,8 @@ pub struct TuiOptions {
     pub compact_tokens: u64,
     pub compact_message_count: usize,
     pub session_store: Option<SessionStore>,
+    pub prefs_store: Option<PrefsStore>,
+    pub base_url: String,
     pub initial_session: Option<Session>,
     pub theme: Theme,
 }
@@ -118,6 +122,8 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     app.compact_tokens = opts.compact_tokens;
     app.compact_message_count = opts.compact_message_count;
     app.session_store = opts.session_store;
+    app.prefs_store = opts.prefs_store;
+    app.base_url = opts.base_url;
     if let Some(session) = opts.initial_session {
         app.apply_loaded_session(session);
     }
@@ -168,6 +174,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
                         if app.pending_approval.is_none()
                             && app.session_selection.is_none()
                             && app.model_selection.is_none()
+                            && app.effort_selection.is_none()
                             && !app.show_system_prompt_modal
                         {
                             if app.search.active {

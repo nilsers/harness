@@ -81,12 +81,24 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
+    if app.effort_selection.is_some() {
+        if let Some(chosen_effort) = handle_effort_picker_key(&mut app.effort_selection, key) {
+            agent.lock().await.set_reasoning_effort(chosen_effort);
+            app.reasoning_effort = chosen_effort;
+            app.persist_effort_pref(chosen_effort);
+            let label = chosen_effort.map(|e| e.as_str()).unwrap_or("default");
+            app.show_toast(format!("Reasoning effort: {label}"), ToastLevel::Success);
+        }
+        return;
+    }
+
     if app.model_selection.is_some() {
         if let Some(chosen_model) = handle_model_picker_key(&mut app.model_selection, key) {
             agent.lock().await.set_model(chosen_model.clone());
             app.model = chosen_model.clone();
             app.session.model = chosen_model.clone();
             app.session_dirty = true;
+            app.persist_model_pref(&chosen_model);
             app.show_toast(format!("Model: {chosen_model}"), ToastLevel::Success);
         }
         return;
@@ -563,6 +575,38 @@ fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<usize> {
             }
             _ => None,
         })
+}
+
+fn handle_effort_picker_key(
+    picker: &mut Option<super::state::EffortSelection>,
+    key: KeyEvent,
+) -> Option<Option<crate::config::ReasoningEffort>> {
+    let sel = picker.as_mut()?;
+    let total = super::state::EFFORT_OPTIONS.len();
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            sel.selected_index = sel.selected_index.saturating_sub(1);
+            None
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if sel.selected_index + 1 < total {
+                sel.selected_index += 1;
+            }
+            None
+        }
+        KeyCode::Enter => {
+            let chosen = super::state::EFFORT_OPTIONS
+                .get(sel.selected_index)
+                .map(|(effort, _, _)| *effort);
+            *picker = None;
+            chosen
+        }
+        KeyCode::Esc => {
+            *picker = None;
+            None
+        }
+        _ => None,
+    }
 }
 
 fn handle_model_picker_key(
