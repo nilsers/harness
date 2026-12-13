@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `/upgrade` slash command to check for newer harness versions [#746e182]
+
 ## [0.3.1] – 2026-12-13
 
 ### Changed
