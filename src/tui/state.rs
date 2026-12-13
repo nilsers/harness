@@ -421,7 +421,7 @@ impl App {
             effort_selection: None,
             active_goal: None,
             max_goal_iterations: 30,
-            compact_tokens: 96_000,
+            compact_tokens: 157_286,
             compact_message_count: 24,
             prompt_tokens: 0,
             completion_tokens: 0,

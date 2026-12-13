@@ -242,15 +242,15 @@ fn fallback_trim_messages(
 fn build_compaction_request_prompt(mode: CompactionMode<'_>) -> String {
     match mode {
         CompactionMode::BetweenTurns => {
-            "Summarize the conversation so far concisely (key decisions, files touched, \
-             current state, and open items) so we can continue seamlessly. Do NOT call any tools."
+            "Summarize the conversation so far in three parts: (1) what we are doing, \
+             (2) current status (completed work, relevant files/state), and (3) what to do next. \
+             Do NOT call any tools."
                 .to_string()
         }
         CompactionMode::MidTurnInteractive { user_input } => format!(
-            "Context is getting long mid-task. Summarize your progress so far on the current request:\n\
+            "Context is getting long mid-task. Summarize your progress on the current request in three parts:\n\
              Original request: {user_input}\n\n\
-             Provide a concise bullet list of: (1) what is already completed, \
-             (2) relevant files/state/latest tool findings, and (3) exact next steps remaining to finish the request. \
+             (1) What we are doing, (2) current status (completed work, relevant files/state), and (3) what to do next. \
              Do NOT call any tools."
         ),
         CompactionMode::GoalBetweenIterations { objective }

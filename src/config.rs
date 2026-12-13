@@ -125,7 +125,7 @@ pub struct Config {
     #[arg(long, default_value_t = 30)]
     pub max_goal_iterations: usize,
 
-    #[arg(long, default_value_t = 96_000)]
+    #[arg(long, default_value_t = 157_286)]
     pub compact_tokens: u64,
 
     #[arg(long, default_value_t = 24)]
@@ -318,7 +318,7 @@ mod tests {
             goal: None,
             verify: None,
             max_goal_iterations: 30,
-            compact_tokens: 96_000,
+            compact_tokens: 157_286,
             compact_message_count: 24,
             max_tokens: None,
             continue_session: false,
