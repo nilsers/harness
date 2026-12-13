@@ -420,7 +420,8 @@ async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::ReasoningDelta(_)
             | AgentEvent::ToolOutputChunk(_)
             | AgentEvent::UsageUpdated(_)
-            | AgentEvent::AutoApproveChanged(_) => {}
+            | AgentEvent::AutoApproveChanged(_)
+            | AgentEvent::Message(_) => {}
         }
     }
 

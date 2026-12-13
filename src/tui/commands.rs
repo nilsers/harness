@@ -7,6 +7,7 @@ use crate::config::ReasoningEffort;
 use crate::debug_log;
 use crate::llm::LlmClient;
 use crate::session::{Session, TranscriptItem};
+use crate::upgrade::fetch_latest_version;
 
 use super::clipboard::CopyTarget;
 use super::state::{
@@ -110,6 +111,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/stats",
         args: "",
         description: "Show message count and token usage",
+        takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/upgrade",
+        args: "",
+        description: "Check for newer versions",
         takes_args: false,
     },
     SlashCommandSpec {
@@ -550,6 +557,35 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 app.push_transcript(TranscriptItem::System(msg));
             }
             app.scroll_to_bottom();
+        }
+        "/upgrade" => {
+            app.set_status(AgentStatus::Thinking);
+            let tx_clone = event_tx.clone();
+            let handle = tokio::spawn(async move {
+                let result = fetch_latest_version(4).await;
+                match result {
+                    Ok(latest) => {
+                        let current = crate::upgrade::SemVer::current();
+                        if latest > current {
+                            let _ = tx_clone.send(AgentEvent::Message(format!(
+                                "Update available: v{latest} (current v{current}).
+Run `harness upgrade` to install."
+                            )));
+                        } else {
+                            let _ = tx_clone.send(AgentEvent::Message(format!(
+                                "You are up to date — v{current} is the latest."
+                            )));
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx_clone.send(AgentEvent::Message(format!(
+                            "Failed to check for updates: {err:#}"
+                        )));
+                    }
+                }
+                let _ = tx_clone.send(AgentEvent::TurnFinished);
+            });
+            *active_task = Some(handle);
         }
         other => {
             app.transcript.push(TranscriptItem::Error(format!(

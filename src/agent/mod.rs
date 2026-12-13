@@ -128,6 +128,7 @@ pub enum AgentEvent {
     GoalVerifying,
     GoalCompleted(String),
     GoalBlocked(String),
+    Message(String),
     TurnFinished,
     Error(String),
 }

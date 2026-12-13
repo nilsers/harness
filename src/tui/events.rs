@@ -1021,6 +1021,10 @@ pub(super) fn handle_agent_event(
             app.push_transcript(TranscriptItem::Error(format!("Goal blocked: {reason}")));
             app.mark_unread_if_manual();
         }
+        AgentEvent::Message(text) => {
+            app.push_transcript(TranscriptItem::System(text));
+            app.mark_unread_if_manual();
+        }
         AgentEvent::TurnFinished => {
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
