@@ -43,6 +43,7 @@ fn renders_idle_transcript_and_tool_output() {
             stdout: "hi\n".to_string(),
             stderr: String::new(),
         },
+        summary: None,
         duration_ms: None,
     });
     app.transcript
@@ -320,6 +321,7 @@ fn uses_only_terminal_theme_colors() {
             stdout: "hi\n".to_string(),
             stderr: "warn\n".to_string(),
         },
+        summary: None,
         duration_ms: None,
     });
     app.selection = Some(MouseSelection {
@@ -569,6 +571,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
             stdout: long_stdout,
             stderr: String::new(),
         },
+        summary: None,
         duration_ms: Some(1_500),
     });
 
@@ -1252,4 +1255,90 @@ fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
     }
     // Row 3 is the unshaded blank separator after the user band.
     assert_eq!(buf[(0, 3)].bg, Color::Reset);
+}
+
+#[test]
+fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolKind::Bash,
+        command: "cargo test 2>&1".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout:
+                "Compiling ring v0.17.14\ntest a ... ok\ntest result: ok. 104 passed; 0 failed\n"
+                    .to_string(),
+            stderr: String::new(),
+        },
+        summary: Some(
+            "[cargo-test] PASS: 104 passed, 0 failed, 0 ignored (1 suite(s))".to_string(),
+        ),
+        duration_ms: Some(5_000),
+    });
+
+    let backend = TestBackend::new(90, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    // Collapsed: shows 1-line summary + raw line count hint, hides `Compiling ring`
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let collapsed = buffer_to_string(&terminal);
+    assert!(
+        collapsed.contains("[cargo-test] PASS: 104 passed, 0 failed, 0 ignored (1 suite(s))"),
+        "collapsed:\n{collapsed}"
+    );
+    assert!(collapsed.contains("3 raw lines"), "collapsed:\n{collapsed}");
+    assert!(
+        !collapsed.contains("Compiling ring"),
+        "collapsed should hide raw compiler noise:\n{collapsed}"
+    );
+
+    // Expanded: shows full raw output
+    app.expand_details = true;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let expanded = buffer_to_string(&terminal);
+    assert!(
+        expanded.contains("Compiling ring v0.17.14"),
+        "expanded:\n{expanded}"
+    );
+    assert!(
+        expanded.contains("test result: ok. 104 passed"),
+        "expanded:\n{expanded}"
+    );
+}
+
+#[test]
+fn debug_mode_badge_renders_in_status_footer_and_slash_autocomplete() {
+    assert!(crate::tui::matching_slash_commands("/de")
+        .iter()
+        .any(|c| c.name == "/debug"));
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.debug_mode = true;
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("(auto) (debug)"),
+        "expected debug mode tag in footer:\n{rendered}"
+    );
 }

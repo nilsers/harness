@@ -25,6 +25,8 @@ pub enum TranscriptItem {
         command: String,
         output: ToolOutput,
         #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
         duration_ms: Option<u64>,
     },
     ToolDeclined {

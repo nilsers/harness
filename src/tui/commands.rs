@@ -4,6 +4,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode};
 use crate::config::ReasoningEffort;
+use crate::debug_log;
 use crate::llm::LlmClient;
 use crate::session::{Session, TranscriptItem};
 
@@ -100,6 +101,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/debug",
+        args: "[on|off|<path>]",
+        description: "Toggle verbose debug logging to a file",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/stats",
         args: "",
         description: "Show message count and token usage",
@@ -143,9 +150,77 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
 
     match cmd.as_str() {
         "/help" => {
-            let help = "Commands:\n  /plan [on|off|<task>]  — Enter/exit Plan Mode (read-only research)\n  /execute [notes]     — Exit Plan Mode and implement the plan\n  /goal <objective>    — Run autonomous goal mode\n  /sessions            — Toggle recent sessions sidebar (Ctrl+S)\n  /resume [id]         — List or resume saved sessions\n  /new                 — Start a new session\n  /rename <title>      — Rename current session\n  /clear               — Clear conversation history\n  /compact             — Compact conversation history\n  /copy [code|tool|all]— Copy response, code block, tool output, or transcript\n  /auto                — Toggle auto-approve (Ctrl+A)\n  /stats               — Show message count and token usage\n  /quit, /exit         — Quit harness\nShortcuts: Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Tab complete".to_string();
+            let help = "Commands:\n  /plan [on|off|<task>]  — Enter/exit Plan Mode (read-only research)\n  /execute [notes]     — Exit Plan Mode and implement the plan\n  /goal <objective>    — Run autonomous goal mode\n  /debug [on|off|<path>] — Toggle verbose debug logging to a file\n  /sessions            — Toggle recent sessions sidebar (Ctrl+S)\n  /resume [id]         — List or resume saved sessions\n  /new                 — Start a new session\n  /rename <title>      — Rename current session\n  /clear               — Clear conversation history\n  /compact             — Compact conversation history\n  /copy [code|tool|all]— Copy response, code block, tool output, or transcript\n  /auto                — Toggle auto-approve (Ctrl+A)\n  /stats               — Show message count and token usage\n  /quit, /exit         — Quit harness\nShortcuts: Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Tab complete".to_string();
             app.push_transcript(TranscriptItem::System(help));
             app.scroll_to_bottom();
+        }
+        "/debug" => {
+            let arg = rest.trim();
+            let enable_target: Option<Option<std::path::PathBuf>> = if arg.is_empty() {
+                if app.debug_mode {
+                    None
+                } else {
+                    Some(None)
+                }
+            } else if arg.eq_ignore_ascii_case("on") {
+                Some(None)
+            } else if arg.eq_ignore_ascii_case("off") {
+                None
+            } else {
+                let expanded = if let Some(stripped) = arg.strip_prefix("~/") {
+                    std::env::var_os("HOME")
+                        .map(|h| std::path::PathBuf::from(h).join(stripped))
+                        .unwrap_or_else(|| std::path::PathBuf::from(arg))
+                } else {
+                    std::path::PathBuf::from(arg)
+                };
+                Some(Some(expanded))
+            };
+
+            match enable_target {
+                Some(custom_path) => match debug_log::enable(custom_path) {
+                    Ok(path) => {
+                        app.debug_mode = true;
+                        debug_log::log(
+                            "debug",
+                            &format!(
+                                "Debug mode enabled via /debug (model={} mode={:?} workdir={})",
+                                app.model,
+                                app.mode,
+                                app.workdir.display()
+                            ),
+                        );
+                        if !app.system_prompt_text.is_empty() {
+                            debug_log::log_block(
+                                "debug.system_prompt",
+                                "active system prompt",
+                                &app.system_prompt_text,
+                            );
+                        }
+                        let msg = format!("Debug mode ON — logging to {}", path.display());
+                        app.push_transcript(TranscriptItem::System(msg.clone()));
+                        app.scroll_to_bottom();
+                        app.show_toast(msg, ToastLevel::Info);
+                    }
+                    Err(err) => {
+                        app.push_transcript(TranscriptItem::Error(format!(
+                            "Failed to enable debug mode: {err:#}"
+                        )));
+                        app.scroll_to_bottom();
+                    }
+                },
+                None => {
+                    if app.debug_mode {
+                        debug_log::disable();
+                        app.debug_mode = false;
+                        app.push_transcript(TranscriptItem::System("Debug mode OFF.".to_string()));
+                        app.scroll_to_bottom();
+                        app.show_toast("Debug mode OFF", ToastLevel::Info);
+                    } else {
+                        app.show_toast("Debug mode is already OFF", ToastLevel::Info);
+                    }
+                }
+            }
         }
         "/sessions" => {
             app.toggle_session_sidebar();

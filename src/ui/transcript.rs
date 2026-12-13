@@ -427,9 +427,11 @@ fn update_committed_cache(
         let item_expanded = expand_details ^ expanded_overrides.contains(&item_idx);
         let is_collapsible = match item {
             TranscriptItem::Reasoning { .. } => true,
-            TranscriptItem::ToolResult { output, .. } => {
-                output.stdout.lines().count() + output.stderr.lines().count()
-                    > COLLAPSE_TOOL_THRESHOLD
+            TranscriptItem::ToolResult {
+                output, summary, ..
+            } => {
+                let total_lines = output.stdout.lines().count() + output.stderr.lines().count();
+                (summary.is_some() && total_lines > 0) || total_lines > COLLAPSE_TOOL_THRESHOLD
             }
             _ => false,
         };
@@ -738,6 +740,7 @@ fn append_transcript_item(
             kind,
             command,
             output,
+            summary,
             duration_ms,
         } => {
             let status_span = if output.timed_out {
@@ -794,6 +797,31 @@ fn append_transcript_item(
             }
             for l in output.stderr.lines() {
                 output_rows.push((true, l));
+            }
+
+            if !expand_details {
+                if let Some(summary_text) = summary.as_deref() {
+                    let summary_style = if !output.timed_out && output.exit_code == Some(0) {
+                        Style::default().fg(palette.green)
+                    } else {
+                        Style::default().fg(palette.red)
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!("  │ {summary_text}"),
+                        summary_style,
+                    )));
+                    if !output_rows.is_empty() {
+                        let count = output_rows.len();
+                        lines.push(Line::from(Span::styled(
+                            format!("  │ … ({count} raw lines · ↕ Ctrl+E to expand)"),
+                            Style::default()
+                                .fg(palette.cyan)
+                                .add_modifier(Modifier::DIM | Modifier::ITALIC),
+                        )));
+                    }
+                    lines.push(Line::raw(""));
+                    return;
+                }
             }
 
             if output_rows.is_empty() {

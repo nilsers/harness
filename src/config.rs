@@ -185,6 +185,14 @@ pub struct Config {
     /// Expects the form `<id_or_prefix> <new_title>`.
     #[arg(long)]
     pub rename: Option<String>,
+
+    /// Enable verbose debug logging to a file (defaults to ~/.harness/logs/debug-<ts>-<pid>.log).
+    #[arg(long, env = "HARNESS_DEBUG", default_value_t = false)]
+    pub debug: bool,
+
+    /// Custom path for the debug log file (implies --debug).
+    #[arg(long, env = "HARNESS_DEBUG_LOG")]
+    pub debug_log: Option<PathBuf>,
 }
 
 impl Config {
@@ -221,6 +229,17 @@ impl Config {
 
     pub fn streaming_enabled(&self) -> bool {
         !self.no_stream
+    }
+
+    /// Returns the debug log path if `--debug` or `--debug-log` was set.
+    pub fn resolved_debug_log_path(&self) -> Option<PathBuf> {
+        if let Some(ref custom) = self.debug_log {
+            return Some(custom.clone());
+        }
+        if self.debug {
+            return Some(crate::debug_log::default_log_path());
+        }
+        None
     }
 
     pub fn resolved_system_prompt(&self) -> String {
@@ -349,6 +368,8 @@ mod tests {
             sessions: false,
             theme: crate::theme::Theme::Ansi,
             rename: None,
+            debug: false,
+            debug_log: None,
         };
         let prompt = cfg.resolved_system_prompt();
         assert!(!prompt.contains("# Rules"));
@@ -387,5 +408,22 @@ mod tests {
 
         let light_cfg = Config::parse_from(["harness", "--theme", "light"]);
         assert_eq!(light_cfg.theme, crate::theme::Theme::Light);
+    }
+
+    #[test]
+    fn parses_debug_flags() {
+        let default_cfg = Config::parse_from(["harness"]);
+        assert!(!default_cfg.debug);
+        assert_eq!(default_cfg.resolved_debug_log_path(), None);
+
+        let dbg_cfg = Config::parse_from(["harness", "--debug"]);
+        assert!(dbg_cfg.debug);
+        assert!(dbg_cfg.resolved_debug_log_path().is_some());
+
+        let custom_cfg = Config::parse_from(["harness", "--debug-log", "/tmp/my-harness.log"]);
+        assert_eq!(
+            custom_cfg.resolved_debug_log_path(),
+            Some(PathBuf::from("/tmp/my-harness.log"))
+        );
     }
 }

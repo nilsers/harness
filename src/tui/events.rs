@@ -569,9 +569,11 @@ fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<usize> {
         .rev()
         .find_map(|(idx, item)| match item {
             TranscriptItem::Reasoning { .. } => Some(idx),
-            TranscriptItem::ToolResult { output, .. } => {
+            TranscriptItem::ToolResult {
+                output, summary, ..
+            } => {
                 let line_count = output.stdout.lines().count() + output.stderr.lines().count();
-                (line_count > 12).then_some(idx)
+                ((summary.is_some() && line_count > 0) || line_count > 12).then_some(idx)
             }
             _ => None,
         })
@@ -928,6 +930,7 @@ pub(super) fn handle_agent_event(
             kind,
             command,
             output,
+            summary,
         } => {
             let duration_ms = app
                 .tool_started_at
@@ -939,6 +942,7 @@ pub(super) fn handle_agent_event(
                 kind,
                 command,
                 output,
+                summary,
                 duration_ms,
             });
             app.mark_unread_if_manual();

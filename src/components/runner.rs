@@ -3,6 +3,7 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, Result};
 
+use crate::debug_log;
 use crate::tool::{execute_bash_with_options, BashExecOptions};
 
 use super::filters::{apply_filter, FilterSpec};
@@ -27,7 +28,11 @@ pub async fn run_component(
     max_output_bytes: usize,
 ) -> Result<ComponentRunResult> {
     let mut visiting = HashSet::new();
-    run_component_inner(
+    debug_log::log(
+        "component.run",
+        &format!("name={name} extra_args={extra_args:?} raw_mode={raw_mode}"),
+    );
+    let result = run_component_inner(
         registry,
         name,
         extra_args,
@@ -37,7 +42,15 @@ pub async fn run_component(
         max_output_bytes,
         &mut visiting,
     )
-    .await
+    .await;
+    if let Ok(ref res) = result {
+        debug_log::log_block(
+            "component.result",
+            &format!("name={name} exit_code={}", res.exit_code),
+            &res.output,
+        );
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]

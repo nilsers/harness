@@ -1,6 +1,7 @@
 mod agent;
 mod components;
 mod config;
+mod debug_log;
 mod goal;
 mod guardrails;
 mod llm;
@@ -32,6 +33,27 @@ async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
 
     let config = Config::parse();
+
+    if let Some(log_path) = config.resolved_debug_log_path() {
+        let actual_path = debug_log::init(log_path)?;
+        debug_log::log(
+            "startup",
+            &format!(
+                "harness v{} pid={} workdir={} base_url={} mlx={} stream={} confirm={} timeout={}s max_turns={} max_output_bytes={} debug_log={}",
+                env!("CARGO_PKG_VERSION"),
+                std::process::id(),
+                config.resolved_workdir().display(),
+                config.resolved_base_url(),
+                config.mlx,
+                config.streaming_enabled(),
+                config.confirm,
+                config.timeout,
+                config.max_turns,
+                config.max_output_bytes,
+                actual_path.display()
+            ),
+        );
+    }
 
     if let Some(SubCommand::Run(ref run_args)) = config.command {
         let workdir = config.resolved_workdir();
@@ -162,12 +184,30 @@ async fn main() -> Result<()> {
         reasoning_effort,
     ));
     let mut agent = Agent::new(client, &config, mode);
+    if debug_log::is_enabled() {
+        debug_log::log(
+            "startup",
+            &format!(
+                "resolved model={model} reasoning_effort={reasoning_effort:?} mode={:?} resumed_session={}",
+                agent.execution_mode(),
+                initial_session.as_ref().map(|s| s.id.as_str()).unwrap_or("none")
+            ),
+        );
+        debug_log::log_block(
+            "startup.system_prompt",
+            "resolved system prompt",
+            agent.system_prompt_text(),
+        );
+    }
     if let Some(ref session) = initial_session {
         agent.load_messages(session.messages.clone());
         agent.set_cumulative_tokens(session.usage.total_tokens);
     }
 
     if let Some(objective) = config.goal.clone() {
+        if let Some(path) = debug_log::log_path() {
+            println!("[debug] Logging to {}", path.display());
+        }
         let exit_code = run_headless_goal(
             agent,
             &objective,
@@ -296,7 +336,12 @@ async fn run_headless_goal<C: LlmClient + 'static>(
                 let first_line = command.lines().next().unwrap_or("");
                 println!("[{}] {first_line}", kind.name());
             }
-            AgentEvent::ToolResult { kind, output, .. } => {
+            AgentEvent::ToolResult {
+                kind,
+                output,
+                summary,
+                ..
+            } => {
                 let status = if output.timed_out {
                     "TIMED OUT".to_string()
                 } else {
@@ -309,11 +354,15 @@ async fn run_headless_goal<C: LlmClient + 'static>(
                     )
                 };
                 println!("[{}] ({status})", kind.name());
-                if !output.stdout.is_empty() {
-                    print!("{}", output.stdout);
-                }
-                if !output.stderr.is_empty() {
-                    eprint!("{}", output.stderr);
+                if let Some(summary_text) = summary {
+                    println!("{summary_text}");
+                } else {
+                    if !output.stdout.is_empty() {
+                        print!("{}", output.stdout);
+                    }
+                    if !output.stderr.is_empty() {
+                        eprint!("{}", output.stderr);
+                    }
                 }
             }
             AgentEvent::ToolDeclined { kind, .. } => {

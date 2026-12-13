@@ -3,10 +3,11 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use reqwest::Client;
 use std::sync::RwLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::config::ReasoningEffort;
+use crate::debug_log;
 
 use super::sse::SseAccumulator;
 use super::types::{
@@ -64,6 +65,9 @@ impl OpenAiClient {
             }
         }
 
+        let started = Instant::now();
+        debug_log::log("llm.models", &format!("GET {url}"));
+
         let resp = req.send().await.with_context(|| {
             format!(
                 "Could not reach inference server at {url}. \
@@ -76,6 +80,15 @@ impl OpenAiClient {
             .text()
             .await
             .context("Failed to read /models response body")?;
+
+        debug_log::log_block(
+            "llm.models",
+            &format!(
+                "status={status} elapsed={}ms",
+                started.elapsed().as_millis()
+            ),
+            &body,
+        );
 
         if !status.is_success() {
             return Err(anyhow!("GET {url} failed ({status}): {body}"));
@@ -156,6 +169,21 @@ impl LlmClient for OpenAiClient {
             reasoning_effort: self.reasoning_effort(),
         };
 
+        let started = Instant::now();
+        if debug_log::is_enabled() {
+            let json_body = serde_json::to_string_pretty(&payload).unwrap_or_default();
+            debug_log::log_block(
+                "llm.request",
+                &format!(
+                    "POST {url} (stream=false, model={}, messages={}, tools={})",
+                    payload.model,
+                    payload.messages.len(),
+                    payload.tools.len()
+                ),
+                &json_body,
+            );
+        }
+
         let resp = self
             .post_completions(&payload)
             .send()
@@ -164,6 +192,16 @@ impl LlmClient for OpenAiClient {
 
         let status = resp.status();
         let body = resp.text().await.context("Failed to read response body")?;
+
+        debug_log::log_block(
+            "llm.response",
+            &format!(
+                "status={status} elapsed={}ms bytes={}",
+                started.elapsed().as_millis(),
+                body.len()
+            ),
+            &body,
+        );
 
         if !status.is_success() {
             return Err(anyhow!("API error ({status}): {body}"));
@@ -191,6 +229,21 @@ impl LlmClient for OpenAiClient {
             reasoning_effort: self.reasoning_effort(),
         };
 
+        let started = Instant::now();
+        if debug_log::is_enabled() {
+            let json_body = serde_json::to_string_pretty(&payload).unwrap_or_default();
+            debug_log::log_block(
+                "llm.request",
+                &format!(
+                    "POST {url} (stream=true, model={}, messages={}, tools={})",
+                    payload.model,
+                    payload.messages.len(),
+                    payload.tools.len()
+                ),
+                &json_body,
+            );
+        }
+
         let resp = self
             .post_completions(&payload)
             .send()
@@ -200,6 +253,14 @@ impl LlmClient for OpenAiClient {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
+            debug_log::log_block(
+                "llm.error",
+                &format!(
+                    "status={status} elapsed={}ms",
+                    started.elapsed().as_millis()
+                ),
+                &body,
+            );
             return Err(anyhow!("API error ({status}): {body}"));
         }
 
@@ -213,6 +274,15 @@ impl LlmClient for OpenAiClient {
 
         if is_json {
             let body = resp.text().await.context("Failed to read JSON body")?;
+            debug_log::log_block(
+                "llm.response",
+                &format!(
+                    "status={status} (non-stream JSON fallback) elapsed={}ms bytes={}",
+                    started.elapsed().as_millis(),
+                    body.len()
+                ),
+                &body,
+            );
             let parsed: ChatCompletionResponse = serde_json::from_str(&body)
                 .with_context(|| format!("Failed to parse ChatCompletionResponse: {body}"))?;
             if let Some(text) = parsed
@@ -239,6 +309,9 @@ impl LlmClient for OpenAiClient {
             while let Some(newline_pos) = line_buf.find('\n') {
                 let line = line_buf[..newline_pos].to_string();
                 line_buf.drain(..=newline_pos);
+                if debug_log::is_enabled() && !line.trim().is_empty() {
+                    debug_log::log("llm.sse", line.trim_end());
+                }
                 for delta in acc.feed_line(&line)? {
                     let _ = chunks.send(delta);
                 }
@@ -246,11 +319,26 @@ impl LlmClient for OpenAiClient {
         }
 
         if !line_buf.trim().is_empty() {
+            if debug_log::is_enabled() {
+                debug_log::log("llm.sse", line_buf.trim_end());
+            }
             for delta in acc.feed_line(&line_buf)? {
                 let _ = chunks.send(delta);
             }
         }
 
-        Ok(acc.finish())
+        let assembled = acc.finish();
+        if debug_log::is_enabled() {
+            let assembled_json = serde_json::to_string_pretty(&assembled).unwrap_or_default();
+            debug_log::log_block(
+                "llm.response",
+                &format!(
+                    "status={status} (SSE assembled) elapsed={}ms",
+                    started.elapsed().as_millis()
+                ),
+                &assembled_json,
+            );
+        }
+        Ok(assembled)
     }
 }

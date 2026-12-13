@@ -315,6 +315,8 @@ pub struct App {
     pub mode: ExecutionMode,
     /// Mode saved before entering Plan Mode (Auto or Confirm).
     pub pre_plan_mode: ExecutionMode,
+    /// Whether verbose debug logging mode (`/debug` or `--debug`) is currently active.
+    pub debug_mode: bool,
     pub session: Session,
     pub session_store: Option<SessionStore>,
     pub prefs_store: Option<PrefsStore>,
@@ -405,6 +407,7 @@ impl App {
             reasoning_effort: None,
             mode,
             pre_plan_mode: mode,
+            debug_mode: false,
             session,
             session_store: None,
             prefs_store: None,

@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode};
+use crate::debug_log;
 use crate::llm::LlmClient;
 use crate::prefs::PrefsStore;
 pub use crate::session::TranscriptItem;
@@ -94,6 +95,7 @@ impl Drop for TerminalGuard {
 fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        debug_log::log("panic", &format!("{info}"));
         let _ = disable_raw_mode();
         let _ = execute!(
             io::stdout(),
@@ -126,6 +128,13 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     app.base_url = opts.base_url;
     if let Some(session) = opts.initial_session {
         app.apply_loaded_session(session);
+    }
+    if let Some(log_path) = debug_log::log_path() {
+        app.debug_mode = true;
+        app.show_toast(
+            format!("Debug log: {}", log_path.display()),
+            ToastLevel::Info,
+        );
     }
 
     let agent = Arc::new(Mutex::new(agent));

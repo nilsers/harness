@@ -620,6 +620,12 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         }
     }
     left_spans.push(Span::styled(mode_tag, mode_style));
+    if app.debug_mode {
+        left_spans.push(Span::styled(
+            " (debug)",
+            Style::default().fg(palette.magenta),
+        ));
+    }
 
     // Right side: model • effort (and subtle mlx tag if local MLX)
     let mut right_parts = vec![app.model.clone()];

@@ -30,6 +30,7 @@ fn extracts_last_assistant_tool_and_full_transcript() {
             stdout: "4\n".to_string(),
             stderr: String::new(),
         },
+        summary: None,
         duration_ms: None,
     });
     app.transcript
@@ -120,6 +121,7 @@ fn manual_scroll_is_preserved_across_agent_events() {
                 stdout: "hi\n".to_string(),
                 stderr: String::new(),
             },
+            summary: None,
         },
         &mut active_task,
     );

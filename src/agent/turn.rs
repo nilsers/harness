@@ -1,6 +1,8 @@
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::components::{parse_simple_harness_run_component, FILTER_RAW_CAPTURE_BYTES};
+use crate::debug_log;
 use crate::guardrails::{
     classify_command_risk, classify_plan_mode_command, CommandRisk, PlanModeDecision,
 };
@@ -89,12 +91,22 @@ impl<C: LlmClient> Agent<C> {
             kind,
             command: payload.to_string(),
         });
+        let started = Instant::now();
         let has_filter = kind == ToolKind::Bash && self.components.has_filter_for_command(payload);
         let capture_limit = if has_filter {
             self.max_output_bytes.max(FILTER_RAW_CAPTURE_BYTES)
         } else {
             self.max_output_bytes
         };
+        debug_log::log_block(
+            "tool.exec",
+            &format!(
+                "kind={} timeout={}s has_filter={has_filter} capture_limit={capture_limit}",
+                kind.name(),
+                timeout
+            ),
+            payload,
+        );
 
         let output = match kind {
             ToolKind::Bash => {
@@ -124,19 +136,45 @@ impl<C: LlmClient> Agent<C> {
         match output {
             Ok(tool_output) => {
                 let failed = tool_output.timed_out || tool_output.exit_code != Some(0);
-                let formatted = if has_filter {
-                    self.components
+                let (formatted, summary) = if has_filter {
+                    let filtered = self
+                        .components
                         .filter_command_output(
                             payload,
                             &tool_output,
                             self.max_output_bytes,
                             &self.workdir,
                         )
-                        .await
-                        .llm_text
+                        .await;
+                    (filtered.llm_text, filtered.summary)
                 } else {
-                    tool_output.format_for_llm()
+                    (tool_output.format_for_llm(), None)
                 };
+                if debug_log::is_enabled() {
+                    debug_log::log(
+                        "tool.result",
+                        &format!(
+                            "kind={} elapsed={}ms exit_code={:?} timed_out={} raw_stdout={}B raw_stderr={}B llm_text={}B summary={:?}",
+                            kind.name(),
+                            started.elapsed().as_millis(),
+                            tool_output.exit_code,
+                            tool_output.timed_out,
+                            tool_output.stdout.len(),
+                            tool_output.stderr.len(),
+                            formatted.len(),
+                            summary
+                        ),
+                    );
+                    if !tool_output.stdout.is_empty() {
+                        debug_log::log_block("tool.raw_stdout", kind.name(), &tool_output.stdout);
+                    }
+                    if !tool_output.stderr.is_empty() {
+                        debug_log::log_block("tool.raw_stderr", kind.name(), &tool_output.stderr);
+                    }
+                    if has_filter {
+                        debug_log::log_block("tool.filtered_llm", kind.name(), &formatted);
+                    }
+                }
                 let ui_output = if tool_output.stdout.len() > self.max_output_bytes
                     || tool_output.stderr.len() > self.max_output_bytes
                 {
@@ -153,11 +191,20 @@ impl<C: LlmClient> Agent<C> {
                     kind,
                     command: payload.to_string(),
                     output: ui_output,
+                    summary,
                 });
                 (formatted, failed)
             }
             Err(err) => {
                 let err_text = format!("Error: {err:#}");
+                debug_log::log(
+                    "tool.error",
+                    &format!(
+                        "kind={} elapsed={}ms err={err_text}",
+                        kind.name(),
+                        started.elapsed().as_millis()
+                    ),
+                );
                 let _ = events.send(AgentEvent::ToolResult {
                     kind,
                     command: payload.to_string(),
@@ -167,6 +214,7 @@ impl<C: LlmClient> Agent<C> {
                         stdout: String::new(),
                         stderr: err_text.clone(),
                     },
+                    summary: None,
                 });
                 (err_text, true)
             }
@@ -180,13 +228,34 @@ impl<C: LlmClient> Agent<C> {
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> TurnOutcome {
         self.repair_dangling_tool_calls();
+        debug_log::log_block(
+            "agent.turn",
+            &format!(
+                "user input (mode={:?}, messages={}, cumulative_tokens={})",
+                self.mode.get(),
+                self.messages.len(),
+                self.cumulative_tokens
+            ),
+            user_input,
+        );
         self.messages.push(Message::user(user_input));
 
         let tools = tool_definitions();
         let mut last_assistant_text = String::new();
         let mut loop_detector = LoopDetector::default();
 
-        for _turn in 0..self.max_turns {
+        for turn_idx in 0..self.max_turns {
+            debug_log::log(
+                "agent.turn",
+                &format!(
+                    "round {}/{} mode={:?} messages={} cumulative_tokens={}",
+                    turn_idx + 1,
+                    self.max_turns,
+                    self.mode.get(),
+                    self.messages.len(),
+                    self.cumulative_tokens
+                ),
+            );
             if let Some(budget) = self.max_tokens {
                 if self.cumulative_tokens >= budget {
                     let _ = events.send(AgentEvent::Error(format!(
@@ -348,6 +417,13 @@ impl<C: LlmClient> Agent<C> {
                             ));
                         }
                         PlanModeDecision::BlockMutation { reason } => {
+                            debug_log::log(
+                                "guardrail.plan_mode",
+                                &format!(
+                                    "BLOCKED kind={} reason={reason} cmd={payload}",
+                                    kind.name()
+                                ),
+                            );
                             let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
                                 kind,
                                 command: payload.clone(),
@@ -376,19 +452,32 @@ impl<C: LlmClient> Agent<C> {
                 let needs_approval = risk_warning.is_some() || !self.mode.is_auto();
 
                 if needs_approval {
+                    debug_log::log(
+                        "guardrail.approval",
+                        &format!(
+                            "requesting approval kind={} risk={risk_warning:?} cmd={payload}",
+                            kind.name()
+                        ),
+                    );
                     match self
                         .request_approval(kind, &payload, timeout, risk_warning, events)
                         .await
                     {
-                        ApprovalOutcome::Proceed => {}
+                        ApprovalOutcome::Proceed => {
+                            debug_log::log("guardrail.approval", "decision=approve");
+                        }
                         ApprovalOutcome::Declined => {
+                            debug_log::log("guardrail.approval", "decision=decline");
                             self.messages.push(Message::tool(
                                 call.id,
                                 "Execution declined by user.".to_string(),
                             ));
                             continue;
                         }
-                        ApprovalOutcome::Aborted => return TurnOutcome::Aborted,
+                        ApprovalOutcome::Aborted => {
+                            debug_log::log("guardrail.approval", "decision=abort");
+                            return TurnOutcome::Aborted;
+                        }
                     }
                 }
 
@@ -421,8 +510,12 @@ fn apply_loop_action(
 ) {
     match action {
         LoopAction::Continue => {}
-        LoopAction::Warn(hint) => tool_msg.push_str(hint),
+        LoopAction::Warn(hint) => {
+            debug_log::log("guardrail.doom_loop", &format!("WARN: {}", hint.trim()));
+            tool_msg.push_str(hint);
+        }
         LoopAction::Abort(reason) => {
+            debug_log::log("guardrail.doom_loop", &format!("ABORT: {reason}"));
             let _ = events.send(AgentEvent::Error(reason.clone()));
             *doom_loop_reason = Some(reason);
         }

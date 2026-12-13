@@ -10,6 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::components::ComponentRegistry;
 use crate::config::{Config, ReasoningEffort};
+use crate::debug_log;
 use crate::goal::{
     build_compaction_prompt, build_goal_initial_prompt, build_goal_nudge_prompt,
     build_post_compaction_prompt, build_verification_failed_prompt, parse_goal_signal, GoalOutcome,
@@ -100,6 +101,7 @@ pub enum AgentEvent {
         kind: ToolKind,
         command: String,
         output: ToolOutput,
+        summary: Option<String>,
     },
     ToolDeclined {
         kind: ToolKind,
@@ -343,6 +345,10 @@ impl<C: LlmClient> Agent<C> {
                     Message::user(format!("Conversation summary so far:\n{summary}")),
                 ];
                 let after = self.messages.len();
+                debug_log::log(
+                    "agent.compact",
+                    &format!("compacted conversation {before} -> {after} messages"),
+                );
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
                 return true;
             }
@@ -359,6 +365,10 @@ impl<C: LlmClient> Agent<C> {
         compact_message_count: usize,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> GoalOutcome {
+        debug_log::log(
+            "agent.goal",
+            &format!("starting goal max_iterations={max_iterations} objective={objective}"),
+        );
         let _ = events.send(AgentEvent::GoalStarted {
             objective: objective.to_string(),
             max_iterations,
@@ -367,6 +377,10 @@ impl<C: LlmClient> Agent<C> {
         let mut prompt = build_goal_initial_prompt(objective, verify_code);
 
         for iteration in 1..=max_iterations {
+            debug_log::log(
+                "agent.goal",
+                &format!("iteration {iteration}/{max_iterations}"),
+            );
             let _ = events.send(AgentEvent::GoalIteration {
                 iteration,
                 max_iterations,
