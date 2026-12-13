@@ -98,12 +98,14 @@ Use `cargo semver-checks` (via [`cargo-semver-checks`](https://crates.io/crates/
 Run `./scripts/release.sh <version>` (e.g. `./scripts/release.sh 0.2.0`). The script:
 
 - Validates the version, clean working tree, and `CHANGELOG.md` `[Unreleased]` section.
+- Validates `[#hash]` commit references in the `[Unreleased]` section against git.
+- Detects the semver bump level (MAJOR/MINOR/PATCH) from commit history and validates the version.
 - Moves `[Unreleased]` entries to a new versioned section with today's date.
-- Bumps `Cargo.toml` version.
+- Bumps `Cargo.toml` version and syncs `Cargo.lock`.
 - Commits, pushes, and tags `v<version>`.
-- Reports the detected bump level (MAJOR/MINOR/PATCH) from commit history.
+- Automatically triggers the **Actions → Release** workflow via `gh workflow run`.
 
-After the script finishes, trigger **Actions → Release** manually with the same version. The workflow builds dual-arch binaries (macOS aarch64 + Linux x86_64) and publishes them to GitHub Releases.
+After the script finishes, the workflow builds dual-arch binaries (macOS aarch64 + Linux x86_64) and publishes them to GitHub Releases.
 
 (Optionally publish to crates.io with `cargo publish`.)
 
