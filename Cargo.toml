@@ -3,6 +3,9 @@ name = "harness"
 version = "0.6.0"
 edition = "2021"
 description = "Interactive TUI AI agent harness with bash and stateful Python tools"
+license = "MIT"
+repository = "https://github.com/nilsers/harness"
+readme = "README.md"
 
 [dependencies]
 anyhow = "1"

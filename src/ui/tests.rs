@@ -1406,7 +1406,7 @@ fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
     );
     app.transcript.push(TranscriptItem::ToolResult {
         kind: ToolKind::Bash,
-        command: "cd /Users/nisse/workspace/harness && git diff src/theme.rs".to_string(),
+        command: "cd /Users/dev/workspace/harness && git diff src/theme.rs".to_string(),
         output: ToolOutput {
             exit_code: Some(0),
             timed_out: false,
