@@ -119,8 +119,9 @@ pub struct Config {
     #[arg(long, default_value_t = 100)]
     pub max_turns: usize,
 
-    #[arg(long, default_value_t = 32_768)]
-    pub max_output_bytes: usize,
+    /// Per-stream tool output limit in bytes (defaults to scaling with the model's context window, up to 32768)
+    #[arg(long)]
+    pub max_output_bytes: Option<usize>,
 
     #[arg(long, default_value_t = false)]
     pub confirm: bool,
@@ -143,8 +144,13 @@ pub struct Config {
     #[arg(long, default_value_t = 30)]
     pub max_goal_iterations: usize,
 
-    #[arg(long, default_value_t = 157_286)]
-    pub compact_tokens: u64,
+    /// Override the active model's context window size in tokens
+    #[arg(long, env = "HARNESS_CONTEXT_WINDOW")]
+    pub context_window: Option<u64>,
+
+    /// Token threshold for proactive compaction (defaults to 80% of the model's context window; 0 disables token trigger)
+    #[arg(long)]
+    pub compact_tokens: Option<u64>,
 
     #[arg(long, default_value_t = 24)]
     pub compact_message_count: usize,
@@ -338,7 +344,7 @@ mod tests {
             workdir: Some(tmpdir.clone()),
             timeout: 30,
             max_turns: 100,
-            max_output_bytes: 32_768,
+            max_output_bytes: None,
             confirm: false,
             no_stream: false,
             system_prompt: None,
@@ -346,7 +352,8 @@ mod tests {
             goal: None,
             verify: None,
             max_goal_iterations: 30,
-            compact_tokens: 157_286,
+            context_window: None,
+            compact_tokens: None,
             compact_message_count: 24,
             max_tokens: None,
             continue_session: false,

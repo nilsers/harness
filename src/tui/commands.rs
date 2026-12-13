@@ -2,11 +2,13 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
-use crate::agent::{Agent, AgentEvent, ExecutionMode};
+use crate::agent::{Agent, AgentEvent, ExecutionMode, ModelSwitchOutcome};
 use crate::config::ReasoningEffort;
 use crate::debug_log;
 use crate::llm::LlmClient;
+use crate::model_limits::{MAX_PLAUSIBLE_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW};
 use crate::session::{Session, TranscriptItem};
+use crate::ui::format_compact_tokens;
 use crate::upgrade::fetch_latest_version;
 
 use super::clipboard::CopyTarget;
@@ -46,6 +48,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         args: "[name]",
         description: "Select or switch the active LLM model",
         takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/context",
+        args: "[<tokens>|auto]",
+        description: "Inspect or override the active model's context window",
+        takes_args: true,
     },
     SlashCommandSpec {
         name: "/effort",
@@ -380,26 +388,102 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             }
             let target = rest.trim();
             if !target.is_empty() {
-                agent.lock().await.set_model(target.to_string());
-                app.model = target.to_string();
-                app.session.model = target.to_string();
-                app.session_dirty = true;
-                app.persist_model_pref(target);
-                app.show_toast(format!("Model: {target}"), ToastLevel::Success);
+                let outcome = agent.lock().await.set_model(target.to_string());
+                apply_model_switch_to_app(app, target, outcome);
                 return;
             }
-            let result = agent.lock().await.list_models().await;
+            let mut guard = agent.lock().await;
+            let result = guard.list_models().await;
+            let refreshed_active = guard.budgets();
+            drop(guard);
+            app.apply_budgets(refreshed_active);
             match result {
-                Ok(mut models) => {
-                    if !models.contains(&app.model) {
-                        models.insert(0, app.model.clone());
+                Ok(mut entries) => {
+                    if !entries.iter().any(|(id, _)| id == &app.model) {
+                        entries.insert(0, (app.model.clone(), refreshed_active));
                     }
-                    app.model_selection = Some(ModelSelection::new(models, app.model.clone()));
+                    app.model_selection =
+                        Some(ModelSelection::with_budgets(entries, app.model.clone()));
                 }
                 Err(err) => {
                     app.push_transcript(TranscriptItem::Error(format!(
                         "Failed to fetch models: {err:#}"
                     )));
+                    app.scroll_to_bottom();
+                }
+            }
+        }
+        "/context" => {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                let used = app.active_context_tokens();
+                let pct = if app.context_window > 0 {
+                    (used as f64 / app.context_window as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let compact_str = if app.compact_tokens == 0 {
+                    format!("disabled (every {} messages)", app.compact_message_count)
+                } else {
+                    format!("{} tokens", format_compact_tokens(app.compact_tokens))
+                };
+                let info = format!(
+                    "Model: {}\n\
+                     Context window: {} tokens (source: {})\n\
+                     Auto-compact at: {}\n\
+                     Tool output cap: {} bytes/stream\n\
+                     Current context: {} / {} tokens ({pct:.1}%)\n\
+                     Tip: Use `/context <tokens>` (e.g. `/context 32k` or `/context 65536`) to override for this model, or `/context auto` to reset.",
+                    app.model,
+                    format_compact_tokens(app.context_window),
+                    app.context_source,
+                    compact_str,
+                    app.max_output_bytes,
+                    format_compact_tokens(used),
+                    format_compact_tokens(app.context_window),
+                );
+                app.push_transcript(TranscriptItem::System(info));
+                app.scroll_to_bottom();
+                return;
+            }
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
+            if matches!(
+                arg.to_ascii_lowercase().as_str(),
+                "auto" | "default" | "reset"
+            ) {
+                let outcome = agent.lock().await.set_model_context_pref(None);
+                app.apply_budgets(outcome.budgets);
+                app.context_tokens = outcome.context_tokens;
+                app.persist_context_window_pref(&app.model, None);
+                app.show_toast(
+                    format!(
+                        "Context window reset to {} ({})",
+                        format_compact_tokens(outcome.budgets.context_window),
+                        outcome.budgets.source
+                    ),
+                    ToastLevel::Success,
+                );
+                return;
+            }
+            match parse_context_tokens_arg(arg) {
+                Ok(tokens) => {
+                    let outcome = agent.lock().await.set_model_context_pref(Some(tokens));
+                    app.apply_budgets(outcome.budgets);
+                    app.context_tokens = outcome.context_tokens;
+                    app.persist_context_window_pref(&app.model, Some(tokens));
+                    let msg = format!(
+                        "Context window: {} (auto-compact at {}, max tool {}B)",
+                        format_compact_tokens(outcome.budgets.context_window),
+                        format_compact_tokens(outcome.budgets.compact_tokens),
+                        outcome.budgets.max_output_bytes
+                    );
+                    app.show_toast(msg, ToastLevel::Success);
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(err));
                     app.scroll_to_bottom();
                 }
             }
@@ -470,8 +554,10 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                     let mut guard = agent.lock().await;
                     guard.load_messages(loaded.messages.clone());
                     guard.set_cumulative_tokens(loaded.usage.total_tokens);
+                    let ctx_tok = guard.context_tokens();
                     drop(guard);
                     app.apply_loaded_session(loaded);
+                    app.context_tokens = ctx_tok;
                 }
                 Err(err) => {
                     app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
@@ -496,6 +582,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.prompt_tokens = 0;
             app.completion_tokens = 0;
             app.total_tokens = 0;
+            app.context_tokens = 0;
             app.refresh_recent_sessions();
             app.push_transcript(TranscriptItem::System(format!(
                 "Started new session {}.",
@@ -533,6 +620,10 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             app.expanded_items.clear();
             app.selection = None;
             app.search = Default::default();
+            app.prompt_tokens = 0;
+            app.completion_tokens = 0;
+            app.total_tokens = 0;
+            app.context_tokens = 0;
             app.scroll_to_bottom();
             app.push_transcript(TranscriptItem::System("Conversation cleared.".to_string()));
         }
@@ -565,10 +656,18 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             } else {
                 app.transcript.len()
             };
+            let used = app.active_context_tokens();
             let stats = format!(
                 "Messages in context: {msg_count}\n\
-                 Tokens — prompt: {}, completion: {}, total: {}",
-                app.prompt_tokens, app.completion_tokens, app.total_tokens
+                 Context window: {} / {} tokens (source: {}, auto-compact at {})\n\
+                 Last turn usage — prompt: {}, completion: {}, total: {}",
+                format_compact_tokens(used),
+                format_compact_tokens(app.context_window),
+                app.context_source,
+                format_compact_tokens(app.compact_tokens),
+                app.prompt_tokens,
+                app.completion_tokens,
+                app.total_tokens
             );
             app.push_transcript(TranscriptItem::System(stats));
             app.scroll_to_bottom();
@@ -744,5 +843,49 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             )));
             app.scroll_to_bottom();
         }
+    }
+}
+
+pub(super) fn apply_model_switch_to_app(app: &mut App, model: &str, outcome: ModelSwitchOutcome) {
+    app.model = model.to_string();
+    app.session.model = model.to_string();
+    app.session_dirty = true;
+    app.apply_budgets(outcome.budgets);
+    app.context_tokens = outcome.context_tokens;
+    app.persist_model_pref(model);
+
+    let win = format_compact_tokens(outcome.budgets.context_window);
+    if outcome.exceeds_compact_threshold {
+        let cur = format_compact_tokens(outcome.context_tokens);
+        let cmp = format_compact_tokens(outcome.budgets.compact_tokens);
+        app.show_toast(
+            format!("Model: {model} ({win} ctx) — history ({cur}) > {cmp}, will compact next turn"),
+            ToastLevel::Warning,
+        );
+    } else {
+        app.show_toast(format!("Model: {model} ({win} ctx)"), ToastLevel::Success);
+    }
+}
+
+fn parse_context_tokens_arg(raw: &str) -> Result<u64, String> {
+    let cleaned = raw.trim().replace(['_', ','], "").to_ascii_lowercase();
+    let parsed = if let Some(num) = cleaned.strip_suffix('k') {
+        num.parse::<u64>().ok().and_then(|n| n.checked_mul(1_024))
+    } else if let Some(num) = cleaned.strip_suffix('m') {
+        num.parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_mul(1_048_576))
+    } else {
+        cleaned.parse::<u64>().ok()
+    };
+
+    match parsed {
+        Some(n) if (MIN_CONTEXT_WINDOW..=MAX_PLAUSIBLE_CONTEXT_WINDOW).contains(&n) => Ok(n),
+        Some(n) => Err(format!(
+            "Context window {n} is out of range (expected {MIN_CONTEXT_WINDOW}..={MAX_PLAUSIBLE_CONTEXT_WINDOW} tokens)."
+        )),
+        None => Err(format!(
+            "Invalid context window '{raw}'. Expected a token count (e.g. 32768, 32k, 128k, 1m) or 'auto'."
+        )),
     }
 }

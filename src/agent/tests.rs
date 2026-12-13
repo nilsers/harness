@@ -9,9 +9,10 @@ use tokio::sync::mpsc;
 use crate::config::Config;
 use crate::goal::GoalOutcome;
 use crate::llm::{
-    ChatCompletionResponse, Choice, FunctionCall, LlmClient, Message, ToolCall, ToolDefinition,
-    Usage,
+    ChatCompletionResponse, Choice, CompletionTokensDetails, FunctionCall, LlmClient, Message,
+    ToolCall, ToolDefinition, Usage,
 };
+use crate::model_limits::ContextWindowSource;
 
 use super::compaction::{is_context_length_error, truncate_utf8_head_tail};
 use super::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
@@ -64,6 +65,7 @@ fn text_response(content: &str, total_tokens: u64) -> Result<ChatCompletionRespo
             prompt_tokens: total_tokens.saturating_sub(10),
             completion_tokens: 10.min(total_tokens),
             total_tokens,
+            completion_tokens_details: None,
         }),
     })
 }
@@ -93,13 +95,14 @@ fn bash_tool_response(
             prompt_tokens: total_tokens.saturating_sub(20),
             completion_tokens: 20.min(total_tokens),
             total_tokens,
+            completion_tokens_details: None,
         }),
     })
 }
 
 fn test_config() -> Config {
     let mut cfg = Config::parse_from(["harness", "--no-stream"]);
-    cfg.compact_tokens = 1_000;
+    cfg.compact_tokens = Some(1_000);
     cfg.compact_message_count = 0;
     cfg.max_turns = 8;
     cfg
@@ -171,7 +174,7 @@ async fn mid_turn_reactive_overflow_compacts_and_retries() {
     ]));
 
     let mut cfg = test_config();
-    cfg.compact_tokens = 10_000;
+    cfg.compact_tokens = Some(10_000);
     let mode = SharedExecutionMode::new(ExecutionMode::Auto);
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -215,7 +218,7 @@ async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
     ]));
 
     let mut cfg = test_config();
-    cfg.compact_tokens = 50_000;
+    cfg.compact_tokens = Some(50_000);
     let mode = SharedExecutionMode::new(ExecutionMode::Auto);
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -262,7 +265,7 @@ async fn compaction_resets_context_tokens_but_preserves_cumulative_max_tokens_bu
     ]));
 
     let mut cfg = test_config();
-    cfg.compact_tokens = 1_000;
+    cfg.compact_tokens = Some(1_000);
     cfg.max_tokens = Some(1_700);
     let mode = SharedExecutionMode::new(ExecutionMode::Auto);
     let mut agent = Agent::new(client.clone(), &cfg, mode);
@@ -351,4 +354,144 @@ fn utf8_safe_truncation_handles_multibyte_chars() {
     assert!(truncated.contains("[truncated for compaction]"));
     let tiny = truncate_utf8_head_tail(&text, 10);
     assert!(tiny.len() <= 10);
+}
+
+#[tokio::test]
+async fn preflight_tool_output_tokens_trigger_compaction_before_next_llm_call() {
+    // Round 0 response uses 800 tokens (below 1_000 compact threshold),
+    // but the bash command prints ~1_600 chars (~400 tokens), pushing pre-flight
+    // context_tokens above 1_000 so round 1 compacts BEFORE calling the LLM.
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "python3 -c 'print(\"x\" * 1600)'", 800),
+        text_response("Summary of big output.", 120),
+        text_response("Finished cleanly without overflowing!", 220),
+    ]));
+
+    let cfg = test_config();
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    agent.run_turn("Generate output", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::ContextCompacted { .. }))
+            .count(),
+        1,
+        "large tool output should trigger pre-flight compaction before round 2"
+    );
+    assert_eq!(client.seen_requests().len(), 3);
+}
+
+#[tokio::test]
+async fn reasoning_tokens_do_not_trigger_false_compaction() {
+    // total_tokens is 3_500 (well above compact_tokens = 1_000),
+    // but 3_000 of those are discarded reasoning tokens, so actual context is 500.
+    let reasoning_tool_resp = Ok(ChatCompletionResponse {
+        choices: vec![Choice {
+            message: Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "call_r1".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: serde_json::json!({ "command": "echo ok" }).to_string(),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+        }],
+        usage: Some(Usage {
+            prompt_tokens: 480,
+            completion_tokens: 3_020,
+            total_tokens: 3_500,
+            completion_tokens_details: Some(CompletionTokensDetails {
+                reasoning_tokens: 3_000,
+            }),
+        }),
+    });
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        reasoning_tool_resp,
+        text_response("Completed without false compaction!", 550),
+    ]));
+
+    let cfg = test_config(); // compact_tokens = 1_000
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    agent.run_turn("Solve hard problem", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::ContextCompacted { .. }))
+            .count(),
+        0,
+        "discarded reasoning tokens should not trigger compaction"
+    );
+    assert_eq!(agent.cumulative_tokens, 4_050);
+}
+
+#[tokio::test]
+async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_budgets() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "echo hi", 500),
+        Err(anyhow!(
+            "API error (400): BadRequestError: 'max_model_len' (8192 tokens) exceeded by prompt"
+        )),
+        text_response("Summary fitting 8k server.", 100),
+        text_response("Recovered with learned 8k budgets!", 200),
+    ]));
+
+    let cfg = Config::parse_from(["harness", "--no-stream", "--model", "qwen3-32b"]);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+    // Initially assumes Qwen3 native 131k window
+    assert_eq!(agent.budgets().context_window, 131_072);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn("Test server KV cap learning", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert_eq!(agent.budgets().context_window, 8_192);
+    assert_eq!(agent.budgets().source, ContextWindowSource::RuntimeLearned);
+    assert_eq!(agent.budgets().compact_tokens, 6_553);
+    assert_eq!(agent.budgets().max_output_bytes, 4_915);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ContextUpdated { budgets, .. } if budgets.context_window == 8_192
+    )));
+}
+
+#[test]
+fn switching_models_recomputes_budgets_and_flags_oversized_history() {
+    let client = Arc::new(MockLlmClient::new(Vec::new()));
+    let cfg = Config::parse_from(["harness", "--no-stream", "--model", "gpt-4.1"]);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+
+    assert_eq!(agent.budgets().context_window, 1_047_576);
+    assert_eq!(agent.budgets().max_output_bytes, 32_768);
+
+    // Simulate an active conversation with ~10,000 tokens in history
+    agent.load_messages(vec![
+        Message::system("sys"),
+        Message::user("a".repeat(20_000)),
+        Message::user("b".repeat(20_000)),
+    ]);
+
+    // Switch down to an 8k model (compact threshold 6,553)
+    let outcome = agent.set_model("llama-3-8b".to_string());
+    assert_eq!(outcome.budgets.context_window, 8_192);
+    assert_eq!(outcome.budgets.compact_tokens, 6_553);
+    assert_eq!(outcome.budgets.max_output_bytes, 4_915);
+    assert!(outcome.exceeds_compact_threshold);
 }

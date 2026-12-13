@@ -6,6 +6,7 @@ mod goal;
 mod guardrails;
 mod llm;
 mod markdown;
+mod model_limits;
 mod plan;
 mod prefs;
 mod session;
@@ -26,7 +27,8 @@ use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
 use crate::components::{runner::run_component, ComponentRegistry};
 use crate::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
 use crate::goal::GoalOutcome;
-use crate::llm::{LlmClient, OpenAiClient};
+use crate::llm::{LlmClient, ModelEntry, OpenAiClient};
+use crate::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
 use crate::prefs::PrefsStore;
 use crate::session::{format_relative_age, SessionStore};
 
@@ -42,7 +44,7 @@ async fn main() -> Result<()> {
         debug_log::log(
             "startup",
             &format!(
-                "harness v{} pid={} workdir={} base_url={} mlx={} stream={} confirm={} timeout={}s max_turns={} max_output_bytes={} debug_log={}",
+                "harness v{} pid={} workdir={} base_url={} mlx={} stream={} confirm={} timeout={}s max_turns={} max_output_bytes={:?} context_window={:?} compact_tokens={:?} debug_log={}",
                 env!("CARGO_PKG_VERSION"),
                 std::process::id(),
                 config.resolved_workdir().display(),
@@ -53,6 +55,8 @@ async fn main() -> Result<()> {
                 config.timeout,
                 config.max_turns,
                 config.max_output_bytes,
+                config.context_window,
+                config.compact_tokens,
                 actual_path.display()
             ),
         );
@@ -120,7 +124,9 @@ async fn main() -> Result<()> {
             run_args.raw,
             &workdir,
             config.timeout,
-            config.max_output_bytes,
+            config
+                .max_output_bytes
+                .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES_CAP),
         )
         .await?;
         print!("{}", res.output);
@@ -187,12 +193,17 @@ async fn main() -> Result<()> {
         .and_then(|s| s.load().ok())
         .unwrap_or_default();
 
+    let mut discovered_entries: Vec<ModelEntry> = Vec::new();
     let model = match config.explicit_model() {
         Some(m) => m,
         None => match saved_prefs.model_for(&base_url) {
             Some(saved) => saved.to_string(),
             None if config.mlx => {
-                OpenAiClient::fetch_first_model(&base_url, config.api_key.as_deref()).await?
+                let (first, entries) =
+                    OpenAiClient::fetch_first_model_entry(&base_url, config.api_key.as_deref())
+                        .await?;
+                discovered_entries = entries;
+                first
             }
             None => DEFAULT_OPENAI_MODEL.to_string(),
         },
@@ -212,12 +223,23 @@ async fn main() -> Result<()> {
         model.clone(),
         reasoning_effort,
     ));
+    if !discovered_entries.is_empty() {
+        client.seed_reported_context_windows(&discovered_entries);
+    }
     let mut agent = Agent::new(client, &config, mode);
+    if !saved_prefs.context_windows_by_model.is_empty() {
+        agent.seed_context_window_prefs(saved_prefs.context_windows_by_model.clone());
+    }
+    let resolved_budgets = agent.budgets();
     if debug_log::is_enabled() {
         debug_log::log(
             "startup",
             &format!(
-                "resolved model={model} reasoning_effort={reasoning_effort:?} mode={:?} resumed_session={}",
+                "resolved model={model} context_window={} ({}) compact_tokens={} max_output_bytes={} reasoning_effort={reasoning_effort:?} mode={:?} resumed_session={}",
+                resolved_budgets.context_window,
+                resolved_budgets.source,
+                resolved_budgets.compact_tokens,
+                resolved_budgets.max_output_bytes,
                 agent.execution_mode(),
                 initial_session.as_ref().map(|s| s.id.as_str()).unwrap_or("none")
             ),
@@ -237,12 +259,13 @@ async fn main() -> Result<()> {
         if let Some(path) = debug_log::log_path() {
             println!("[debug] Logging to {}", path.display());
         }
+        let goal_compact_tokens = agent.budgets().compact_tokens;
         let exit_code = run_headless_goal(
             agent,
             &objective,
             config.verify.as_deref(),
             config.max_goal_iterations,
-            config.compact_tokens,
+            goal_compact_tokens,
             config.compact_message_count,
         )
         .await;
@@ -253,6 +276,7 @@ async fn main() -> Result<()> {
     }
 
     let initial_mode = agent.execution_mode();
+    let initial_budgets = agent.budgets();
     tui::run(
         agent,
         tui::TuiOptions {
@@ -261,7 +285,7 @@ async fn main() -> Result<()> {
             is_mlx: config.mlx,
             mode: initial_mode,
             max_goal_iterations: config.max_goal_iterations,
-            compact_tokens: config.compact_tokens,
+            budgets: initial_budgets,
             compact_message_count: config.compact_message_count,
             session_store,
             prefs_store,
@@ -421,6 +445,7 @@ async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::ReasoningDelta(_)
             | AgentEvent::ToolOutputChunk(_)
             | AgentEvent::UsageUpdated(_)
+            | AgentEvent::ContextUpdated { .. }
             | AgentEvent::AutoApproveChanged(_)
             | AgentEvent::Message(_)
             | AgentEvent::UpgradeAvailable { .. } => {}

@@ -156,7 +156,7 @@ pub(super) fn muted_style() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
-pub(super) fn format_compact_tokens(n: u64) -> String {
+pub(crate) fn format_compact_tokens(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
     } else if n >= 10_000 {
@@ -595,7 +595,8 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
     };
 
     let mut left_spans: Vec<Span<'static>> = vec![Span::raw(" ")];
-    if app.total_tokens > 0 {
+    let used_context = app.active_context_tokens();
+    if used_context > 0 || app.total_tokens > 0 {
         if app.prompt_tokens > 0 || app.completion_tokens > 0 {
             left_spans.push(Span::styled(
                 format!(
@@ -606,14 +607,21 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
                 muted_style(),
             ));
         }
-        if app.compact_tokens > 0 {
-            let pct_f = (app.total_tokens as f64 / app.compact_tokens as f64) * 100.0;
+        let window_limit = if app.context_window > 0 {
+            app.context_window
+        } else {
+            app.compact_tokens
+        };
+        if window_limit > 0 {
+            let pct_f = (used_context as f64 / window_limit as f64) * 100.0;
             let pct_str = if pct_f < 10.0 {
                 format!("{pct_f:.1}%")
             } else {
                 format!("{:.0}%", pct_f.min(999.0))
             };
-            let pct_style = if pct_f >= 80.0 {
+            let near_compact = app.compact_tokens > 0
+                && used_context.saturating_mul(100) >= app.compact_tokens.saturating_mul(90);
+            let pct_style = if pct_f >= 75.0 || near_compact {
                 Style::default()
                     .fg(palette.red)
                     .add_modifier(Modifier::BOLD)
@@ -623,7 +631,7 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
                 muted_style()
             };
             left_spans.push(Span::styled(
-                format!("{pct_str}/{} ", format_compact_tokens(app.compact_tokens)),
+                format!("{pct_str}/{} ", format_compact_tokens(window_limit)),
                 pct_style,
             ));
         }

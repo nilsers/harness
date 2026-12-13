@@ -597,7 +597,8 @@ fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    app.compact_tokens = 100_000;
+    app.context_window = 100_000;
+    app.compact_tokens = 80_000;
     app.total_tokens = 75_000;
     app.queued_messages
         .push_back("follow up prompt".to_string());
@@ -958,7 +959,8 @@ fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
         Theme::Ansi,
     );
     app.total_tokens = 80_000;
-    app.compact_tokens = 100_000;
+    app.context_window = 100_000;
+    app.compact_tokens = 80_000;
 
     let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
     terminal
@@ -1426,4 +1428,45 @@ fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
         rendered.contains("git  diff src/theme.rs"),
         "expected leading cd to be stripped:\n{rendered}"
     );
+}
+
+#[test]
+fn footer_and_model_picker_reflect_model_specific_context_windows() {
+    let mut small_mlx = App::new(
+        "custom-local-model".to_string(),
+        "/tmp/test".to_string(),
+        true,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    assert_eq!(small_mlx.context_window, 32_768);
+    assert_eq!(small_mlx.compact_tokens, 26_214);
+    small_mlx.context_tokens = 16_384;
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut small_mlx, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("50%/32k"),
+        "expected 32k MLX context window gauge:\n{rendered}"
+    );
+
+    // Model picker renders context window badges for each model
+    small_mlx.model_selection = Some(crate::tui::ModelSelection::new(
+        vec![
+            "gpt-4.1".to_string(),
+            "gpt-4o".to_string(),
+            "llama-3-8b".to_string(),
+        ],
+        "gpt-4o".to_string(),
+    ));
+    terminal
+        .draw(|f| render(f, &mut small_mlx, &Palette::ansi()))
+        .unwrap();
+    let modal = buffer_to_string(&terminal);
+    assert!(modal.contains("[1.0M]"), "expected 1.0M badge:\n{modal}");
+    assert!(modal.contains("[128k]"), "expected 128k badge:\n{modal}");
+    assert!(modal.contains("[8.2k]"), "expected 8.2k badge:\n{modal}");
 }

@@ -337,7 +337,7 @@ fn compaction_and_reasoning_events_populate_transcript_and_unread_flag() {
 fn slash_command_autocomplete_matches_prefix() {
     let matches = super::matching_slash_commands("/co");
     let names: Vec<&str> = matches.iter().map(|s| s.name).collect();
-    assert_eq!(names, vec!["/compact", "/copy"]);
+    assert_eq!(names, vec!["/context", "/compact", "/copy"]);
 
     assert!(super::matching_slash_commands("/copy code").is_empty());
     assert!(super::matching_slash_commands("hello").is_empty());

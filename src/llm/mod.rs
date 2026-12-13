@@ -14,13 +14,20 @@ pub use client::OpenAiClient;
 #[cfg(test)]
 pub use sse::SseAccumulator;
 #[cfg(test)]
-pub use types::{ChatCompletionRequest, Choice, FunctionCall, ModelsResponse, ToolCall};
 pub use types::{
-    ChatCompletionResponse, FunctionDefinition, Message, StreamChunk, ToolDefinition, Usage,
+    ChatCompletionRequest, Choice, CompletionTokensDetails, FunctionCall, ModelsResponse, ToolCall,
+};
+pub use types::{
+    ChatCompletionResponse, FunctionDefinition, Message, ModelEntry, StreamChunk, ToolDefinition,
+    Usage,
 };
 
 #[async_trait]
 pub trait LlmClient: Send + Sync {
+    fn model_name(&self) -> Option<String> {
+        None
+    }
+
     fn reasoning_effort(&self) -> Option<ReasoningEffort> {
         None
     }
@@ -28,6 +35,10 @@ pub trait LlmClient: Send + Sync {
     fn set_reasoning_effort(&self, _effort: Option<ReasoningEffort>) {}
 
     fn set_model(&self, _model: String) {}
+
+    fn reported_context_window(&self, _model: &str) -> Option<u64> {
+        None
+    }
 
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(Vec::new())

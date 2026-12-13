@@ -90,6 +90,12 @@ pub struct ChatCompletionRequest<'a> {
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct CompletionTokensDetails {
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Usage {
     #[serde(default)]
@@ -98,6 +104,16 @@ pub struct Usage {
     pub completion_tokens: u64,
     #[serde(default)]
     pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_tokens_details: Option<CompletionTokensDetails>,
+}
+
+impl Usage {
+    pub fn reasoning_tokens(&self) -> u64 {
+        self.completion_tokens_details
+            .map(|d| d.reasoning_tokens)
+            .unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,9 +128,43 @@ pub struct ChatCompletionResponse {
     pub usage: Option<Usage>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+pub struct ModelTopProvider {
+    #[serde(default)]
+    pub context_length: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 pub struct ModelEntry {
     pub id: String,
+    #[serde(default)]
+    pub context_length: Option<u64>,
+    #[serde(default)]
+    pub max_model_len: Option<u64>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub max_context_length: Option<u64>,
+    #[serde(default)]
+    pub n_ctx: Option<u64>,
+    #[serde(default)]
+    pub top_provider: Option<ModelTopProvider>,
+}
+
+impl ModelEntry {
+    pub fn reported_context_window(&self) -> Option<u64> {
+        [
+            self.max_model_len,
+            self.context_length,
+            self.context_window,
+            self.max_context_length,
+            self.n_ctx,
+            self.top_provider.as_ref().and_then(|tp| tp.context_length),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&n| n > 0)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

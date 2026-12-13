@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 use crate::agent::{ApprovalDecision, ExecutionMode, SharedExecutionMode};
 use crate::config::ReasoningEffort;
 use crate::llm::{Message, Usage};
+use crate::model_limits::{resolve_default_budgets, ContextWindowSource, ModelBudgets};
 use crate::prefs::PrefsStore;
 use crate::session::{unix_now, Session, SessionStore, SessionSummary, TranscriptItem};
 use crate::theme::{Palette, Theme};
@@ -135,6 +136,7 @@ impl EffortSelection {
 
 pub struct ModelSelection {
     pub models: Vec<String>,
+    pub context_windows: std::collections::BTreeMap<String, u64>,
     pub selected_index: usize,
     pub scroll_offset: usize,
     pub current_model: String,
@@ -143,16 +145,48 @@ pub struct ModelSelection {
 }
 
 impl ModelSelection {
+    #[cfg(test)]
     pub fn new(models: Vec<String>, current_model: String) -> Self {
+        let context_windows = models
+            .iter()
+            .map(|m| {
+                let b = resolve_default_budgets(m, false);
+                (m.clone(), b.context_window)
+            })
+            .collect();
         let selected_index = models.iter().position(|m| m == &current_model).unwrap_or(0);
         Self {
             models,
+            context_windows,
             selected_index,
             scroll_offset: 0,
             current_model,
             filter: String::new(),
             filter_active: false,
         }
+    }
+
+    pub fn with_budgets(entries: Vec<(String, ModelBudgets)>, current_model: String) -> Self {
+        let mut models = Vec::with_capacity(entries.len());
+        let mut context_windows = std::collections::BTreeMap::new();
+        for (id, budgets) in entries {
+            context_windows.insert(id.clone(), budgets.context_window);
+            models.push(id);
+        }
+        let selected_index = models.iter().position(|m| m == &current_model).unwrap_or(0);
+        Self {
+            models,
+            context_windows,
+            selected_index,
+            scroll_offset: 0,
+            current_model,
+            filter: String::new(),
+            filter_active: false,
+        }
+    }
+
+    pub fn context_window_for(&self, model: &str) -> Option<u64> {
+        self.context_windows.get(model).copied()
     }
 
     pub fn filtered_models(&self) -> Vec<&str> {
@@ -433,8 +467,12 @@ pub struct App {
     pub effort_selection: Option<EffortSelection>,
     pub active_goal: Option<ActiveGoal>,
     pub max_goal_iterations: usize,
+    pub context_window: u64,
+    pub context_source: ContextWindowSource,
     pub compact_tokens: u64,
+    pub max_output_bytes: usize,
     pub compact_message_count: usize,
+    pub context_tokens: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
@@ -473,6 +511,7 @@ impl App {
         } else {
             mode
         };
+        let budgets = resolve_default_budgets(&model, is_mlx);
         Self {
             model,
             workdir,
@@ -527,8 +566,12 @@ impl App {
             effort_selection: None,
             active_goal: None,
             max_goal_iterations: 30,
-            compact_tokens: 157_286,
+            context_window: budgets.context_window,
+            context_source: budgets.source,
+            compact_tokens: budgets.compact_tokens,
+            max_output_bytes: budgets.max_output_bytes,
             compact_message_count: 24,
+            context_tokens: 0,
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0,
@@ -676,10 +719,26 @@ impl App {
         }
     }
 
+    pub fn apply_budgets(&mut self, budgets: ModelBudgets) {
+        self.context_window = budgets.context_window;
+        self.context_source = budgets.source;
+        self.compact_tokens = budgets.compact_tokens;
+        self.max_output_bytes = budgets.max_output_bytes;
+    }
+
+    pub fn active_context_tokens(&self) -> u64 {
+        if self.context_tokens > 0 {
+            self.context_tokens
+        } else {
+            self.total_tokens
+        }
+    }
+
     pub fn apply_loaded_session(&mut self, session: Session) {
         self.prompt_tokens = session.usage.prompt_tokens;
         self.completion_tokens = session.usage.completion_tokens;
         self.total_tokens = session.usage.total_tokens;
+        self.context_tokens = 0;
         self.transcript = session.transcript.clone();
         self.transcript_timestamps = session.transcript_timestamps.clone();
         self.expanded_items.clear();
@@ -766,6 +825,15 @@ impl App {
         let _ = store.save(&prefs);
     }
 
+    pub(super) fn persist_context_window_pref(&self, model: &str, tokens: Option<u64>) {
+        let Some(ref store) = self.prefs_store else {
+            return;
+        };
+        let mut prefs = store.load().unwrap_or_default();
+        prefs.set_context_window(model, tokens);
+        let _ = store.save(&prefs);
+    }
+
     pub(super) fn persist_session(&mut self, messages: Vec<Message>) {
         if !self.session_dirty {
             return;
@@ -780,6 +848,7 @@ impl App {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.total_tokens,
+            completion_tokens_details: None,
         };
         if let Err(err) = store.save(&mut self.session) {
             self.push_transcript(TranscriptItem::Error(format!(

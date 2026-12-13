@@ -176,6 +176,10 @@ pub(super) fn render_model_selection(
                 " "
             };
             let suffix = if is_current { "  (active)" } else { "" };
+            let ctx_badge = sel
+                .context_window_for(model_id)
+                .map(|w| format!("  [{}]", format_compact_tokens(w)))
+                .unwrap_or_default();
             let style = if is_selected {
                 badge_style(palette.cyan)
             } else if is_current {
@@ -185,10 +189,18 @@ pub(super) fn render_model_selection(
             } else {
                 Style::default()
             };
-            lines.push(Line::from(Span::styled(
-                format!("{marker} {model_id}{suffix}"),
-                style,
-            )));
+            let row = if is_selected {
+                Line::from(Span::styled(
+                    format!("{marker} {model_id}{suffix}{ctx_badge}"),
+                    style,
+                ))
+            } else {
+                Line::from(vec![
+                    Span::styled(format!("{marker} {model_id}{suffix}"), style),
+                    Span::styled(ctx_badge, muted_style()),
+                ])
+            };
+            lines.push(row);
         }
     }
     frame.render_widget(Paragraph::new(lines), sections[1]);
@@ -742,7 +754,18 @@ pub(super) fn render_system_prompt_modal(
         ])
         .split(inner);
 
-    let remaining = app.compact_tokens.saturating_sub(app.total_tokens);
+    let used = app.active_context_tokens();
+    let window = if app.context_window > 0 {
+        app.context_window
+    } else {
+        app.compact_tokens
+    };
+    let remaining = window.saturating_sub(used);
+    let compact_info = if app.compact_tokens > 0 {
+        format_compact_tokens(app.compact_tokens)
+    } else {
+        "off".to_string()
+    };
     let header_lines = vec![
         Line::from(Span::styled(
             " System Prompt Token Breakdown ",
@@ -756,11 +779,13 @@ pub(super) fn render_system_prompt_modal(
         )),
         Line::raw(format!(
             "  Conversation:   {} tok",
-            format_compact_tokens(app.total_tokens.saturating_sub(app.system_prompt_tokens))
+            format_compact_tokens(used.saturating_sub(app.system_prompt_tokens))
         )),
         Line::raw(format!(
-            "  Context limit:  {} tok  (Remaining: {} tok)",
-            format_compact_tokens(app.compact_tokens),
+            "  Context window: {} tok ({}) · Auto-compact: {} · Remaining: {}",
+            format_compact_tokens(window),
+            app.context_source,
+            compact_info,
             format_compact_tokens(remaining)
         )),
         Line::from(Span::styled(

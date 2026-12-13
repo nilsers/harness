@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
@@ -8,13 +10,17 @@ use crate::guardrails::{
     classify_command_risk, classify_plan_mode_command, CommandRisk, PlanModeDecision,
 };
 use crate::llm::{LlmClient, Message, StreamChunk};
+use crate::model_limits::ContextWindowSource;
 use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
 use crate::tool::{
     execute_bash_with_options, tool_definitions, truncate_output, BashArgs, BashExecOptions,
     ExecuteCodeArgs, ToolKind, ToolOutput, BASH_TOOL_NAME, PYTHON_TOOL_NAME,
 };
 
-use super::compaction::{is_context_length_error, CompactionMode, CompactionPolicy};
+use super::compaction::{
+    estimate_message_tokens, estimate_messages_tokens, estimate_tools_tokens,
+    is_context_length_error, CompactionMode, CompactionPolicy,
+};
 use super::loop_detector::{LoopAction, LoopDetector};
 use super::{Agent, AgentEvent, ApprovalDecision, ExecutionMode};
 
@@ -93,11 +99,12 @@ impl<C: LlmClient> Agent<C> {
             command: payload.to_string(),
         });
         let started = Instant::now();
+        let max_output_bytes = self.budgets.max_output_bytes;
         let has_filter = kind == ToolKind::Bash && self.components.has_filter_for_command(payload);
         let capture_limit = if has_filter {
-            self.max_output_bytes.max(FILTER_RAW_CAPTURE_BYTES)
+            max_output_bytes.max(FILTER_RAW_CAPTURE_BYTES)
         } else {
-            self.max_output_bytes
+            max_output_bytes
         };
         debug_log::log_block(
             "tool.exec",
@@ -130,7 +137,7 @@ impl<C: LlmClient> Agent<C> {
             }
             ToolKind::ExecuteCode => {
                 self.python
-                    .execute(payload, timeout, self.max_output_bytes)
+                    .execute(payload, timeout, max_output_bytes)
                     .await
             }
         };
@@ -143,7 +150,7 @@ impl<C: LlmClient> Agent<C> {
                         .filter_command_output(
                             payload,
                             &tool_output,
-                            self.max_output_bytes,
+                            max_output_bytes,
                             &self.workdir,
                         )
                         .await;
@@ -176,14 +183,14 @@ impl<C: LlmClient> Agent<C> {
                         debug_log::log_block("tool.filtered_llm", kind.name(), &formatted);
                     }
                 }
-                let ui_output = if tool_output.stdout.len() > self.max_output_bytes
-                    || tool_output.stderr.len() > self.max_output_bytes
+                let ui_output = if tool_output.stdout.len() > max_output_bytes
+                    || tool_output.stderr.len() > max_output_bytes
                 {
                     ToolOutput {
                         exit_code: tool_output.exit_code,
                         timed_out: tool_output.timed_out,
-                        stdout: truncate_output(&tool_output.stdout, self.max_output_bytes),
-                        stderr: truncate_output(&tool_output.stderr, self.max_output_bytes),
+                        stdout: truncate_output(&tool_output.stdout, max_output_bytes),
+                        stderr: truncate_output(&tool_output.stderr, max_output_bytes),
                     }
                 } else {
                     tool_output
@@ -222,6 +229,14 @@ impl<C: LlmClient> Agent<C> {
         }
     }
 
+    fn push_tool_message(&mut self, call_id: impl Into<String>, content: impl Into<String>) {
+        let msg = Message::tool(call_id, content);
+        self.context_tokens = self
+            .context_tokens
+            .saturating_add(estimate_message_tokens(&msg));
+        self.messages.push(msg);
+    }
+
     pub(super) async fn run_turn_inner(
         &mut self,
         user_input: &str,
@@ -240,25 +255,47 @@ impl<C: LlmClient> Agent<C> {
             ),
             user_input,
         );
-        self.messages.push(Message::user(user_input));
-
         let tools = tool_definitions();
+        let user_msg = Message::user(user_input);
+        let user_msg_tokens = estimate_message_tokens(&user_msg);
+        self.messages.push(user_msg);
+        if self.context_tokens == 0 {
+            self.context_tokens =
+                estimate_messages_tokens(&self.messages) + estimate_tools_tokens(&tools);
+        } else {
+            self.context_tokens = self.context_tokens.saturating_add(user_msg_tokens);
+        }
+
         let mut last_assistant_text = String::new();
         let mut loop_detector = LoopDetector::default();
 
         for turn_idx in 0..self.max_turns {
-            if turn_idx > 0 && self.needs_compaction_with(compaction_policy) {
+            let active_policy = if compaction_policy.compact_tokens > 0
+                && self.budgets.source == ContextWindowSource::RuntimeLearned
+            {
+                CompactionPolicy {
+                    compact_tokens: compaction_policy
+                        .compact_tokens
+                        .min(self.budgets.compact_tokens),
+                    compact_message_count: compaction_policy.compact_message_count,
+                }
+            } else {
+                compaction_policy
+            };
+            if turn_idx > 0 && self.needs_compaction_with(active_policy) {
                 self.compact_with_mode(mid_turn_mode, true, events).await;
             }
             debug_log::log(
                 "agent.turn",
                 &format!(
-                    "round {}/{} mode={:?} messages={} context_tokens={} cumulative_tokens={}",
+                    "round {}/{} mode={:?} messages={} context_tokens={} compact_tokens={} context_window={} cumulative_tokens={}",
                     turn_idx + 1,
                     self.max_turns,
                     self.mode.get(),
                     self.messages.len(),
                     self.context_tokens,
+                    active_policy.compact_tokens,
+                    self.budgets.context_window,
                     self.cumulative_tokens
                 ),
             );
@@ -273,13 +310,15 @@ impl<C: LlmClient> Agent<C> {
             }
 
             let mut retried_after_overflow = false;
-            let response = loop {
+            let (response, saw_reasoning) = loop {
                 let _ = events.send(AgentEvent::Thinking);
                 let llm_messages = self.build_messages_for_llm();
+                let saw_reasoning_flag = Arc::new(AtomicBool::new(false));
 
                 let res = if self.stream {
                     let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
                     let events_fwd = events.clone();
+                    let reasoning_flag_clone = Arc::clone(&saw_reasoning_flag);
                     let forwarder = tokio::spawn(async move {
                         while let Some(chunk) = chunk_rx.recv().await {
                             match chunk {
@@ -287,6 +326,7 @@ impl<C: LlmClient> Agent<C> {
                                     let _ = events_fwd.send(AgentEvent::AssistantDelta(s));
                                 }
                                 StreamChunk::ReasoningDelta(s) => {
+                                    reasoning_flag_clone.store(true, Ordering::Relaxed);
                                     let _ = events_fwd.send(AgentEvent::ReasoningDelta(s));
                                 }
                             }
@@ -305,10 +345,21 @@ impl<C: LlmClient> Agent<C> {
                 drop(llm_messages);
 
                 match res {
-                    Ok(resp) => break resp,
+                    Ok(resp) => {
+                        break (resp, saw_reasoning_flag.load(Ordering::Relaxed));
+                    }
                     Err(err) if !retried_after_overflow && is_context_length_error(&err) => {
                         retried_after_overflow = true;
+                        let pre_overflow_tokens = self.context_tokens;
+                        // Learn immediately if the error body explicitly names the token limit.
+                        self.learn_context_limit_from_error(&err, None, events);
                         let outcome = self.compact_with_mode(mid_turn_mode, true, events).await;
+                        // If the error had no explicit number, ratchet heuristically from measured context.
+                        self.learn_context_limit_from_error(
+                            &err,
+                            Some(pre_overflow_tokens),
+                            events,
+                        );
                         if outcome.did_compact() {
                             continue;
                         }
@@ -324,12 +375,7 @@ impl<C: LlmClient> Agent<C> {
                 }
             };
 
-            if let Some(usage) = response.usage {
-                self.context_tokens = usage.total_tokens;
-                self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
-                let _ = events.send(AgentEvent::UsageUpdated(usage));
-            }
-
+            let usage_opt = response.usage;
             let Some(choice) = response.choices.into_iter().next() else {
                 let _ = events.send(AgentEvent::AssistantMessageDone);
                 let _ = events.send(AgentEvent::Error(
@@ -339,6 +385,32 @@ impl<C: LlmClient> Agent<C> {
             };
 
             let assistant_msg = choice.message;
+            let assistant_est = estimate_message_tokens(&assistant_msg);
+            if let Some(usage) = usage_opt {
+                let explicit_reasoning = usage.reasoning_tokens();
+                self.context_tokens = if explicit_reasoning > 0 {
+                    usage.total_tokens.saturating_sub(explicit_reasoning)
+                } else if saw_reasoning
+                    && usage.completion_tokens > assistant_est.saturating_add(64)
+                {
+                    usage.prompt_tokens.saturating_add(assistant_est)
+                } else {
+                    usage.total_tokens
+                };
+                self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
+                let _ = events.send(AgentEvent::UsageUpdated(usage));
+                let _ = events.send(AgentEvent::ContextUpdated {
+                    budgets: self.budgets,
+                    context_tokens: self.context_tokens,
+                });
+            } else {
+                self.context_tokens = self.context_tokens.saturating_add(assistant_est);
+                let _ = events.send(AgentEvent::ContextUpdated {
+                    budgets: self.budgets,
+                    context_tokens: self.context_tokens,
+                });
+            }
+
             let text_content = assistant_msg.content.clone().unwrap_or_default();
             let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
 
@@ -361,10 +433,7 @@ impl<C: LlmClient> Agent<C> {
             let mut doom_loop_reason: Option<String> = None;
             for call in tool_calls {
                 if doom_loop_reason.is_some() {
-                    self.messages.push(Message::tool(
-                        call.id,
-                        "Skipped due to doom-loop guardrail.",
-                    ));
+                    self.push_tool_message(call.id, "Skipped due to doom-loop guardrail.");
                     continue;
                 }
 
@@ -379,7 +448,7 @@ impl<C: LlmClient> Agent<C> {
                         events,
                         &mut doom_loop_reason,
                     );
-                    self.messages.push(Message::tool(call.id, msg));
+                    self.push_tool_message(call.id, msg);
                     continue;
                 };
 
@@ -403,7 +472,7 @@ impl<C: LlmClient> Agent<C> {
                             events,
                             &mut doom_loop_reason,
                         );
-                        self.messages.push(Message::tool(call.id, msg));
+                        self.push_tool_message(call.id, msg);
                         continue;
                     }
                 };
@@ -430,10 +499,10 @@ impl<C: LlmClient> Agent<C> {
                                 events,
                                 &mut doom_loop_reason,
                             );
-                            self.messages.push(Message::tool(
+                            self.push_tool_message(
                                 call.id,
                                 format!("Plan Mode (read-only):\n{formatted}"),
-                            ));
+                            );
                         }
                         PlanModeDecision::BlockMutation { reason } => {
                             debug_log::log(
@@ -457,7 +526,7 @@ impl<C: LlmClient> Agent<C> {
                                 events,
                                 &mut doom_loop_reason,
                             );
-                            self.messages.push(Message::tool(call.id, msg));
+                            self.push_tool_message(call.id, msg);
                         }
                     }
                     continue;
@@ -486,10 +555,10 @@ impl<C: LlmClient> Agent<C> {
                         }
                         ApprovalOutcome::Declined => {
                             debug_log::log("guardrail.approval", "decision=decline");
-                            self.messages.push(Message::tool(
+                            self.push_tool_message(
                                 call.id,
                                 "Execution declined by user.".to_string(),
-                            ));
+                            );
                             continue;
                         }
                         ApprovalOutcome::Aborted => {
@@ -508,7 +577,7 @@ impl<C: LlmClient> Agent<C> {
                     events,
                     &mut doom_loop_reason,
                 );
-                self.messages.push(Message::tool(call.id, formatted));
+                self.push_tool_message(call.id, formatted);
             }
 
             if let Some(reason) = doom_loop_reason {

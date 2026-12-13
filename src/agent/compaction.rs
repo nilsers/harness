@@ -1,12 +1,14 @@
 use tokio::sync::mpsc;
 
 use crate::goal::{build_compaction_prompt, build_post_compaction_prompt};
-use crate::llm::{LlmClient, Message};
+use crate::llm::{LlmClient, Message, ToolDefinition};
+use crate::model_limits::{
+    fallback_msg_max_bytes, fallback_trim_target_tokens, shrink_tool_max_bytes,
+    summary_input_target_tokens,
+};
 
 use super::{Agent, AgentEvent};
 
-const SHRINK_TOOL_MAX_BYTES: usize = 2_000;
-const FALLBACK_MSG_MAX_BYTES: usize = 4_000;
 const MIN_RECENT_GROUPS: usize = 2;
 
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +43,22 @@ impl CompactionOutcome {
     pub(super) fn did_compact(&self) -> bool {
         !matches!(self, Self::Skipped)
     }
+}
+
+pub(super) fn estimate_text_tokens(s: &str) -> u64 {
+    (s.chars().count() / 4) as u64 + 4
+}
+
+pub(super) fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
+    tools
+        .iter()
+        .map(|t| {
+            let schema_chars = t.function.name.chars().count()
+                + t.function.description.chars().count()
+                + t.function.parameters.to_string().chars().count();
+            (schema_chars / 4) as u64 + 16
+        })
+        .sum()
 }
 
 pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
@@ -144,11 +162,14 @@ fn group_messages(msgs: &[Message]) -> Vec<Vec<Message>> {
     groups
 }
 
-fn shrink_messages_for_summary(messages: &[Message]) -> Vec<Message> {
+fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec<Message> {
     let (system, rest) = match messages.split_first() {
         Some((first, tail)) if first.role == "system" => (Some(first.clone()), tail),
         _ => (None, messages),
     };
+
+    let tool_max_bytes = shrink_tool_max_bytes(context_window);
+    let target_tokens = summary_input_target_tokens(context_window);
 
     let mut groups = group_messages(rest);
     if groups.len() > MIN_RECENT_GROUPS {
@@ -156,22 +177,44 @@ fn shrink_messages_for_summary(messages: &[Message]) -> Vec<Message> {
         groups.drain(..drop_count);
     }
 
-    let mut shrunk = Vec::with_capacity(messages.len());
-    if let Some(sys) = system {
-        shrunk.push(sys);
-    }
-    for group in groups {
-        for mut msg in group {
-            if msg.role == "tool" {
-                if let Some(content) = msg.content.as_deref() {
-                    if content.len() > SHRINK_TOOL_MAX_BYTES {
-                        msg.content = Some(truncate_utf8_head_tail(content, SHRINK_TOOL_MAX_BYTES));
+    let assemble = |kept: &[Vec<Message>], byte_cap: usize| -> Vec<Message> {
+        let mut out = Vec::with_capacity(messages.len());
+        if let Some(ref sys) = system {
+            out.push(sys.clone());
+        }
+        for group in kept {
+            for mut msg in group.iter().cloned() {
+                if msg.role == "tool" {
+                    if let Some(content) = msg.content.as_deref() {
+                        if content.len() > byte_cap {
+                            msg.content = Some(truncate_utf8_head_tail(content, byte_cap));
+                        }
                     }
                 }
+                out.push(msg);
             }
-            shrunk.push(msg);
+        }
+        out
+    };
+
+    let mut shrunk = assemble(&groups, tool_max_bytes);
+    while estimate_messages_tokens(&shrunk) > target_tokens && groups.len() > 1 {
+        groups.remove(0);
+        shrunk = assemble(&groups, tool_max_bytes);
+    }
+
+    if estimate_messages_tokens(&shrunk) > target_tokens {
+        let non_sys = shrunk.len().saturating_sub(1).max(1);
+        let per_msg_bytes = ((target_tokens as usize).saturating_mul(4) / non_sys).max(256);
+        for msg in shrunk.iter_mut().skip(usize::from(system.is_some())) {
+            if let Some(content) = msg.content.as_deref() {
+                if content.len() > per_msg_bytes {
+                    msg.content = Some(truncate_utf8_head_tail(content, per_msg_bytes));
+                }
+            }
         }
     }
+
     shrunk
 }
 
@@ -179,6 +222,7 @@ fn fallback_trim_messages(
     system_prompt: &str,
     messages: &[Message],
     mode: CompactionMode<'_>,
+    context_window: u64,
 ) -> Option<Vec<Message>> {
     let before_tokens = estimate_messages_tokens(messages);
     let rest = match messages.split_first() {
@@ -186,48 +230,62 @@ fn fallback_trim_messages(
         _ => messages,
     };
 
+    let msg_max_bytes = fallback_msg_max_bytes(context_window);
+    let target_tokens = fallback_trim_target_tokens(context_window);
+
     let mut groups = group_messages(rest);
-    let kept_groups: Vec<Vec<Message>> = if groups.len() > MIN_RECENT_GROUPS {
+    if groups.len() > MIN_RECENT_GROUPS {
         let drop_count = (groups.len() / 2)
             .max(1)
             .min(groups.len() - MIN_RECENT_GROUPS);
         groups.drain(..drop_count);
-        groups
-    } else {
-        groups
-    };
-
-    let mut trimmed = vec![Message::system(system_prompt.to_string())];
-    match mode {
-        CompactionMode::MidTurnInteractive { user_input } => {
-            trimmed.push(Message::user(format!(
-                "Earlier conversation history was trimmed to fit the context window. \
-                 Continue working on the user's request without asking them to repeat themselves.\n\n\
-                 Original request:\n{user_input}"
-            )));
-        }
-        CompactionMode::GoalMidTurn { objective, .. }
-        | CompactionMode::GoalBetweenIterations { objective } => {
-            trimmed.push(Message::user(format!(
-                "Earlier conversation history was trimmed to fit the context window. \
-                 Continue working toward the goal objective:\n{objective}"
-            )));
-        }
-        CompactionMode::BetweenTurns => {
-            trimmed.push(Message::user(
-                "Earlier conversation history was trimmed to fit the context window.",
-            ));
-        }
     }
 
-    for group in kept_groups {
-        for mut msg in group {
+    let notice = match mode {
+        CompactionMode::MidTurnInteractive { user_input } => Message::user(format!(
+            "Earlier conversation history was trimmed to fit the context window. \
+             Continue working on the user's request without asking them to repeat themselves.\n\n\
+             Original request:\n{user_input}"
+        )),
+        CompactionMode::GoalMidTurn { objective, .. }
+        | CompactionMode::GoalBetweenIterations { objective } => Message::user(format!(
+            "Earlier conversation history was trimmed to fit the context window. \
+             Continue working toward the goal objective:\n{objective}"
+        )),
+        CompactionMode::BetweenTurns => {
+            Message::user("Earlier conversation history was trimmed to fit the context window.")
+        }
+    };
+
+    let assemble = |kept: &[Vec<Message>], byte_cap: usize| -> Vec<Message> {
+        let mut out = vec![Message::system(system_prompt.to_string()), notice.clone()];
+        for group in kept {
+            for mut msg in group.iter().cloned() {
+                if let Some(content) = msg.content.as_deref() {
+                    if content.len() > byte_cap {
+                        msg.content = Some(truncate_utf8_head_tail(content, byte_cap));
+                    }
+                }
+                out.push(msg);
+            }
+        }
+        out
+    };
+
+    let mut trimmed = assemble(&groups, msg_max_bytes);
+    while estimate_messages_tokens(&trimmed) > target_tokens && !groups.is_empty() {
+        groups.remove(0);
+        trimmed = assemble(&groups, msg_max_bytes);
+    }
+
+    if estimate_messages_tokens(&trimmed) > target_tokens && trimmed.len() > 1 {
+        let tighter_bytes = (msg_max_bytes / 2).max(512);
+        for msg in trimmed.iter_mut().skip(1) {
             if let Some(content) = msg.content.as_deref() {
-                if content.len() > FALLBACK_MSG_MAX_BYTES {
-                    msg.content = Some(truncate_utf8_head_tail(content, FALLBACK_MSG_MAX_BYTES));
+                if content.len() > tighter_bytes {
+                    msg.content = Some(truncate_utf8_head_tail(content, tighter_bytes));
                 }
             }
-            trimmed.push(msg);
         }
     }
 
@@ -279,6 +337,23 @@ impl<C: LlmClient> Agent<C> {
         token_triggered || message_triggered
     }
 
+    pub(super) fn needs_compaction_for_incoming(
+        &self,
+        policy: CompactionPolicy,
+        incoming_text: &str,
+    ) -> bool {
+        if self.needs_compaction_with(policy) {
+            return true;
+        }
+        if self.messages.len() > 2 && policy.compact_tokens > 0 {
+            let projected = self
+                .context_tokens
+                .saturating_add(estimate_text_tokens(incoming_text));
+            return projected >= policy.compact_tokens;
+        }
+        false
+    }
+
     pub(super) async fn compact_with_mode(
         &mut self,
         mode: CompactionMode<'_>,
@@ -292,21 +367,32 @@ impl<C: LlmClient> Agent<C> {
         let before = self.messages.len();
         let request_prompt = build_compaction_request_prompt(mode);
 
-        let summary = self
-            .request_compaction_summary(self.messages.clone(), &request_prompt, events)
-            .await;
+        let full_est =
+            estimate_messages_tokens(&self.messages) + estimate_text_tokens(&request_prompt);
+        let hard_summary_cap = (self.budgets.context_window.saturating_mul(85)) / 100;
 
-        let summary = match summary {
-            Some(s) => Some(s),
-            None => {
-                let shrunk = shrink_messages_for_summary(&self.messages);
-                if shrunk.len() < self.messages.len()
-                    || estimate_messages_tokens(&shrunk) < estimate_messages_tokens(&self.messages)
-                {
-                    self.request_compaction_summary(shrunk, &request_prompt, events)
-                        .await
-                } else {
-                    None
+        let summary = if full_est > hard_summary_cap {
+            let shrunk = shrink_messages_for_summary(&self.messages, self.budgets.context_window);
+            self.request_compaction_summary(shrunk, &request_prompt, events)
+                .await
+        } else {
+            let first_try = self
+                .request_compaction_summary(self.messages.clone(), &request_prompt, events)
+                .await;
+            match first_try {
+                Some(s) => Some(s),
+                None => {
+                    let shrunk =
+                        shrink_messages_for_summary(&self.messages, self.budgets.context_window);
+                    if shrunk.len() < self.messages.len()
+                        || estimate_messages_tokens(&shrunk)
+                            < estimate_messages_tokens(&self.messages)
+                    {
+                        self.request_compaction_summary(shrunk, &request_prompt, events)
+                            .await
+                    } else {
+                        None
+                    }
                 }
             }
         };
@@ -339,16 +425,28 @@ impl<C: LlmClient> Agent<C> {
             self.context_tokens = estimate_messages_tokens(&self.messages);
             let after = self.messages.len();
             let _ = events.send(AgentEvent::ContextCompacted { before, after });
+            let _ = events.send(AgentEvent::ContextUpdated {
+                budgets: self.budgets,
+                context_tokens: self.context_tokens,
+            });
             return CompactionOutcome::Compacted { summary };
         }
 
         if allow_fallback_trim {
-            if let Some(trimmed) = fallback_trim_messages(&self.system_prompt, &self.messages, mode)
-            {
+            if let Some(trimmed) = fallback_trim_messages(
+                &self.system_prompt,
+                &self.messages,
+                mode,
+                self.budgets.context_window,
+            ) {
                 self.messages = trimmed;
                 self.context_tokens = estimate_messages_tokens(&self.messages);
                 let after = self.messages.len();
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
+                let _ = events.send(AgentEvent::ContextUpdated {
+                    budgets: self.budgets,
+                    context_tokens: self.context_tokens,
+                });
                 return CompactionOutcome::FallbackTrimmed;
             }
         }
@@ -364,11 +462,15 @@ impl<C: LlmClient> Agent<C> {
     ) -> Option<String> {
         summary_messages.push(Message::user(request_prompt));
 
-        let resp = self
-            .client
-            .chat_completion(&summary_messages, &[])
-            .await
-            .ok()?;
+        let resp = match self.client.chat_completion(&summary_messages, &[]).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                if is_context_length_error(&err) {
+                    self.learn_context_limit_from_error(&err, None, events);
+                }
+                return None;
+            }
+        };
         if let Some(usage) = resp.usage {
             self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
             let _ = events.send(AgentEvent::UsageUpdated(usage));

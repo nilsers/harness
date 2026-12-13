@@ -10,7 +10,7 @@ use crate::session::TranscriptItem;
 use crate::tool::ToolKind;
 
 use super::clipboard::CopyTarget;
-use super::commands::{handle_slash_command, matching_slash_commands};
+use super::commands::{apply_model_switch_to_app, handle_slash_command, matching_slash_commands};
 use super::state::{
     ActiveGoal, AgentStatus, App, MouseSelection, PendingApproval, ScrollState, ToastLevel,
     UpgradeSelection, UpgradeSelectionState,
@@ -129,12 +129,8 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
                 app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return;
             }
-            agent.lock().await.set_model(chosen_model.clone());
-            app.model = chosen_model.clone();
-            app.session.model = chosen_model.clone();
-            app.session_dirty = true;
-            app.persist_model_pref(&chosen_model);
-            app.show_toast(format!("Model: {chosen_model}"), ToastLevel::Success);
+            let outcome = agent.lock().await.set_model(chosen_model.clone());
+            apply_model_switch_to_app(app, &chosen_model, outcome);
         }
         return;
     }
@@ -945,8 +941,10 @@ async fn load_selected_session<C: LlmClient + 'static>(
             let mut guard = agent.lock().await;
             guard.load_messages(loaded.messages.clone());
             guard.set_cumulative_tokens(loaded.usage.total_tokens);
+            let ctx_tok = guard.context_tokens();
             drop(guard);
             app.apply_loaded_session(loaded);
+            app.context_tokens = ctx_tok;
         }
         Err(err) => {
             app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
@@ -1055,6 +1053,13 @@ pub(super) fn handle_agent_event(
             app.prompt_tokens = usage.prompt_tokens;
             app.completion_tokens = usage.completion_tokens;
             app.total_tokens = usage.total_tokens;
+        }
+        AgentEvent::ContextUpdated {
+            budgets,
+            context_tokens,
+        } => {
+            app.apply_budgets(budgets);
+            app.context_tokens = context_tokens;
         }
         AgentEvent::AutoApproveChanged(is_auto) => {
             if app.mode != ExecutionMode::Plan {

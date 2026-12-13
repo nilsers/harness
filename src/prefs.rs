@@ -12,6 +12,8 @@ pub struct UserPrefs {
     pub models_by_base_url: BTreeMap<String, String>,
     #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub context_windows_by_model: BTreeMap<String, u64>,
 }
 
 impl UserPrefs {
@@ -23,6 +25,26 @@ impl UserPrefs {
     pub fn set_model(&mut self, base_url: &str, model: String) {
         let key = normalize_base_url(base_url).to_string();
         self.models_by_base_url.insert(key, model);
+    }
+
+    #[cfg(test)]
+    pub fn context_window_for(&self, model: &str) -> Option<u64> {
+        self.context_windows_by_model.get(model.trim()).copied()
+    }
+
+    pub fn set_context_window(&mut self, model: &str, tokens: Option<u64>) {
+        let key = model.trim();
+        if key.is_empty() {
+            return;
+        }
+        match tokens {
+            Some(n) => {
+                self.context_windows_by_model.insert(key.to_string(), n);
+            }
+            None => {
+                self.context_windows_by_model.remove(key);
+            }
+        }
     }
 }
 
@@ -107,6 +129,7 @@ mod tests {
 
         let mut updated = loaded;
         updated.reasoning_effort = None;
+        updated.set_context_window("qwen3-coder", Some(65_536));
         store.save(&updated).unwrap();
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.reasoning_effort, None);
@@ -114,6 +137,11 @@ mod tests {
             reloaded.model_for("http://localhost:8000/v1"),
             Some("qwen3-coder")
         );
+        assert_eq!(reloaded.context_window_for("qwen3-coder"), Some(65_536));
+
+        let mut cleared = reloaded;
+        cleared.set_context_window("qwen3-coder", None);
+        assert_eq!(cleared.context_window_for("qwen3-coder"), None);
 
         let _ = fs::remove_dir_all(&dir);
     }

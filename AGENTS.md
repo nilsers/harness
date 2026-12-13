@@ -9,6 +9,7 @@
 - `src/debug_log.rs` — File-backed debug logger (`--debug`, `--debug-log`, `/debug`).
 - `src/components/` — User-extendable software components (`.harness/components.json`, `.harness/bin/`), output filters (`filters.rs`), and runner (`runner.rs`).
 - `src/llm/` — OpenAI-compatible HTTP/SSE client (`client.rs`), wire types (`types.rs`), streaming accumulator (`sse.rs`), and `LlmClient` trait (`mod.rs`).
+- `src/model_limits.rs` — Multi-tier model context window resolution, proportional compaction/tool-output budget scaling, and provider 400-error limit parsing.
 - `src/tool/` — `bash` and stateful `execute_code` schemas & truncation (`mod.rs`), bounded subprocess runner (`subprocess.rs`), and persistent Python 3 REPL worker (`python.rs`).
 - `src/guardrails/` — High-risk command detection (`risk.rs`), read-only Plan Mode bash allowlist (`plan_mode.rs`), and sensitive env-var scrubbing (`mod.rs`).
 - `src/session.rs` — Global persistent session storage (`~/.harness/sessions/`) with atomic JSON writes.

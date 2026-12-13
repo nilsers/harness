@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use reqwest::Client;
+use std::collections::BTreeMap;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -11,8 +12,8 @@ use crate::debug_log;
 
 use super::sse::SseAccumulator;
 use super::types::{
-    ChatCompletionRequest, ChatCompletionResponse, Message, ModelsResponse, StreamChunk,
-    StreamOptions, ToolDefinition,
+    ChatCompletionRequest, ChatCompletionResponse, Message, ModelEntry, ModelsResponse,
+    StreamChunk, StreamOptions, ToolDefinition,
 };
 use super::LlmClient;
 
@@ -26,6 +27,7 @@ pub struct OpenAiClient {
     api_key: Option<String>,
     model: RwLock<String>,
     reasoning_effort: RwLock<Option<ReasoningEffort>>,
+    model_context_windows: RwLock<BTreeMap<String, u64>>,
 }
 
 impl OpenAiClient {
@@ -46,23 +48,39 @@ impl OpenAiClient {
             api_key,
             model: RwLock::new(model),
             reasoning_effort: RwLock::new(reasoning_effort),
+            model_context_windows: RwLock::new(BTreeMap::new()),
         }
     }
 
-    pub async fn fetch_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>> {
+    pub fn seed_reported_context_windows(&self, entries: &[ModelEntry]) {
+        let mut guard = self
+            .model_context_windows
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for entry in entries {
+            if let Some(ctx) = entry.reported_context_window() {
+                guard.insert(entry.id.clone(), ctx);
+            }
+        }
+    }
+
+    pub async fn fetch_model_entries(
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<ModelEntry>> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(MODELS_FETCH_TIMEOUT_SECS))
             .build()
             .unwrap_or_else(|_| Client::new());
-        Self::fetch_models_with_client(&http, base_url, api_key).await
+        Self::fetch_model_entries_with_client(&http, base_url, api_key).await
     }
 
-    async fn fetch_models_with_client(
+    async fn fetch_model_entries_with_client(
         http: &Client,
         base_url: &str,
         api_key: Option<&str>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<ModelEntry>> {
         let url = format!("{}/models", base_url.trim_end_matches('/'));
         let mut req = http
             .get(&url)
@@ -105,20 +123,24 @@ impl OpenAiClient {
         let parsed: ModelsResponse = serde_json::from_str(&body)
             .with_context(|| format!("Failed to parse /models response: {body}"))?;
 
-        let mut ids: Vec<String> = parsed.data.into_iter().map(|m| m.id).collect();
-        ids.sort();
-        ids.dedup();
-        Ok(ids)
+        let mut entries = parsed.data;
+        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        entries.dedup_by(|a, b| a.id == b.id);
+        Ok(entries)
     }
 
-    pub async fn fetch_first_model(base_url: &str, api_key: Option<&str>) -> Result<String> {
-        let models = Self::fetch_models(base_url, api_key).await?;
-        models.into_iter().next().ok_or_else(|| {
+    pub async fn fetch_first_model_entry(
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<(String, Vec<ModelEntry>)> {
+        let entries = Self::fetch_model_entries(base_url, api_key).await?;
+        let first = entries.first().map(|m| m.id.clone()).ok_or_else(|| {
             anyhow!(
                 "Server at {}/models returned an empty model list.",
                 base_url.trim_end_matches('/')
             )
-        })
+        })?;
+        Ok((first, entries))
     }
 
     pub fn current_model(&self) -> String {
@@ -139,6 +161,10 @@ impl OpenAiClient {
 
 #[async_trait]
 impl LlmClient for OpenAiClient {
+    fn model_name(&self) -> Option<String> {
+        Some(self.current_model())
+    }
+
     fn reasoning_effort(&self) -> Option<ReasoningEffort> {
         *self
             .reasoning_effort
@@ -157,8 +183,23 @@ impl LlmClient for OpenAiClient {
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = model;
     }
 
+    fn reported_context_window(&self, model: &str) -> Option<u64> {
+        self.model_context_windows
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(model)
+            .copied()
+    }
+
     async fn list_models(&self) -> Result<Vec<String>> {
-        Self::fetch_models_with_client(&self.http, &self.base_url, self.api_key.as_deref()).await
+        let entries = Self::fetch_model_entries_with_client(
+            &self.http,
+            &self.base_url,
+            self.api_key.as_deref(),
+        )
+        .await?;
+        self.seed_reported_context_windows(&entries);
+        Ok(entries.into_iter().map(|e| e.id).collect())
     }
 
     async fn chat_completion(

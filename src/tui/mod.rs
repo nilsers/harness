@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use crate::agent::{Agent, AgentEvent, ExecutionMode};
 use crate::debug_log;
 use crate::llm::LlmClient;
+use crate::model_limits::ModelBudgets;
 use crate::prefs::PrefsStore;
 pub use crate::session::TranscriptItem;
 use crate::session::{Session, SessionStore};
@@ -51,7 +52,7 @@ pub struct TuiOptions {
     pub is_mlx: bool,
     pub mode: ExecutionMode,
     pub max_goal_iterations: usize,
-    pub compact_tokens: u64,
+    pub budgets: ModelBudgets,
     pub compact_message_count: usize,
     pub session_store: Option<SessionStore>,
     pub prefs_store: Option<PrefsStore>,
@@ -124,7 +125,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     app.system_prompt_tokens = agent.system_prompt_tokens();
     app.system_prompt_text = agent.system_prompt_text().to_string();
     app.max_goal_iterations = opts.max_goal_iterations;
-    app.compact_tokens = opts.compact_tokens;
+    app.apply_budgets(opts.budgets);
     app.compact_message_count = opts.compact_message_count;
     app.session_store = opts.session_store;
     app.refresh_recent_sessions();
@@ -132,6 +133,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     app.base_url = opts.base_url;
     if let Some(session) = opts.initial_session {
         app.apply_loaded_session(session);
+        app.context_tokens = agent.context_tokens();
     }
     if let Some(log_path) = debug_log::log_path() {
         app.debug_mode = true;

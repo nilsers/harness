@@ -4,23 +4,35 @@ mod loop_detector;
 mod tests;
 mod turn;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::components::ComponentRegistry;
-use crate::config::{Config, ReasoningEffort};
+use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
 use crate::debug_log;
 use crate::goal::{
     build_goal_initial_prompt, build_goal_nudge_prompt, build_post_compaction_prompt,
     build_verification_failed_prompt, parse_goal_signal, GoalOutcome, GoalSignal,
 };
 use crate::llm::{LlmClient, Message, Usage};
+use crate::model_limits::{
+    parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ContextWindowSource,
+    ModelBudgets, MIN_CONTEXT_WINDOW,
+};
 use crate::tool::{PythonSession, ToolKind, ToolOutput};
 
 use compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
 use turn::TurnOutcome;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelSwitchOutcome {
+    pub budgets: ModelBudgets,
+    pub context_tokens: u64,
+    pub exceeds_compact_threshold: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalDecision {
@@ -112,6 +124,10 @@ pub enum AgentEvent {
         reason: String,
     },
     UsageUpdated(Usage),
+    ContextUpdated {
+        budgets: ModelBudgets,
+        context_tokens: u64,
+    },
     AutoApproveChanged(bool),
     GoalStarted {
         objective: String,
@@ -140,6 +156,14 @@ pub enum AgentEvent {
 
 pub struct Agent<C: LlmClient> {
     pub(super) client: Arc<C>,
+    pub(super) model: String,
+    pub(super) is_mlx: bool,
+    pub(super) explicit_context_window: Option<u64>,
+    pub(super) prefs_context_windows: BTreeMap<String, u64>,
+    pub(super) learned_context_windows: BTreeMap<String, u64>,
+    pub(super) explicit_compact_tokens: Option<u64>,
+    pub(super) explicit_max_output_bytes: Option<usize>,
+    pub(super) budgets: ModelBudgets,
     pub(super) messages: Vec<Message>,
     pub(super) system_prompt: String,
     pub(super) workdir: PathBuf,
@@ -147,8 +171,6 @@ pub struct Agent<C: LlmClient> {
     pub(super) python: PythonSession,
     pub(super) default_timeout: u64,
     pub(super) max_turns: usize,
-    pub(super) max_output_bytes: usize,
-    pub(super) compact_tokens: u64,
     pub(super) compact_message_count: usize,
     pub(super) max_tokens: Option<u64>,
     pub(super) context_tokens: u64,
@@ -163,8 +185,30 @@ impl<C: LlmClient> Agent<C> {
         let messages = vec![Message::system(system_prompt.clone())];
         let workdir = config.resolved_workdir();
         let components = ComponentRegistry::load(&workdir);
+        let model = client
+            .model_name()
+            .or_else(|| config.explicit_model())
+            .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string());
+        let budgets = resolve_model_budgets(BudgetInputs {
+            model: &model,
+            is_mlx: config.mlx,
+            explicit_context_window: config.context_window,
+            pref_context_window: None,
+            server_context_window: client.reported_context_window(&model),
+            learned_context_window: None,
+            explicit_compact_tokens: config.compact_tokens,
+            explicit_max_output_bytes: config.max_output_bytes,
+        });
         Self {
             client,
+            model,
+            is_mlx: config.mlx,
+            explicit_context_window: config.context_window,
+            prefs_context_windows: BTreeMap::new(),
+            learned_context_windows: BTreeMap::new(),
+            explicit_compact_tokens: config.compact_tokens,
+            explicit_max_output_bytes: config.max_output_bytes,
+            budgets,
             messages,
             system_prompt,
             python: PythonSession::new(workdir.clone()),
@@ -172,14 +216,110 @@ impl<C: LlmClient> Agent<C> {
             components,
             default_timeout: config.timeout,
             max_turns: config.max_turns,
-            max_output_bytes: config.max_output_bytes,
-            compact_tokens: config.compact_tokens,
             compact_message_count: config.compact_message_count,
             max_tokens: config.max_tokens,
             context_tokens: 0,
             cumulative_tokens: 0,
             stream: config.streaming_enabled(),
             mode,
+        }
+    }
+
+    pub fn budgets(&self) -> ModelBudgets {
+        self.budgets
+    }
+
+    pub fn context_tokens(&self) -> u64 {
+        self.context_tokens
+    }
+
+    pub fn budgets_for_model(&self, model: &str) -> ModelBudgets {
+        resolve_model_budgets(BudgetInputs {
+            model,
+            is_mlx: self.is_mlx,
+            explicit_context_window: self.explicit_context_window,
+            pref_context_window: self.prefs_context_windows.get(model.trim()).copied(),
+            server_context_window: self.client.reported_context_window(model.trim()),
+            learned_context_window: self.learned_context_windows.get(model.trim()).copied(),
+            explicit_compact_tokens: self.explicit_compact_tokens,
+            explicit_max_output_bytes: self.explicit_max_output_bytes,
+        })
+    }
+
+    fn recompute_budgets(&mut self) -> ModelSwitchOutcome {
+        self.budgets = self.budgets_for_model(&self.model);
+        if self.context_tokens == 0 && self.messages.len() > 1 {
+            self.context_tokens = compaction::estimate_messages_tokens(&self.messages);
+        }
+        let exceeds_compact_threshold = self.budgets.compact_tokens > 0
+            && self.messages.len() > 2
+            && self.context_tokens >= self.budgets.compact_tokens;
+        ModelSwitchOutcome {
+            budgets: self.budgets,
+            context_tokens: self.context_tokens,
+            exceeds_compact_threshold,
+        }
+    }
+
+    pub fn seed_context_window_prefs(&mut self, prefs: BTreeMap<String, u64>) {
+        self.prefs_context_windows = prefs;
+        let _ = self.recompute_budgets();
+    }
+
+    pub fn set_model_context_pref(&mut self, tokens: Option<u64>) -> ModelSwitchOutcome {
+        let key = self.model.trim().to_string();
+        if !key.is_empty() {
+            match tokens {
+                Some(n) => {
+                    self.prefs_context_windows.insert(key.clone(), n);
+                    self.learned_context_windows.remove(&key);
+                }
+                None => {
+                    self.prefs_context_windows.remove(&key);
+                }
+            }
+        }
+        self.recompute_budgets()
+    }
+
+    pub(super) fn learn_context_limit_from_error(
+        &mut self,
+        err: &anyhow::Error,
+        measured_tokens: Option<u64>,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) {
+        let err_text = format!("{err:#}");
+        let candidate = match parse_context_limit_from_error(&err_text) {
+            Some(limit) => Some(limit),
+            None => measured_tokens
+                .filter(|&t| t >= 4_096 && t < self.budgets.context_window)
+                .map(|t| ((t.saturating_mul(85)) / 100).max(MIN_CONTEXT_WINDOW)),
+        };
+
+        if let Some(new_limit) = candidate {
+            if new_limit < self.budgets.context_window {
+                let key = self.model.trim().to_string();
+                let entry = self.learned_context_windows.entry(key).or_insert(new_limit);
+                if new_limit < *entry {
+                    *entry = new_limit;
+                }
+                let prev = self.budgets.context_window;
+                let _ = self.recompute_budgets();
+                debug_log::log(
+                    "agent.context",
+                    &format!(
+                        "learned smaller context window for model={} ({prev} -> {} tokens, compact_tokens={}, max_output_bytes={})",
+                        self.model,
+                        self.budgets.context_window,
+                        self.budgets.compact_tokens,
+                        self.budgets.max_output_bytes
+                    ),
+                );
+                let _ = events.send(AgentEvent::ContextUpdated {
+                    budgets: self.budgets,
+                    context_tokens: self.context_tokens,
+                });
+            }
         }
     }
 
@@ -211,12 +351,23 @@ impl<C: LlmClient> Agent<C> {
         self.client.set_reasoning_effort(effort);
     }
 
-    pub fn set_model(&self, model: String) {
-        self.client.set_model(model);
+    pub fn set_model(&mut self, model: String) -> ModelSwitchOutcome {
+        self.client.set_model(model.clone());
+        self.model = model;
+        self.recompute_budgets()
     }
 
-    pub async fn list_models(&self) -> anyhow::Result<Vec<String>> {
-        self.client.list_models().await
+    pub async fn list_models(&mut self) -> anyhow::Result<Vec<(String, ModelBudgets)>> {
+        let ids = self.client.list_models().await?;
+        let _ = self.recompute_budgets();
+        let out = ids
+            .into_iter()
+            .map(|id| {
+                let b = self.budgets_for_model(&id);
+                (id, b)
+            })
+            .collect();
+        Ok(out)
     }
 
     pub fn message_count(&self) -> usize {
@@ -247,6 +398,7 @@ impl<C: LlmClient> Agent<C> {
                 .insert(0, Message::system(self.system_prompt.clone()));
         }
         self.repair_dangling_tool_calls();
+        self.context_tokens = compaction::estimate_messages_tokens(&self.messages);
     }
 
     pub fn repair_dangling_tool_calls(&mut self) {
@@ -266,10 +418,10 @@ impl<C: LlmClient> Agent<C> {
 
     pub async fn run_turn(&mut self, user_input: &str, events: mpsc::UnboundedSender<AgentEvent>) {
         let policy = CompactionPolicy {
-            compact_tokens: self.compact_tokens,
+            compact_tokens: self.budgets.compact_tokens,
             compact_message_count: self.compact_message_count,
         };
-        if self.needs_compaction_with(policy) {
+        if self.needs_compaction_for_incoming(policy, user_input) {
             self.compact_conversation(&events).await;
         }
         let _ = self
@@ -331,11 +483,18 @@ impl<C: LlmClient> Agent<C> {
                 max_iterations,
             });
 
+            let effective_compact_tokens = if compact_tokens > 0
+                && self.budgets.source == ContextWindowSource::RuntimeLearned
+            {
+                compact_tokens.min(self.budgets.compact_tokens)
+            } else {
+                compact_tokens
+            };
             let goal_policy = CompactionPolicy {
-                compact_tokens,
+                compact_tokens: effective_compact_tokens,
                 compact_message_count,
             };
-            if self.needs_compaction_with(goal_policy) {
+            if self.needs_compaction_for_incoming(goal_policy, &prompt) {
                 let _ = events.send(AgentEvent::GoalCompacting);
                 if let CompactionOutcome::Compacted { summary } = self
                     .compact_with_mode(
@@ -376,7 +535,7 @@ impl<C: LlmClient> Agent<C> {
                             let _ = events.send(AgentEvent::GoalVerifying);
                             let verify_out = match self
                                 .python
-                                .execute(code, self.default_timeout, self.max_output_bytes)
+                                .execute(code, self.default_timeout, self.budgets.max_output_bytes)
                                 .await
                             {
                                 Ok(out) => out,

@@ -110,15 +110,36 @@ fn deserializes_mlx_models_response() {
     let raw = r#"{
         "object": "list",
         "data": [
-            {"id": "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit", "object": "model"}
+            {"id": "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit", "object": "model"},
+            {"id": "vllm-qwen", "object": "model", "max_model_len": 16384},
+            {"id": "openrouter/claude", "object": "model", "top_provider": {"context_length": 200000}},
+            {"id": "llamacpp-local", "object": "model", "n_ctx": 8192}
         ]
     }"#;
     let parsed: ModelsResponse = serde_json::from_str(raw).unwrap();
-    assert_eq!(parsed.data.len(), 1);
+    assert_eq!(parsed.data.len(), 4);
     assert_eq!(
         parsed.data[0].id,
         "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit"
     );
+    assert_eq!(parsed.data[0].reported_context_window(), None);
+    assert_eq!(parsed.data[1].reported_context_window(), Some(16_384));
+    assert_eq!(parsed.data[2].reported_context_window(), Some(200_000));
+    assert_eq!(parsed.data[3].reported_context_window(), Some(8_192));
+
+    let client = OpenAiClient::new(
+        "http://localhost:8000/v1".to_string(),
+        None,
+        "vllm-qwen".to_string(),
+        None,
+    );
+    client.seed_reported_context_windows(&parsed.data);
+    assert_eq!(client.reported_context_window("vllm-qwen"), Some(16_384));
+    assert_eq!(
+        client.reported_context_window("openrouter/claude"),
+        Some(200_000)
+    );
+    assert_eq!(client.reported_context_window("unknown"), None);
 }
 
 #[test]
