@@ -132,6 +132,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/skills",
+        args: "[<name> [prompt]]",
+        description: "Browse, inspect, or invoke user & project skills",
+        takes_args: false,
+    },
+    SlashCommandSpec {
         name: "/quit",
         args: "",
         description: "Quit harness",
@@ -657,6 +663,81 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 *active_task = Some(handle);
             }
         }
+        "/skills" | "/skill" => {
+            if active_task.is_some() || !matches!(app.status, AgentStatus::Idle) {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
+
+            let rest = rest.trim();
+            if rest.is_empty() {
+                // Open the skill picker modal
+                let registry = crate::skills::SkillRegistry::load(&app.workdir);
+                let skills = registry.into_vec();
+                app.skill_selection = Some(super::state::SkillSelection::new(skills));
+                return;
+            }
+
+            // Split on first Unicode whitespace to preserve multi-line prompts
+            let split_pos = rest
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace())
+                .map(|(i, _)| i);
+
+            let (skill_name, task_rest) = match split_pos {
+                Some(pos) => (&rest[..pos], Some(&rest[pos..])),
+                None => (rest, None),
+            };
+
+            let registry = crate::skills::SkillRegistry::load(&app.workdir);
+            let skill: &crate::skills::SkillSpec = match registry.get(skill_name) {
+                Some(s) => s,
+                None => {
+                    app.push_transcript(TranscriptItem::Error(format!(
+                        "Unknown skill '{}'. Type /skills to browse available skills.",
+                        skill_name
+                    )));
+                    app.scroll_to_bottom();
+                    return;
+                }
+            };
+
+            let task_prompt = task_rest.map(|s| s.trim()).filter(|s| !s.is_empty());
+            let llm_prompt = skill.format_invocation_prompt(task_prompt);
+
+            let _display_name = skill.name.clone();
+            let scope_label = skill.scope.as_str();
+            let path_display = crate::ui::shorten_home(&skill.skill_md_path.display().to_string());
+
+            // Store original input for history
+            let original_input = if let Some(task) = task_prompt {
+                format!("/skills {} {}", skill_name, task)
+            } else {
+                format!("/skills {}", skill_name)
+            };
+
+            app.history.push(original_input.clone());
+            app.session
+                .set_title_from_prompt_if_default(&format!("Skill: {}", skill.name));
+            app.session_dirty = true;
+
+            app.push_transcript(TranscriptItem::User(format!("/skills {}", skill_name)));
+            app.push_transcript(TranscriptItem::System(format!(
+                "Invoked skill '{}' [{}] ({})",
+                skill.name, scope_label, path_display
+            )));
+            app.scroll_to_bottom();
+            app.set_status(AgentStatus::Thinking);
+
+            let agent_clone = Arc::clone(agent);
+            let tx_clone = event_tx.clone();
+            let handle = tokio::spawn(async move {
+                let mut guard = agent_clone.lock().await;
+                guard.run_turn(&llm_prompt, tx_clone).await;
+            });
+            *active_task = Some(handle);
+        }
+
         other => {
             app.push_transcript(TranscriptItem::Error(format!(
                 "Unknown command '{other}'. Type /help for available commands."

@@ -38,8 +38,9 @@ use events::{dispatch_user_prompt, handle_agent_event, handle_key_event, handle_
 pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
 pub use state::{
-    AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection, ToastLevel,
-    TranscriptCache, UpgradeSelection, UpgradeSelectionState, EFFORT_OPTIONS,
+    AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection,
+    SkillModalView, SkillSelection, ToastLevel, TranscriptCache, UpgradeSelection,
+    UpgradeSelectionState, EFFORT_OPTIONS,
 };
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};

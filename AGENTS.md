@@ -13,6 +13,7 @@
 - `src/guardrails/` — High-risk command detection (`risk.rs`), read-only Plan Mode bash allowlist (`plan_mode.rs`), and sensitive env-var scrubbing (`mod.rs`).
 - `src/session.rs` — Global persistent session storage (`~/.harness/sessions/`) with atomic JSON writes.
 - `src/prefs.rs` — Persisted user preferences (`~/.harness/prefs.json`).
+- `src/skills/` — Skill discovery and YAML frontmatter parser (`mod.rs`, `frontmatter.rs`). Zero system-prompt overhead; skills are user-invoked via `/skills`.
 - `src/agent/` — Conversation state, compaction & goal loop (`mod.rs`), turn/tool execution (`turn.rs`), and doom-loop detection (`loop_detector.rs`).
 - `src/goal.rs` — Goal-mode prompt builders and `<GOAL_COMPLETE>` / `<GOAL_BLOCKED>` parsing.
 - `src/plan.rs` — Plan Mode system addendum and `/execute` prompt builder.

@@ -257,6 +257,65 @@ impl UpgradeSelection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillModalView {
+    List,
+    Detail { scroll: u16 },
+}
+
+pub struct SkillSelection {
+    pub skills: Vec<crate::skills::SkillSpec>,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub filter: String,
+    pub filter_active: bool,
+    pub view: SkillModalView,
+}
+
+impl SkillSelection {
+    pub fn new(skills: Vec<crate::skills::SkillSpec>) -> Self {
+        Self {
+            skills,
+            selected_index: 0,
+            scroll_offset: 0,
+            filter: String::new(),
+            filter_active: false,
+            view: SkillModalView::List,
+        }
+    }
+
+    pub fn filtered_skills(&self) -> Vec<&crate::skills::SkillSpec> {
+        let needle = self.filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.skills.iter().collect();
+        }
+        self.skills
+            .iter()
+            .filter(|s| {
+                s.name.to_lowercase().contains(&needle)
+                    || s.description.to_lowercase().contains(&needle)
+                    || s.scope.as_str().contains(&needle)
+                    || s.origin.dir_label().contains(&needle)
+            })
+            .collect()
+    }
+
+    #[expect(dead_code)]
+    pub(super) fn selected_skill(&self) -> Option<&crate::skills::SkillSpec> {
+        self.filtered_skills().get(self.selected_index).copied()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_skills().len();
+        if len == 0 {
+            self.selected_index = 0;
+            self.scroll_offset = 0;
+        } else if self.selected_index >= len {
+            self.selected_index = len - 1;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollState {
     FollowBottom,
     Manual(usize),
@@ -390,6 +449,7 @@ pub struct App {
     pub sidebar_area: Option<Rect>,
     pub sidebar_item_rects: Vec<(Rect, usize)>,
     pub collapsible_header_rows: Vec<(u16, usize)>,
+    pub skill_selection: Option<SkillSelection>,
     pub should_quit: bool,
     pub upgrade_pending: bool,
     pub upgrade_selection: Option<UpgradeSelection>,
@@ -485,6 +545,7 @@ impl App {
             collapsible_header_rows: Vec::new(),
             should_quit: false,
             upgrade_pending: false,
+            skill_selection: None,
             upgrade_selection: None,
             upgrade_rx: None,
         }
@@ -644,6 +705,7 @@ impl App {
             || self.model_selection.is_some()
             || self.session_selection.is_some()
             || self.upgrade_selection.is_some()
+            || self.skill_selection.is_some()
     }
 
     pub fn refresh_recent_sessions(&mut self) {

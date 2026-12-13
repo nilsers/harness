@@ -1,4 +1,5 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
+
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -10,8 +11,8 @@ use crate::session::format_relative_age;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
 use crate::tui::{
-    App, EffortSelection, ModelSelection, SessionSelection, SlashCommandSpec, UpgradeSelection,
-    UpgradeSelectionState, EFFORT_OPTIONS,
+    App, EffortSelection, ModelSelection, SessionSelection, SkillModalView, SkillSelection,
+    SlashCommandSpec, UpgradeSelection, UpgradeSelectionState, EFFORT_OPTIONS,
 };
 
 use super::{badge_style, format_compact_tokens, muted_style};
@@ -816,6 +817,340 @@ pub(super) fn render_system_prompt_modal(
     frame.render_widget(Paragraph::new(footer), sections[2]);
 }
 
+pub(super) fn render_skill_selection(
+    frame: &mut Frame,
+    area: Rect,
+    sel: &mut SkillSelection,
+    palette: &Palette,
+) {
+    let popup = centered_rect(80, 64, area);
+    frame.render_widget(Clear, popup);
+
+    // Clamp selection
+    let filtered_len = sel.filtered_skills().len();
+    if filtered_len == 0 {
+        sel.selected_index = 0;
+        sel.scroll_offset = 0;
+    } else if sel.selected_index >= filtered_len {
+        sel.selected_index = filtered_len - 1;
+    }
+
+    // Collect owned skill info to avoid borrow conflicts
+    let skill_info: Vec<SkillInfo> = sel
+        .filtered_skills()
+        .iter()
+        .map(|s| SkillInfo {
+            name: s.name.clone(),
+            description: s.description.clone(),
+            body: s.body.clone(),
+            scope: s.scope,
+            origin: s.origin,
+            resource_dirs: s.resource_dirs.clone(),
+            skill_md_path: s.skill_md_path.clone(),
+            base_dir: s.base_dir.clone(),
+        })
+        .collect();
+
+    match sel.view {
+        SkillModalView::List => render_skill_list(frame, area, sel, &skill_info, palette),
+        SkillModalView::Detail { scroll } => {
+            let detail_skill = skill_info.get(sel.selected_index);
+            render_skill_detail(frame, area, sel, scroll, detail_skill, palette);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SkillInfo {
+    name: String,
+    description: String,
+    body: String,
+    scope: crate::skills::SkillScope,
+    origin: crate::skills::SkillOrigin,
+    resource_dirs: Vec<String>,
+    skill_md_path: std::path::PathBuf,
+    #[expect(dead_code)]
+    base_dir: std::path::PathBuf,
+}
+
+fn render_skill_list(
+    frame: &mut Frame,
+    area: Rect,
+    sel: &mut SkillSelection,
+    skills: &[SkillInfo],
+    palette: &Palette,
+) {
+    let popup = centered_rect(80, 64, area);
+    frame.render_widget(Clear, popup);
+
+    let total = sel.skills.len();
+    let filtered_count = skills.len();
+    let title = if sel.filter.is_empty() {
+        format!(" Skills ({total}) ")
+    } else {
+        format!(" Skills ({filtered_count}/{total}) ")
+    };
+
+    let border_style = if !skills.is_empty() {
+        Style::default()
+            .fg(palette.cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        muted_style()
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(border_style)
+        .title(title);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let show_filter = sel.filter_active || !sel.filter.is_empty();
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(u16::from(show_filter)),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    if show_filter {
+        let cursor = if sel.filter_active { "▌" } else { "" };
+        let filter_line = Line::from(vec![
+            Span::styled(" FILTER ", badge_style(palette.cyan)),
+            Span::raw(format!(" {}{cursor}", sel.filter)),
+        ]);
+        frame.render_widget(Paragraph::new(filter_line), sections[0]);
+    }
+
+    let visible_rows = sections[1].height.max(1) as usize;
+    if sel.selected_index < sel.scroll_offset {
+        sel.scroll_offset = sel.selected_index;
+    } else if sel.selected_index >= sel.scroll_offset + visible_rows {
+        sel.scroll_offset = sel.selected_index + 1 - visible_rows;
+    }
+
+    let mut lines = Vec::new();
+    if skills.is_empty() {
+        let msg = if sel.filter.is_empty() {
+            "  (no skills found)"
+        } else {
+            "  (no skills match filter)"
+        };
+        lines.push(Line::from(Span::styled(msg, muted_style())));
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            "  Create skills at:",
+            muted_style(),
+        )));
+        lines.push(Line::from(Span::styled(
+            "    ~/.harness/skills/<name>/SKILL.md",
+            muted_style(),
+        )));
+        lines.push(Line::from(Span::styled(
+            "    ~/.agents/skills/<name>/SKILL.md",
+            muted_style(),
+        )));
+        lines.push(Line::from(Span::styled(
+            "    .harness/skills/<name>/SKILL.md",
+            muted_style(),
+        )));
+        lines.push(Line::from(Span::styled(
+            "    .agents/skills/<name>/SKILL.md",
+            muted_style(),
+        )));
+    } else {
+        for (idx, info) in skills
+            .iter()
+            .enumerate()
+            .skip(sel.scroll_offset)
+            .take(visible_rows)
+        {
+            let marker = if idx == sel.selected_index {
+                "▸"
+            } else {
+                " "
+            };
+            let scope_label = match info.scope {
+                crate::skills::SkillScope::Project => "[project]",
+                crate::skills::SkillScope::User => "[user]",
+            };
+            let scope_style = match info.scope {
+                crate::skills::SkillScope::Project => Style::default().fg(palette.green),
+                crate::skills::SkillScope::User => Style::default().fg(palette.blue),
+            };
+            let name_style = if idx == sel.selected_index {
+                badge_style(palette.cyan)
+            } else {
+                Style::default()
+            };
+
+            let desc = if sections[1].width >= 40 {
+                let max_desc = (sections[1].width as usize)
+                    .saturating_sub(marker.len() + 1 + scope_label.len() + 2 + 2);
+                let truncated: String = info.description.chars().take(max_desc).collect();
+                if info.description.chars().count() > max_desc {
+                    format!("{truncated}…")
+                } else {
+                    truncated
+                }
+            } else {
+                info.name.clone()
+            };
+
+            let line = if idx == sel.selected_index {
+                Line::from(Span::styled(
+                    format!("{marker} {} {} {}", info.name, scope_label, desc),
+                    name_style,
+                ))
+            } else {
+                Line::from(vec![
+                    Span::styled(format!("{marker} {} ", info.name), name_style),
+                    Span::styled(scope_label, scope_style),
+                    Span::raw(" "),
+                    Span::styled(desc, muted_style()),
+                ])
+            };
+            lines.push(line);
+        }
+    }
+
+    frame.render_widget(Paragraph::new(lines), sections[1]);
+
+    if skills.len() > visible_rows {
+        let max_s = skills.len().saturating_sub(visible_rows);
+        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
+    }
+
+    let footer = Line::from(vec![
+        Span::styled(" j/k ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Nav  ", muted_style()),
+        Span::styled(" Enter ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Use  ", muted_style()),
+        Span::styled(" v/Space ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Details  ", muted_style()),
+        Span::styled(" / ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Filter  ", muted_style()),
+        Span::styled(" r ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Reload  ", muted_style()),
+        Span::styled(" Esc ", Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled("Close", muted_style()),
+    ]);
+    frame.render_widget(Paragraph::new(footer), sections[2]);
+}
+
+fn render_skill_detail(
+    frame: &mut Frame,
+    area: Rect,
+    _sel: &mut SkillSelection,
+    scroll: u16,
+    skill: Option<&SkillInfo>,
+    palette: &Palette,
+) {
+    let popup = centered_rect(82, 74, area);
+    frame.render_widget(Clear, popup);
+
+    let title = match skill {
+        Some(s) => format!(" Skill: {} [{}] ", s.name, s.scope.as_str()),
+        None => " Skill Details ".to_string(),
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(title);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    if let Some(s) = skill {
+        let scope_label = match s.scope {
+            crate::skills::SkillScope::Project => "project",
+            crate::skills::SkillScope::User => "user",
+        };
+        let origin_label = s.origin.dir_label();
+        let path_display = crate::ui::shorten_home(&s.skill_md_path.display().to_string());
+        let resources = if s.resource_dirs.is_empty() {
+            String::from("—")
+        } else {
+            s.resource_dirs.join(", ")
+        };
+
+        let meta_lines = vec![
+            Line::from(vec![
+                Span::styled(" Scope: ", Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(scope_label, muted_style()),
+                Span::raw("  "),
+                Span::styled(" Origin: ", Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(origin_label, muted_style()),
+            ]),
+            Line::from(vec![
+                Span::styled(" Path: ", Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(path_display, muted_style()),
+            ]),
+            Line::from(vec![
+                Span::styled(
+                    " Resources: ",
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(resources, muted_style()),
+            ]),
+        ];
+        frame.render_widget(Paragraph::new(meta_lines), sections[0]);
+    } else {
+        frame.render_widget(
+            Paragraph::new(vec![Line::from(Span::styled(
+                "  (no skill selected)",
+                muted_style(),
+            ))]),
+            sections[0],
+        );
+    }
+
+    let body_lines: Vec<Line<'static>> = skill
+        .map(|s| {
+            s.body
+                .lines()
+                .map(|l| Line::raw(format!("  {l}")))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let body = Paragraph::new(body_lines).wrap(Wrap { trim: false });
+    let total_rows = body.line_count(sections[1].width.max(1));
+    let max_scroll = total_rows.saturating_sub(sections[1].height as usize);
+    let clamped_scroll = (scroll as usize).min(max_scroll) as u16;
+    frame.render_widget(body.scroll((clamped_scroll, 0)), sections[1]);
+
+    if max_scroll > 0 {
+        render_vertical_scrollbar(frame, sections[1], max_scroll, clamped_scroll as usize);
+    }
+
+    let footer = Line::from(vec![
+        Span::styled(" [Enter] Use Skill ", badge_style(palette.green)),
+        Span::raw("  "),
+        Span::styled(
+            " [j/k PgUp/Dn] Scroll ",
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled("[Esc] Back", Style::default().add_modifier(Modifier::BOLD)),
+    ]);
+    frame.render_widget(Paragraph::new(footer), sections[2]);
+}
 pub(super) fn render_upgrade_selection(
     frame: &mut Frame,
     area: Rect,

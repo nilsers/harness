@@ -9,6 +9,7 @@ mod markdown;
 mod plan;
 mod prefs;
 mod session;
+mod skills;
 mod theme;
 mod tool;
 mod tui;

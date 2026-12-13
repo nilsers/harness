@@ -15,6 +15,14 @@ use super::state::{
     ActiveGoal, AgentStatus, App, MouseSelection, PendingApproval, ScrollState, ToastLevel,
     UpgradeSelection, UpgradeSelectionState,
 };
+use super::state::{SkillModalView, SkillSelection};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SkillPickerAction {
+    None,
+    Reload,
+    Select(String),
+}
 
 pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app: &mut App,
@@ -185,6 +193,37 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
                 app.refresh_recent_sessions();
             }
             SessionPickerAction::None => {}
+        }
+        return;
+    }
+
+    if app.skill_selection.is_some() {
+        let chosen = handle_skill_picker_key(&mut app.skill_selection, key);
+        match chosen {
+            SkillPickerAction::Reload => {
+                let registry = crate::skills::SkillRegistry::load(&app.workdir);
+                if let Some(ref mut sel) = app.skill_selection {
+                    sel.skills = registry.into_vec();
+                    sel.clamp_selection();
+                }
+                let count = app
+                    .skill_selection
+                    .as_ref()
+                    .map(|s| s.skills.len())
+                    .unwrap_or(0);
+                app.show_toast(format!("Reloaded {count} skill(s)"), ToastLevel::Info);
+            }
+            SkillPickerAction::Select(name) => {
+                app.skill_selection = None;
+                app.input = format!("/skills {name} ");
+                app.cursor = app.input.chars().count();
+                app.slash_selected = 0;
+                app.show_toast(
+                    format!("Skill '{name}' — add instructions or press Enter to run"),
+                    ToastLevel::Info,
+                );
+            }
+            SkillPickerAction::None => {}
         }
         return;
     }
@@ -1119,7 +1158,18 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
 ) -> bool {
     match mouse.kind {
         MouseEventKind::ScrollUp => {
-            if app.show_system_prompt_modal {
+            if let Some(ref mut sel) = app.skill_selection {
+                match sel.view {
+                    SkillModalView::Detail { ref mut scroll } => {
+                        *scroll = scroll.saturating_sub(2);
+                    }
+                    SkillModalView::List => {
+                        if sel.selected_index > 0 {
+                            sel.selected_index -= 1;
+                        }
+                    }
+                }
+            } else if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(2);
             } else if app.pending_approval.is_some() {
                 app.approval_scroll = app.approval_scroll.saturating_sub(2);
@@ -1129,7 +1179,19 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             true
         }
         MouseEventKind::ScrollDown => {
-            if app.show_system_prompt_modal {
+            if let Some(ref mut sel) = app.skill_selection {
+                match sel.view {
+                    SkillModalView::Detail { ref mut scroll } => {
+                        *scroll = scroll.saturating_add(2);
+                    }
+                    SkillModalView::List => {
+                        let len = sel.filtered_skills().len();
+                        if sel.selected_index + 1 < len {
+                            sel.selected_index += 1;
+                        }
+                    }
+                }
+            } else if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(2);
             } else if app.pending_approval.is_some() {
                 app.approval_scroll = app.approval_scroll.saturating_add(2);
@@ -1201,6 +1263,131 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             }
         }
         _ => false,
+    }
+}
+
+fn handle_skill_picker_key(
+    picker: &mut Option<SkillSelection>,
+    key: KeyEvent,
+) -> SkillPickerAction {
+    let sel = match picker.as_mut() {
+        Some(s) => s,
+        None => return SkillPickerAction::None,
+    };
+
+    if sel.filter_active {
+        match key.code {
+            KeyCode::Esc => {
+                sel.filter_active = false;
+                sel.filter.clear();
+                sel.clamp_selection();
+            }
+            KeyCode::Enter => {
+                sel.filter_active = false;
+            }
+            KeyCode::Backspace => {
+                sel.filter.pop();
+                sel.clamp_selection();
+            }
+            KeyCode::Up => {
+                sel.selected_index = sel.selected_index.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                let len = sel.filtered_skills().len();
+                if sel.selected_index + 1 < len {
+                    sel.selected_index += 1;
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                sel.filter.push(c);
+                sel.selected_index = 0;
+                sel.scroll_offset = 0;
+            }
+            _ => {}
+        }
+        return SkillPickerAction::None;
+    }
+
+    match sel.view {
+        SkillModalView::List => {
+            let filtered_len = sel.filtered_skills().len();
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if sel.selected_index > 0 {
+                        sel.selected_index -= 1;
+                    }
+                    SkillPickerAction::None
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if sel.selected_index + 1 < filtered_len {
+                        sel.selected_index += 1;
+                    }
+                    SkillPickerAction::None
+                }
+                KeyCode::Char('/') => {
+                    sel.filter_active = true;
+                    SkillPickerAction::None
+                }
+                KeyCode::Char('r') => SkillPickerAction::Reload,
+                KeyCode::Char('v') | KeyCode::PageDown => {
+                    sel.view = SkillModalView::Detail { scroll: 0 };
+                    SkillPickerAction::None
+                }
+                KeyCode::Enter => {
+                    let chosen = sel
+                        .filtered_skills()
+                        .get(sel.selected_index)
+                        .map(|s| s.name.clone());
+                    *picker = None;
+                    chosen
+                        .map(SkillPickerAction::Select)
+                        .unwrap_or(SkillPickerAction::None)
+                }
+                KeyCode::Esc => {
+                    if !sel.filter.is_empty() {
+                        sel.filter.clear();
+                        sel.clamp_selection();
+                    } else {
+                        *picker = None;
+                    }
+                    SkillPickerAction::None
+                }
+                _ => SkillPickerAction::None,
+            }
+        }
+        SkillModalView::Detail { ref mut scroll } => match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                *scroll = scroll.saturating_sub(1);
+                SkillPickerAction::None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                *scroll = scroll.saturating_add(1);
+                SkillPickerAction::None
+            }
+            KeyCode::PageUp => {
+                *scroll = scroll.saturating_sub(5);
+                SkillPickerAction::None
+            }
+            KeyCode::PageDown => {
+                *scroll = scroll.saturating_add(5);
+                SkillPickerAction::None
+            }
+            KeyCode::Enter => {
+                let chosen = sel
+                    .filtered_skills()
+                    .get(sel.selected_index)
+                    .map(|s| s.name.clone());
+                *picker = None;
+                chosen
+                    .map(SkillPickerAction::Select)
+                    .unwrap_or(SkillPickerAction::None)
+            }
+            KeyCode::Esc => {
+                sel.view = SkillModalView::List;
+                SkillPickerAction::None
+            }
+            _ => SkillPickerAction::None,
+        },
     }
 }
 
