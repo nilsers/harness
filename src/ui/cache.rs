@@ -10,7 +10,7 @@ use super::transcript_item::{
     append_transcript_item, is_read_tool_command, COLLAPSE_TOOL_THRESHOLD,
 };
 
-fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usize {
+pub(super) fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usize {
     Paragraph::new(vec![line.clone()])
         .wrap(Wrap { trim: false })
         .line_count(wrap_width)

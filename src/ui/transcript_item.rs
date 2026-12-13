@@ -462,15 +462,18 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
         };
     }
 
+    // Strip a redundant leading `cd <dir> && ` prefix (common when LLMs anchor commands).
+    let effective = strip_leading_cd(trimmed);
+
     // Single-line, non-piped, non-chained commands can be parsed cleanly into semantic verbs.
-    let is_simple = !trimmed.contains('\n')
-        && !trimmed.contains('|')
-        && !trimmed.contains("&&")
-        && !trimmed.contains("||")
-        && !trimmed.contains(';');
+    let is_simple = !effective.contains('\n')
+        && !effective.contains('|')
+        && !effective.contains("&&")
+        && !effective.contains("||")
+        && !effective.contains(';');
 
     if is_simple {
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let tokens: Vec<&str> = effective.split_whitespace().collect();
         if let Some(&first) = tokens.first() {
             // `sed -n '1,60p' <file>` -> `read  <file>:1-60`
             if first == "sed" && tokens.len() == 4 && tokens[1] == "-n" {
@@ -573,11 +576,24 @@ pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline
         }
     }
 
-    let first_line = trimmed.lines().next().unwrap_or("").trim();
+    let first_line = effective.lines().next().unwrap_or("").trim();
     ToolHeadline {
         verb: "bash",
         target: first_line.to_string(),
         range: None,
         is_read: false,
     }
+}
+
+fn strip_leading_cd(cmd: &str) -> &str {
+    if let Some((head, tail)) = cmd.split_once("&&") {
+        let head_trimmed = head.trim();
+        if head_trimmed.starts_with("cd ") && !head_trimmed.contains([';', '|', '\n']) {
+            let rest = tail.trim();
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    cmd
 }

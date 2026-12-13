@@ -4,18 +4,21 @@
 
 ## Architecture
 
-- `src/main.rs` — CLI entrypoint and wiring (`Config`, `OpenAiClient`, `Agent`, TUI / headless mode).
+- `src/main.rs` — CLI entrypoint, `harness run` dispatch, and wiring (`Config`, `OpenAiClient`, `Agent`, TUI / headless mode).
 - `src/config.rs` — CLI flags, env vars, defaults, and system prompt construction.
+- `src/debug_log.rs` — File-backed debug logger (`--debug`, `--debug-log`, `/debug`).
+- `src/components/` — User-extendable software components (`.harness/components.json`, `.harness/bin/`), output filters (`filters.rs`), and runner (`runner.rs`).
 - `src/llm/` — OpenAI-compatible HTTP/SSE client (`client.rs`), wire types (`types.rs`), streaming accumulator (`sse.rs`), and `LlmClient` trait (`mod.rs`).
 - `src/tool/` — `bash` and stateful `execute_code` schemas & truncation (`mod.rs`), bounded subprocess runner (`subprocess.rs`), and persistent Python 3 REPL worker (`python.rs`).
 - `src/guardrails/` — High-risk command detection (`risk.rs`), read-only Plan Mode bash allowlist (`plan_mode.rs`), and sensitive env-var scrubbing (`mod.rs`).
 - `src/session.rs` — Global persistent session storage (`~/.harness/sessions/`) with atomic JSON writes.
+- `src/prefs.rs` — Persisted user preferences (`~/.harness/prefs.json`).
 - `src/agent/` — Conversation state, compaction & goal loop (`mod.rs`), turn/tool execution (`turn.rs`), and doom-loop detection (`loop_detector.rs`).
 - `src/goal.rs` — Goal-mode prompt builders and `<GOAL_COMPLETE>` / `<GOAL_BLOCKED>` parsing.
 - `src/plan.rs` — Plan Mode system addendum and `/execute` prompt builder.
 - `src/theme.rs` — Terminal color themes and `Palette` definitions.
 - `src/tui/` — Terminal lifecycle & event loop (`mod.rs`), `App` state (`state.rs`), key/mouse/agent event handlers (`events.rs`), slash commands (`commands.rs`), and clipboard export (`clipboard.rs`).
-- `src/ui/` — `ratatui` rendering: header/input/footer (`mod.rs`), transcript & streaming (`transcript.rs`), and session/approval modals (`overlays.rs`).
+- `src/ui/` — `ratatui` rendering: header/input/footer (`mod.rs`), transcript orchestration (`transcript.rs`), item & tool-band rendering (`transcript_item.rs`), viewport cache (`cache.rs`), streaming/status/welcome/search/format helpers, and modals (`overlays.rs`).
 - `src/markdown/` — Markdown-to-`ratatui` rendering: blocks (`mod.rs`), inline spans (`inline.rs`), and GFM tables (`table.rs`).
 
 Keep core logic (`agent`, `llm`, `tool`, `goal`) independent of `ratatui`/`crossterm` so it stays testable without a terminal.

@@ -1,6 +1,6 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
 use ratatui::Frame;
 
@@ -8,7 +8,9 @@ use crate::theme::Palette;
 use crate::tui::{AgentStatus, App, ScrollState};
 
 use super::badge_style;
-use super::cache::{slice_visible_lines, update_committed_cache, update_streaming_cache};
+use super::cache::{
+    slice_visible_lines, update_committed_cache, update_streaming_cache, wrapped_line_height,
+};
 use super::muted_style;
 use super::search::highlight_line_matches;
 use super::status::append_status_lines;
@@ -222,10 +224,4 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
             frame.render_widget(Paragraph::new(Span::styled(label, style)), pill_area);
         }
     }
-}
-
-fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usize {
-    Paragraph::new(vec![line.clone()])
-        .wrap(Wrap { trim: false })
-        .line_count(wrap_width)
 }

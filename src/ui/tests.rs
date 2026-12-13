@@ -1423,3 +1423,36 @@ fn assistant_paragraphs_align_flush_left_without_leading_space() {
         "expected flush-left start with no leading space, got: {first_line:?}"
     );
 }
+
+#[test]
+fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolKind::Bash,
+        command: "cd /Users/nisse/workspace/harness && git diff src/theme.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "diff --git a/src/theme.rs b/src/theme.rs\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: Some(15),
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("git  diff src/theme.rs"),
+        "expected leading cd to be stripped:\n{rendered}"
+    );
+}

@@ -200,9 +200,17 @@ async fn run_subprocess(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if !extra_path_dirs.is_empty() {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    if !extra_path_dirs.is_empty() || exe_dir.is_some() {
         let existing = std::env::var_os("PATH").unwrap_or_default();
         let mut paths: Vec<PathBuf> = extra_path_dirs.to_vec();
+        if let Some(dir) = exe_dir {
+            if !paths.contains(&dir) {
+                paths.push(dir);
+            }
+        }
         paths.extend(std::env::split_paths(&existing));
         if let Ok(joined) = std::env::join_paths(paths) {
             cmd.env("PATH", joined);
