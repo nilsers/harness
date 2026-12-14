@@ -274,6 +274,7 @@ fn validate_segment(segment: &str) -> PlanModeDecision {
         "git" => classify_git_plan_mode(segment),
         "cargo" => classify_cargo_plan_mode(segment),
         "gh" => classify_gh_plan_mode(segment),
+        "harness" => classify_harness_plan_mode(segment),
 
         _ => PlanModeDecision::BlockMutation {
             reason: format!(
@@ -383,6 +384,56 @@ fn classify_gh_plan_mode(segment: &str) -> PlanModeDecision {
         },
         None => PlanModeDecision::BlockMutation {
             reason: "Unrecognized gh subcommand in Plan Mode.".to_string(),
+        },
+    }
+}
+
+fn classify_harness_plan_mode(segment: &str) -> PlanModeDecision {
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let sub = match words.get(1) {
+        Some(sub) => *sub,
+        None => {
+            return PlanModeDecision::BlockMutation {
+                reason: "Unrecognized harness subcommand in Plan Mode.".to_string(),
+            };
+        }
+    };
+    if sub != "jobs" {
+        return PlanModeDecision::BlockMutation {
+            reason: format!("`harness {sub}` is not allowed in Plan Mode."),
+        };
+    }
+    match words.get(2).copied() {
+        Some("list") => PlanModeDecision::AllowReadOnly,
+        Some("log") => {
+            let rest = &words[3..];
+            if rest.is_empty() || !rest[0].parse::<u64>().is_ok() {
+                return PlanModeDecision::BlockMutation {
+                    reason: "Usage: `harness jobs log <id> [--tail N]`.".to_string(),
+                };
+            }
+            let mut i = 1;
+            while i < rest.len() {
+                if rest[i] != "--tail" || rest.get(i + 1).is_none() {
+                    return PlanModeDecision::BlockMutation {
+                        reason: "Only `--tail N` is allowed for `harness jobs log` in Plan Mode."
+                            .to_string(),
+                    };
+                }
+                if rest[i + 1].parse::<usize>().is_err() {
+                    return PlanModeDecision::BlockMutation {
+                        reason: format!("invalid --tail value '{}'", rest[i + 1]),
+                    };
+                }
+                i += 2;
+            }
+            PlanModeDecision::AllowReadOnly
+        }
+        Some(other) => PlanModeDecision::BlockMutation {
+            reason: format!("`harness jobs {other}` is not a read-only subcommand in Plan Mode."),
+        },
+        None => PlanModeDecision::BlockMutation {
+            reason: "Unrecognized `harness jobs` subcommand in Plan Mode.".to_string(),
         },
     }
 }

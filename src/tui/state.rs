@@ -2,6 +2,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
@@ -13,6 +14,7 @@ use crate::prefs::PrefsStore;
 use crate::session::{unix_now, Session, SessionStore, SessionSummary, TranscriptItem};
 use crate::theme::{Palette, Theme};
 use crate::tool::ToolKind;
+use std::num::NonZeroUsize;
 
 #[derive(Debug, Clone)]
 pub enum AgentStatus {
@@ -27,7 +29,7 @@ pub enum AgentStatus {
 pub struct ActiveGoal {
     pub objective: String,
     pub iteration: usize,
-    pub max_iterations: usize,
+    pub max_iterations: Option<NonZeroUsize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,7 @@ pub struct PendingApproval {
     pub command: String,
     pub timeout_secs: u64,
     pub warning: Option<String>,
+    pub background: Option<u64>,
     pub reply: oneshot::Sender<ApprovalDecision>,
 }
 
@@ -417,6 +420,7 @@ pub struct App {
     pub debug_mode: bool,
     pub session: Session,
     pub session_store: Option<SessionStore>,
+    pub agent_snapshot: Option<Arc<RwLock<Arc<Vec<Message>>>>>,
     pub recent_sessions: Vec<SessionSummary>,
     pub prefs_store: Option<PrefsStore>,
     pub base_url: String,
@@ -441,6 +445,8 @@ pub struct App {
     pub expand_details: bool,
     pub expanded_items: BTreeSet<usize>,
     pub queued_messages: VecDeque<String>,
+    pub jobs_dir: Option<PathBuf>,
+    pub active_jobs: usize,
     pub slash_selected: usize,
     pub status: AgentStatus,
     pub status_started_at: Option<Instant>,
@@ -457,7 +463,7 @@ pub struct App {
     pub model_selection: Option<ModelSelection>,
     pub effort_selection: Option<EffortSelection>,
     pub active_goal: Option<ActiveGoal>,
-    pub max_goal_iterations: usize,
+    pub max_goal_iterations: Option<NonZeroUsize>,
     pub context_window: u64,
     pub context_source: ContextWindowSource,
     pub compact_tokens: u64,
@@ -517,6 +523,7 @@ impl App {
             debug_mode: false,
             session,
             session_store: None,
+            agent_snapshot: None,
             recent_sessions: Vec::new(),
             prefs_store: None,
             base_url: String::new(),
@@ -541,6 +548,8 @@ impl App {
             expand_details: false,
             expanded_items: BTreeSet::new(),
             queued_messages: VecDeque::new(),
+            jobs_dir: None,
+            active_jobs: 0,
             slash_selected: 0,
             status: AgentStatus::Idle,
             status_started_at: None,
@@ -557,7 +566,7 @@ impl App {
             model_selection: None,
             effort_selection: None,
             active_goal: None,
-            max_goal_iterations: 30,
+            max_goal_iterations: NonZeroUsize::new(30),
             context_window: budgets.context_window,
             context_source: budgets.source,
             compact_tokens: budgets.compact_tokens,

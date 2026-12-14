@@ -377,6 +377,7 @@ pub(super) fn render_approval_modal(
     command: &str,
     timeout_secs: u64,
     warning: Option<&str>,
+    background: Option<u64>,
     scroll: u16,
     palette: &Palette,
 ) {
@@ -409,6 +410,15 @@ pub(super) fn render_approval_modal(
         ToolKind::ExecuteCode => "execute Python code",
     };
     let mut lines = Vec::new();
+    if let Some(job_timeout) = background {
+        lines.push(Line::from(vec![
+            Span::styled(" BACKGROUND ", badge_style(palette.cyan)),
+            Span::raw(format!(
+                " job timeout {job_timeout}s; run detached and inspect later"
+            )),
+        ]));
+        lines.push(Line::raw(""));
+    }
     if let Some(warn) = warning {
         lines.push(Line::from(vec![
             Span::styled(" HIGH RISK ", badge_style(palette.red)),

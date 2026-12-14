@@ -96,6 +96,9 @@ fn allows_readonly_bash_commands() {
         "FOO=bar ls -la",
         "rg \"a > b\" src/",
         "gh status",
+        "harness jobs list",
+        "harness jobs log 3",
+        "harness jobs log 3 --tail 200",
     ];
     for cmd in safe_cmds {
         let result = classify_plan_mode_command(ToolKind::Bash, cmd);
@@ -124,6 +127,10 @@ fn blocks_mutation_bash_commands() {
         "sleep 10 &",
         "rg foo | tee out.txt",
         "cat ~/.ssh/id_ed25519",
+        "harness jobs kill 1",
+        "harness jobs wait 1",
+        "harness run check",
+        "harness jobs log notanumber",
     ];
     for cmd in dangerous {
         let result = classify_plan_mode_command(ToolKind::Bash, cmd);

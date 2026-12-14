@@ -104,6 +104,7 @@ fn renders_approval_modal_when_pending() {
         command: "rm -rf /tmp/demo".to_string(),
         timeout_secs: 30,
         warning: Some("Destructive recursive delete (`rm -rf`) detected".to_string()),
+        background: None,
         reply: tx,
     });
 

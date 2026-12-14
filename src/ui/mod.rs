@@ -131,6 +131,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             &approval.command,
             approval.timeout_secs,
             approval.warning.as_deref(),
+            approval.background,
             app.approval_scroll,
             palette,
         );
@@ -500,13 +501,27 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
     let left_line1 = format!(" {short_wd}{branch_part}");
 
     let mut line1_spans: Vec<Span<'static>> = vec![Span::styled(left_line1, muted_style())];
+    if app.active_jobs > 0 {
+        line1_spans.push(Span::styled(
+            format!(
+                " {} job{} ",
+                app.active_jobs,
+                if app.active_jobs == 1 { "" } else { "s" }
+            ),
+            badge_style(palette.green),
+        ));
+    }
     if let Some(ref goal) = app.active_goal {
         let preview_cap = if total_w >= 90 { 28 } else { 14 };
         let preview: String = goal.objective.chars().take(preview_cap).collect();
         let goal_span = Span::styled(
             format!(
-                " GOAL {}/{}: {} ",
-                goal.iteration, goal.max_iterations, preview
+                " GOAL {}{}: {} ",
+                goal.iteration,
+                goal.max_iterations
+                    .map(|m| format!("/{m}"))
+                    .unwrap_or_default(),
+                preview
             ),
             badge_style(palette.yellow),
         );

@@ -1003,6 +1003,7 @@ pub(super) fn handle_agent_event(
             command,
             timeout_secs,
             warning,
+            background,
             reply,
         } => {
             app.set_status(AgentStatus::AwaitingApproval);
@@ -1012,12 +1013,16 @@ pub(super) fn handle_agent_event(
                 command,
                 timeout_secs,
                 warning,
+                background,
                 reply,
             });
         }
         AgentEvent::Executing { kind, command } => {
             app.tool_started_at = Some(Instant::now());
             app.clear_live_tool_output();
+            if command.starts_with("[background] ") {
+                app.active_jobs += 1;
+            }
             app.set_status(AgentStatus::Executing(kind, command));
         }
         AgentEvent::ToolOutputChunk(chunk) => {
@@ -1142,6 +1147,30 @@ Press Enter or 'u' in the popup to upgrade.",
         }
         AgentEvent::Message(text) => {
             app.push_transcript(TranscriptItem::System(text));
+            app.mark_unread_if_manual();
+        }
+        AgentEvent::Checkpoint { .. } => {
+            let snapshot = app.agent_snapshot.clone();
+            if let Some(snapshot) = snapshot {
+                if let Ok(guard) = snapshot.read() {
+                    let messages = guard.iter().cloned().collect();
+                    app.persist_session(messages);
+                }
+            }
+        }
+        AgentEvent::JobFinished {
+            id,
+            exit_code,
+            command,
+        } => {
+            app.active_jobs = app.active_jobs.saturating_sub(1);
+            let code = exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "signal".to_string());
+            app.push_transcript(TranscriptItem::System(format!(
+                "[job {id}] finished (exit {code}): {}",
+                command.lines().next().unwrap_or("")
+            )));
             app.mark_unread_if_manual();
         }
         AgentEvent::TurnFinished => {

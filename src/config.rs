@@ -1,6 +1,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -56,9 +57,28 @@ impl FromStr for ReasoningEffort {
 #[derive(Debug, Clone, Subcommand)]
 pub enum SubCommand {
     Run(RunArgs),
+    /// Inspect and control background jobs started with bash `background: true`
+    Jobs(JobsArgs),
     /// Check for and install the latest harness release from GitHub
     #[command(visible_alias = "update")]
     Upgrade(UpgradeArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct JobsArgs {
+    /// Action: `list`, `log <id>`, `wait <id>`, or `kill <id>`
+    pub action: String,
+
+    /// Optional job id (for example `harness jobs log 3`)
+    pub id: Option<u64>,
+
+    /// Show at most this many trailing bytes for `log`
+    #[arg(long, default_value_t = 4096)]
+    pub tail: usize,
+
+    /// Maximum seconds to block for `wait` (default 3600)
+    #[arg(long)]
+    pub timeout: Option<u64>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -116,8 +136,13 @@ pub struct Config {
     #[arg(long, default_value_t = 30)]
     pub timeout: u64,
 
+    /// Maximum tool rounds per turn; 0 means unlimited
     #[arg(long, default_value_t = 100)]
     pub max_turns: usize,
+
+    /// Maximum goal iterations; 0 means unlimited
+    #[arg(long, default_value_t = 30)]
+    pub max_goal_iterations: usize,
 
     /// Per-stream tool output limit in bytes (defaults to scaling with the model's context window, up to 32768)
     #[arg(long)]
@@ -140,9 +165,6 @@ pub struct Config {
 
     #[arg(long)]
     pub verify: Option<String>,
-
-    #[arg(long, default_value_t = 30)]
-    pub max_goal_iterations: usize,
 
     /// Override the active model's context window size in tokens
     #[arg(long, env = "HARNESS_CONTEXT_WINDOW")]
@@ -210,6 +232,14 @@ impl Config {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn max_turns_limit(&self) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(self.max_turns)
+    }
+
+    pub fn max_goal_iterations_limit(&self) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(self.max_goal_iterations)
     }
 
     pub fn auto_approve(&self) -> bool {

@@ -17,6 +17,18 @@ pub struct BashExecOptions {
     pub max_output_bytes: usize,
     pub extra_path_dirs: Vec<PathBuf>,
     pub chunk_tx: Option<mpsc::UnboundedSender<String>>,
+    pub jobs_dir: Option<PathBuf>,
+}
+
+struct RunRequest<'a> {
+    program: &'a str,
+    args: &'a [&'a str],
+    workdir: &'a Path,
+    timeout_secs: u64,
+    max_output_bytes: usize,
+    extra_path_dirs: &'a [PathBuf],
+    chunk_tx: Option<mpsc::UnboundedSender<String>>,
+    jobs_dir: Option<&'a Path>,
 }
 
 pub async fn execute_bash_with_options(
@@ -24,15 +36,16 @@ pub async fn execute_bash_with_options(
     workdir: &Path,
     opts: BashExecOptions,
 ) -> Result<ToolOutput> {
-    run_subprocess(
-        "bash",
-        &["-c", command],
+    run_subprocess(RunRequest {
+        program: "bash",
+        args: &["-c", command],
         workdir,
-        opts.timeout_secs,
-        opts.max_output_bytes,
-        &opts.extra_path_dirs,
-        opts.chunk_tx,
-    )
+        timeout_secs: opts.timeout_secs,
+        max_output_bytes: opts.max_output_bytes,
+        extra_path_dirs: &opts.extra_path_dirs,
+        chunk_tx: opts.chunk_tx,
+        jobs_dir: opts.jobs_dir.as_deref(),
+    })
     .await
 }
 
@@ -43,15 +56,16 @@ pub async fn execute_bash(
     timeout_secs: u64,
     max_output_bytes: usize,
 ) -> Result<ToolOutput> {
-    run_subprocess(
-        "bash",
-        &["-c", command],
+    run_subprocess(RunRequest {
+        program: "bash",
+        args: &["-c", command],
         workdir,
         timeout_secs,
         max_output_bytes,
-        &[],
-        None,
-    )
+        extra_path_dirs: &[],
+        chunk_tx: None,
+        jobs_dir: None,
+    })
     .await
 }
 
@@ -62,15 +76,16 @@ pub async fn execute_code(
     timeout_secs: u64,
     max_output_bytes: usize,
 ) -> Result<ToolOutput> {
-    run_subprocess(
-        "python3",
-        &["-c", code],
+    run_subprocess(RunRequest {
+        program: "python3",
+        args: &["-c", code],
         workdir,
         timeout_secs,
         max_output_bytes,
-        &[],
-        None,
-    )
+        extra_path_dirs: &[],
+        chunk_tx: None,
+        jobs_dir: None,
+    })
     .await
 }
 
@@ -258,15 +273,17 @@ async fn read_bounded_output<R: AsyncRead + Unpin>(
     }
 }
 
-async fn run_subprocess(
-    program: &str,
-    args: &[&str],
-    workdir: &Path,
-    timeout_secs: u64,
-    max_output_bytes: usize,
-    extra_path_dirs: &[PathBuf],
-    chunk_tx: Option<mpsc::UnboundedSender<String>>,
-) -> Result<ToolOutput> {
+async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
+    let RunRequest {
+        program,
+        args,
+        workdir,
+        timeout_secs,
+        max_output_bytes,
+        extra_path_dirs,
+        chunk_tx,
+        jobs_dir,
+    } = req;
     let clamped_timeout = timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
 
     let mut cmd = Command::new(program);
@@ -298,6 +315,9 @@ async fn run_subprocess(
         }
     }
     configure_sandboxed_command(&mut cmd);
+    if let Some(dir) = jobs_dir {
+        cmd.env(super::jobs::HARNESS_JOBS_DIR_ENV, dir);
+    }
 
     let mut child = cmd
         .spawn()

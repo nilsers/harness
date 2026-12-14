@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Result};
@@ -309,7 +310,9 @@ async fn goal_mode_mid_turn_compaction_preserves_objective_and_completes() {
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    let outcome = agent.run_goal("Build widget", None, 3, 1_000, 0, tx).await;
+    let outcome = agent
+        .run_goal("Build widget", None, NonZeroUsize::new(3), 1_000, 0, tx)
+        .await;
     let events = drain_events(&mut rx);
 
     assert_eq!(
@@ -494,4 +497,354 @@ fn switching_models_recomputes_budgets_and_flags_oversized_history() {
     assert_eq!(outcome.budgets.compact_tokens, 6_553);
     assert_eq!(outcome.budgets.max_output_bytes, 4_915);
     assert!(outcome.exceeds_compact_threshold);
+}
+
+#[tokio::test]
+async fn unlimited_max_turns_respects_max_tokens_budget() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "echo one", 25_000),
+        text_response("Still going, round three of many.", 25_000),
+        text_response("Still going, round four of many.", 25_000),
+        text_response("Still going, round five of many.", 25_000),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.max_turns = 0;
+    cfg.max_tokens = Some(30_000);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    agent.run_turn("Keep working", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Error(reason) if reason.contains("Token budget exceeded")
+        )),
+        "expected token budget abort, events: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn goal_stops_after_consecutive_idle_rounds() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        text_response("Thinking about it.", 100),
+        text_response("Still thinking.", 100),
+        text_response("More thinking.", 100),
+        text_response("Even more thinking.", 100),
+    ]));
+
+    let cfg = test_config();
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let outcome = agent
+        .run_goal("Stall objective", None, None, 1_000, 0, tx)
+        .await;
+    let events = drain_events(&mut rx);
+
+    match outcome {
+        GoalOutcome::Blocked(reason) => assert!(reason.contains("no tools")),
+        other => panic!("expected Blocked, got {other:?}"),
+    }
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::GoalBlocked(_))));
+}
+
+#[tokio::test]
+async fn unlimited_goal_loops_until_complete() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "echo work", 150),
+        text_response(
+            "Done!\n<GOAL_COMPLETE>finished unlimited goal</GOAL_COMPLETE>",
+            200,
+        ),
+    ]));
+
+    let cfg = test_config();
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    let outcome = agent
+        .run_goal("Unlimited objective", None, None, 1_000, 0, tx)
+        .await;
+    assert_eq!(
+        outcome,
+        GoalOutcome::Completed("finished unlimited goal".to_string())
+    );
+}
+
+#[test]
+fn repair_dangling_tool_calls_scans_full_history() {
+    let client = Arc::new(MockLlmClient::new(vec![]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = None;
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+
+    agent.load_messages(vec![
+        Message::system("sys".to_string()),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "call_1".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::user("follow up"),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "call_2".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("call_2", "done"),
+        Message::tool("call_9", "orphan"),
+        Message {
+            role: "assistant".to_string(),
+            content: Some("all done".to_string()),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+    ]);
+
+    let tool_msgs: Vec<_> = agent
+        .messages()
+        .iter()
+        .filter(|m| m.role == "tool")
+        .collect();
+    assert_eq!(
+        tool_msgs.len(),
+        2,
+        "missing response inserted for call_1, orphan call_9 removed"
+    );
+    assert!(tool_msgs
+        .iter()
+        .any(|m| m.tool_call_id.as_deref() == Some("call_1")
+            && m.content.as_deref().unwrap().contains("cancelled")));
+    assert!(tool_msgs
+        .iter()
+        .any(|m| m.tool_call_id.as_deref() == Some("call_2")));
+    assert!(tool_msgs
+        .iter()
+        .all(|m| m.tool_call_id.as_deref() != Some("call_9")));
+
+    // Synthetic response for call_1 precedes the later assistant text.
+    let roles: Vec<_> = agent.messages().iter().map(|m| m.role.as_str()).collect();
+    let call1 = roles
+        .iter()
+        .position(|r| *r == "tool")
+        .expect("tool message present");
+    let final_assistant = roles.iter().rposition(|r| *r == "assistant").unwrap();
+    assert!(call1 < final_assistant);
+}
+
+#[test]
+fn load_messages_recovers_last_summary_from_checkpoint() {
+    let client = Arc::new(MockLlmClient::new(vec![]));
+    let cfg = test_config();
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+
+    agent.load_messages(vec![
+        Message::system("sys".to_string()),
+        Message::user("Conversation summary so far:\nWe are building things."),
+    ]);
+
+    assert_eq!(
+        agent.last_summary.as_deref(),
+        Some("We are building things.")
+    );
+
+    agent.clear_history();
+    assert!(agent.last_summary.is_none());
+}
+
+#[tokio::test]
+async fn aged_tool_output_offload_skips_llm_summarization() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "echo hello", 200),
+        text_response("Completed without summarization!", 300),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.context_window = Some(64_000);
+    cfg.compact_tokens = Some(14_000);
+    cfg.max_output_bytes = Some(64_000);
+    cfg.compact_message_count = 0;
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+
+    let big = "x".repeat(56_000);
+    agent.load_messages(vec![
+        Message::system("sys".to_string()),
+        Message::user("Task"),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "old_call".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("old_call", &big),
+        Message {
+            role: "assistant".to_string(),
+            content: Some("Earlier progress note.".to_string()),
+            tool_calls: None,
+            tool_call_id: None,
+        },
+        Message::user("Continue"),
+    ]);
+    agent.recompute_context_tokens();
+    let (ctx, compact) = (agent.context_tokens, agent.budgets().compact_tokens);
+    let tool_len = agent
+        .messages()
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("old_call"))
+        .and_then(|m| m.content.as_deref())
+        .map(|c| c.len())
+        .unwrap_or(0);
+    assert!(
+        ctx > compact && tool_len > 50_000,
+        "pre state: ctx={ctx} compact={compact} tool={tool_len}"
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn("Keep going", tx).await;
+    let events = drain_events(&mut rx);
+
+    let compacted: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ContextCompacted { .. }))
+        .collect();
+    assert!(
+        compacted.is_empty(),
+        "offload should skip LLM summarization, got {:?}",
+        compacted
+    );
+    let final_msg = events.iter().find_map(|e| match e {
+        AgentEvent::AssistantMessage(s) => Some(s.as_str()),
+        _ => None,
+    });
+    assert_eq!(final_msg, Some("Completed without summarization!"));
+
+    let aged = agent
+        .messages()
+        .iter()
+        .find(|m| {
+            m.role == "tool"
+                && m.content
+                    .as_deref()
+                    .is_some_and(|c| c.contains("aged tool output offloaded"))
+        })
+        .expect("aged tool message offloaded");
+    let content = aged.content.as_deref().unwrap();
+    assert!(content.contains("aged tool output offloaded"));
+    assert!(content.contains("harness-logs"));
+    assert!(content.len() < 1_500);
+
+    let seen = client.seen_requests();
+    let last = seen.last().expect("request recorded");
+    assert!(last
+        .iter()
+        .any(|m| m.tool_call_id.as_deref() == Some("old_call")));
+}
+
+#[tokio::test]
+async fn rolling_summary_survives_repeated_compactions() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        Err(anyhow!(
+            "API error (400 Bad Request): {{\"error\":{{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}}"
+        )),
+        text_response("Summary one: built the widget.", 100),
+        bash_tool_response("call_2", "echo second", 300),
+        text_response("All done.", 50),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(10_000);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+
+    agent.load_messages(vec![
+        Message::system("sys".to_string()),
+        Message::user(
+            "Conversation summary so far:\nPrevious long context that should survive trimming.",
+        ),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "old_call".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("old_call", "y".repeat(30_000)),
+    ]);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn("Next task", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::ContextCompacted { .. })));
+
+    let prior = agent
+        .messages()
+        .iter()
+        .skip(1)
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.as_deref())
+        .unwrap_or_default();
+    assert!(
+        prior.contains("Summary one: built the widget."),
+        "compaction summary must carry rolling state, got: {prior}"
+    );
+    assert_eq!(
+        agent.last_summary.as_deref(),
+        Some("Summary one: built the widget.")
+    );
+
+    let seen_before = client.seen_requests();
+    let summary_req = seen_before.iter().find(|req| {
+        req.iter().any(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("Prior Summary"))
+        })
+    });
+    assert!(
+        summary_req.is_some(),
+        "summary request should merge prior state"
+    );
 }

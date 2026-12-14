@@ -130,6 +130,7 @@ async fn run_component_inner(
             max_output_bytes: capture_limit,
             extra_path_dirs: registry.extra_path_dirs().to_vec(),
             chunk_tx: None,
+            jobs_dir: None,
         };
         let tool_out = execute_bash_with_options(&full_cmd, workdir, opts).await?;
 

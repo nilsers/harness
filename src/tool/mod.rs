@@ -1,5 +1,6 @@
+pub mod jobs;
 mod python;
-mod subprocess;
+pub(super) mod subprocess;
 #[cfg(test)]
 mod tests;
 
@@ -13,6 +14,7 @@ use serde_json::json;
 use crate::llm::{FunctionDefinition, ToolDefinition};
 use crate::session::unix_now;
 
+pub use jobs::JobRegistry;
 pub use python::PythonSession;
 #[cfg(test)]
 pub use subprocess::execute_bash;
@@ -80,6 +82,10 @@ pub struct BashArgs {
     pub command: String,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub job_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -144,7 +150,9 @@ pub fn bash_tool_definition() -> ToolDefinition {
             name: BASH_TOOL_NAME.to_string(),
             description: "Execute a shell command via `bash -c`. Use for files, git, searching, \
                           builds, tests, and managing processes. Returns exit code, stdout, \
-                          stderr, and whether execution timed out."
+                          stderr, and whether execution timed out. For long-running commands set \
+                          `background: true` to start a detached job and get its id immediately; \
+                          then inspect it with `harness jobs list|log <id>|wait <id>|kill <id>`."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -156,6 +164,15 @@ pub fn bash_tool_definition() -> ToolDefinition {
                     "timeout_secs": {
                         "type": "integer",
                         "description": "Optional execution timeout in seconds (default 30, max 300)."
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Start the command as a detached background job and return immediately with its job id, pid, and log path. Use `harness jobs wait <id> --timeout N` to block until it finishes."
+                    },
+                    "job_timeout_secs": {
+                        "type": "integer",
+                        "description": "Optional wall-clock timeout for a background job (default 3600, max 86400). Ignored unless `background` is true."
                     }
                 },
                 "required": ["command"]

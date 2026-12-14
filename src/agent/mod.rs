@@ -4,10 +4,12 @@ mod loop_detector;
 mod tests;
 mod turn;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::components::ComponentRegistry;
@@ -22,10 +24,14 @@ use crate::model_limits::{
     parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ContextWindowSource,
     ModelBudgets, MIN_CONTEXT_WINDOW,
 };
-use crate::tool::{PythonSession, ToolKind, ToolOutput};
+use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolOutput};
+use compaction::estimate_tools_tokens;
 
 use compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
 use turn::TurnOutcome;
+
+const IDLE_GOAL_ROUNDS: usize = 3;
+const GOAL_JOB_WAIT_SECS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSwitchOutcome {
@@ -101,6 +107,7 @@ pub enum AgentEvent {
         command: String,
         timeout_secs: u64,
         warning: Option<String>,
+        background: Option<u64>,
         reply: oneshot::Sender<ApprovalDecision>,
     },
     Executing {
@@ -131,11 +138,11 @@ pub enum AgentEvent {
     AutoApproveChanged(bool),
     GoalStarted {
         objective: String,
-        max_iterations: usize,
+        max_iterations: Option<NonZeroUsize>,
     },
     GoalIteration {
         iteration: usize,
-        max_iterations: usize,
+        max_iterations: Option<NonZeroUsize>,
     },
     GoalCompacting,
     ContextCompacted {
@@ -150,7 +157,16 @@ pub enum AgentEvent {
         latest: String,
     },
     Message(String),
+    Checkpoint {
+        turn_idx: usize,
+        context_tokens: u64,
+    },
     TurnFinished,
+    JobFinished {
+        id: u64,
+        exit_code: Option<i32>,
+        command: String,
+    },
     Error(String),
 }
 
@@ -170,13 +186,16 @@ pub struct Agent<C: LlmClient> {
     pub(super) components: ComponentRegistry,
     pub(super) python: PythonSession,
     pub(super) default_timeout: u64,
-    pub(super) max_turns: usize,
+    pub(super) max_turns: Option<NonZeroUsize>,
     pub(super) compact_message_count: usize,
     pub(super) max_tokens: Option<u64>,
     pub(super) context_tokens: u64,
     pub(super) cumulative_tokens: u64,
     pub(super) stream: bool,
     pub(super) mode: SharedExecutionMode,
+    pub(super) snapshot: Arc<RwLock<Arc<Vec<Message>>>>,
+    pub(super) last_summary: Option<String>,
+    pub(super) jobs: JobRegistry,
 }
 
 impl<C: LlmClient> Agent<C> {
@@ -215,13 +234,30 @@ impl<C: LlmClient> Agent<C> {
             workdir,
             components,
             default_timeout: config.timeout,
-            max_turns: config.max_turns,
+            max_turns: config.max_turns_limit(),
             compact_message_count: config.compact_message_count,
             max_tokens: config.max_tokens,
             context_tokens: 0,
             cumulative_tokens: 0,
             stream: config.streaming_enabled(),
             mode,
+            snapshot: Arc::new(RwLock::new(Arc::new(Vec::new()))),
+            last_summary: None,
+            jobs: JobRegistry::new(),
+        }
+    }
+
+    pub fn messages_snapshot(&self) -> Arc<RwLock<Arc<Vec<Message>>>> {
+        Arc::clone(&self.snapshot)
+    }
+
+    pub fn jobs_dir(&self) -> PathBuf {
+        self.jobs.jobs_dir()
+    }
+
+    pub(super) fn refresh_snapshot(&self) {
+        if let Ok(mut guard) = self.snapshot.write() {
+            *guard = Arc::new(self.messages.clone());
         }
     }
 
@@ -335,6 +371,7 @@ impl<C: LlmClient> Agent<C> {
         self.messages = vec![Message::system(self.system_prompt.clone())];
         self.context_tokens = 0;
         self.cumulative_tokens = 0;
+        self.last_summary = None;
         self.python.reset();
     }
 
@@ -397,23 +434,104 @@ impl<C: LlmClient> Agent<C> {
             self.messages
                 .insert(0, Message::system(self.system_prompt.clone()));
         }
+        self.recover_last_summary();
         self.repair_dangling_tool_calls();
-        self.context_tokens = compaction::estimate_messages_tokens(&self.messages);
+        self.recompute_context_tokens();
+    }
+
+    pub(super) fn recover_last_summary(&mut self) {
+        self.last_summary = self
+            .messages
+            .iter()
+            .skip(1)
+            .find(|m| m.role == "user")
+            .and_then(|m| m.content.as_deref())
+            .map(|c| {
+                const PREFIX: &str = "Conversation summary so far:\n";
+                c.strip_prefix(PREFIX).unwrap_or(c).to_string()
+            });
+    }
+
+    pub(super) fn recompute_context_tokens(&mut self) {
+        self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
+            + estimate_tools_tokens(&tool_definitions());
     }
 
     pub fn repair_dangling_tool_calls(&mut self) {
-        let missing_ids: Vec<String> = match self.messages.last() {
-            Some(last) if last.role == "assistant" => last
-                .tool_calls
-                .as_ref()
-                .map(|calls| calls.iter().map(|c| c.id.clone()).collect())
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        for id in missing_ids {
-            self.messages
-                .push(Message::tool(id, "Execution cancelled by user."));
+        let mut referenced: BTreeSet<String> = BTreeSet::new();
+        for msg in &self.messages {
+            if msg.role == "assistant" {
+                if let Some(calls) = msg.tool_calls.as_ref() {
+                    for call in calls {
+                        referenced.insert(call.id.clone());
+                    }
+                }
+            }
         }
+
+        let kept: Vec<Message> = self
+            .messages
+            .iter()
+            .filter(|msg| {
+                if msg.role != "tool" {
+                    return true;
+                }
+                match msg.tool_call_id.as_deref() {
+                    Some(id) if !referenced.contains(id) => {
+                        debug_log::log(
+                            "agent.repair",
+                            &format!("removed orphaned tool message id={id}"),
+                        );
+                        false
+                    }
+                    _ => true,
+                }
+            })
+            .cloned()
+            .collect();
+
+        let mut messages = kept;
+        let mut responded: BTreeSet<String> = BTreeSet::new();
+        for msg in &messages {
+            if msg.role == "tool" {
+                if let Some(id) = msg.tool_call_id.as_deref() {
+                    responded.insert(id.to_string());
+                }
+            }
+        }
+
+        let mut missing: Vec<String> = referenced
+            .iter()
+            .filter(|id| !responded.contains(*id))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            self.messages = messages;
+            return;
+        }
+        missing.sort();
+
+        let mut insert_pos = 1usize;
+        for (idx, msg) in messages.iter().enumerate().skip(1) {
+            let is_tool_round = msg.role == "tool"
+                || msg
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty());
+            if is_tool_round {
+                insert_pos = idx + 1;
+            }
+        }
+        insert_pos = insert_pos.min(messages.len());
+
+        let mut inserts: Vec<Message> = missing
+            .iter()
+            .map(|id| Message::tool(id, "Execution cancelled by user."))
+            .collect();
+        inserts.extend(messages[insert_pos..].iter().cloned());
+        messages.truncate(insert_pos);
+        messages.append(&mut inserts);
+        self.messages = messages;
     }
 
     pub async fn run_turn(&mut self, user_input: &str, events: mpsc::UnboundedSender<AgentEvent>) {
@@ -460,14 +578,17 @@ impl<C: LlmClient> Agent<C> {
         &mut self,
         objective: &str,
         verify_code: Option<&str>,
-        max_iterations: usize,
+        max_iterations: Option<NonZeroUsize>,
         compact_tokens: u64,
         compact_message_count: usize,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> GoalOutcome {
+        let max_label = max_iterations
+            .map(|m| m.to_string())
+            .unwrap_or_else(|| "unlimited".to_string());
         debug_log::log(
             "agent.goal",
-            &format!("starting goal max_iterations={max_iterations} objective={objective}"),
+            &format!("starting goal max_iterations={max_label} objective={objective}"),
         );
         let _ = events.send(AgentEvent::GoalStarted {
             objective: objective.to_string(),
@@ -475,11 +596,19 @@ impl<C: LlmClient> Agent<C> {
         });
 
         let mut prompt = build_goal_initial_prompt(objective, verify_code);
-
-        for iteration in 1..=max_iterations {
+        let mut idle_rounds = 0usize;
+        let mut iteration = 0usize;
+        loop {
+            match max_iterations {
+                Some(limit) if iteration >= limit.get() => break,
+                _ => iteration += 1,
+            }
             debug_log::log(
                 "agent.goal",
-                &format!("iteration {iteration}/{max_iterations}"),
+                &format!(
+                    "iteration {iteration}{}",
+                    max_iterations.map(|m| format!("/{m}")).unwrap_or_default()
+                ),
             );
             let _ = events.send(AgentEvent::GoalIteration {
                 iteration,
@@ -532,7 +661,7 @@ impl<C: LlmClient> Agent<C> {
                     let _ = events.send(AgentEvent::TurnFinished);
                     return GoalOutcome::Blocked(reason);
                 }
-                TurnOutcome::Completed(text) => match parse_goal_signal(&text) {
+                TurnOutcome::Completed(result) => match parse_goal_signal(&result.text) {
                     Some(GoalSignal::Complete(summary)) => {
                         if let Some(code) = verify_code {
                             let _ = events.send(AgentEvent::GoalVerifying);
@@ -567,6 +696,35 @@ impl<C: LlmClient> Agent<C> {
                         return GoalOutcome::Blocked(reason);
                     }
                     None => {
+                        if self.jobs.has_running() {
+                            let waiting = self.jobs.active().map(|j| j.id).collect::<Vec<_>>();
+                            let label = waiting
+                                .iter()
+                                .map(|id| id.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            debug_log::log(
+                                "agent.goal",
+                                &format!("awaiting background jobs [{label}] before nudging"),
+                            );
+                            self.jobs
+                                .wait_all(Duration::from_secs(GOAL_JOB_WAIT_SECS))
+                                .await;
+                            continue;
+                        }
+                        if result.used_tools {
+                            idle_rounds = 0;
+                        } else {
+                            idle_rounds += 1;
+                            if idle_rounds >= IDLE_GOAL_ROUNDS {
+                                let reason = format!(
+                                    "Goal stalled: {idle_rounds} consecutive iterations used no tools and emitted no completion signal."
+                                );
+                                let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
+                                let _ = events.send(AgentEvent::TurnFinished);
+                                return GoalOutcome::Blocked(reason);
+                            }
+                        }
                         prompt = build_goal_nudge_prompt(iteration, max_iterations, objective);
                     }
                 },
@@ -574,7 +732,7 @@ impl<C: LlmClient> Agent<C> {
         }
 
         let _ = events.send(AgentEvent::GoalBlocked(format!(
-            "Reached maximum iterations ({max_iterations}) without completing the goal."
+            "Reached maximum iterations ({max_label}) without completing the goal."
         )));
         let _ = events.send(AgentEvent::TurnFinished);
         GoalOutcome::MaxIterationsReached

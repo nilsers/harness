@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use crate::tool::ToolOutput;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,9 +61,17 @@ pub fn build_goal_initial_prompt(objective: &str, verify_code: Option<&str>) -> 
     )
 }
 
-pub fn build_goal_nudge_prompt(iteration: usize, max_iterations: usize, objective: &str) -> String {
+pub fn build_goal_nudge_prompt(
+    iteration: usize,
+    max_iterations: Option<NonZeroUsize>,
+    objective: &str,
+) -> String {
+    let iter_label = match max_iterations {
+        Some(max) => format!("{iteration}/{max}"),
+        None => format!("{iteration}"),
+    };
     format!(
-        "Goal iteration {iteration}/{max_iterations} — the goal is not marked complete yet.\n\
+        "Goal iteration {iter_label} — the goal is not marked complete yet.\n\
          Objective: {objective}\n\
          Continue working toward the goal, chaining and batching related commands within single `bash` calls when possible. Verify your results using `bash` or `execute_code`, and emit \
          `<GOAL_COMPLETE>summary</GOAL_COMPLETE>` once done (or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if stuck)."

@@ -110,6 +110,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/jobs",
+        args: "[list|kill <id>]",
+        description: "List or kill background jobs",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/debug",
         args: "[on|off|<path>]",
         description: "Toggle verbose debug logging to a file",
@@ -671,6 +677,41 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 app.total_tokens
             );
             app.push_transcript(TranscriptItem::System(stats));
+            app.scroll_to_bottom();
+        }
+        "/jobs" => {
+            use crate::tool::jobs;
+            let arg = rest.trim();
+            let result = if arg.is_empty() || arg == "list" {
+                let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
+                let mut jobs = jobs::list_jobs_in(&dir);
+                jobs.retain(|j| {
+                    if j.state.is_running() {
+                        let settled = jobs::refresh_job_meta_settled(&dir, j.clone());
+                        settled.state == j.state
+                    } else {
+                        true
+                    }
+                });
+                let list = jobs::format_list(&jobs);
+                if list.is_empty() {
+                    "No background jobs.".to_string()
+                } else {
+                    list
+                }
+            } else if let Some(id) = arg
+                .strip_prefix("kill ")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+            {
+                let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
+                match jobs::kill_job_in(&dir, id).await {
+                    Ok(()) => format!("job {id} killed."),
+                    Err(err) => format!("Error: {err}"),
+                }
+            } else {
+                "Usage: /jobs [list | kill <id>]".to_string()
+            };
+            app.push_transcript(TranscriptItem::System(result));
             app.scroll_to_bottom();
         }
         "/quit" | "/exit" => {

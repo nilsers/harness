@@ -1,15 +1,23 @@
+use std::fs;
+
 use tokio::sync::mpsc;
 
+use crate::debug_log;
 use crate::goal::{build_compaction_prompt, build_post_compaction_prompt};
 use crate::llm::{LlmClient, Message, ToolDefinition};
 use crate::model_limits::{
     fallback_msg_max_bytes, fallback_trim_target_tokens, shrink_tool_max_bytes,
     summary_input_target_tokens,
 };
+use crate::tool::{next_spill_log_path, tool_definitions, MAX_SPILL_BYTES};
 
 use super::{Agent, AgentEvent};
 
 const MIN_RECENT_GROUPS: usize = 2;
+
+const AGED_TOOL_OUTPUT_MIN_BYTES: usize = 4 * 1024;
+
+const OFFLOAD_PREVIEW_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CompactionPolicy {
@@ -172,9 +180,11 @@ fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec
     let target_tokens = summary_input_target_tokens(context_window);
 
     let mut groups = group_messages(rest);
-    if groups.len() > MIN_RECENT_GROUPS {
-        let drop_count = (groups.len() / 2).min(groups.len() - MIN_RECENT_GROUPS);
-        groups.drain(..drop_count);
+    if groups.len() > MIN_RECENT_GROUPS + 1 {
+        let drop_count = (groups.len() / 2)
+            .min(groups.len() - MIN_RECENT_GROUPS - 1)
+            .max(1);
+        groups.drain(1..1 + drop_count);
     }
 
     let assemble = |kept: &[Vec<Message>], byte_cap: usize| -> Vec<Message> {
@@ -199,14 +209,14 @@ fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec
 
     let mut shrunk = assemble(&groups, tool_max_bytes);
     while estimate_messages_tokens(&shrunk) > target_tokens && groups.len() > 1 {
-        groups.remove(0);
+        groups.remove(1);
         shrunk = assemble(&groups, tool_max_bytes);
     }
 
     if estimate_messages_tokens(&shrunk) > target_tokens {
         let non_sys = shrunk.len().saturating_sub(1).max(1);
         let per_msg_bytes = ((target_tokens as usize).saturating_mul(4) / non_sys).max(256);
-        for msg in shrunk.iter_mut().skip(usize::from(system.is_some())) {
+        for msg in shrunk.iter_mut().skip(1 + usize::from(system.is_some())) {
             if let Some(content) = msg.content.as_deref() {
                 if content.len() > per_msg_bytes {
                     msg.content = Some(truncate_utf8_head_tail(content, per_msg_bytes));
@@ -234,11 +244,11 @@ fn fallback_trim_messages(
     let target_tokens = fallback_trim_target_tokens(context_window);
 
     let mut groups = group_messages(rest);
-    if groups.len() > MIN_RECENT_GROUPS {
+    if groups.len() > MIN_RECENT_GROUPS + 1 {
         let drop_count = (groups.len() / 2)
-            .max(1)
-            .min(groups.len() - MIN_RECENT_GROUPS);
-        groups.drain(..drop_count);
+            .min(groups.len() - MIN_RECENT_GROUPS - 1)
+            .max(1);
+        groups.drain(1..1 + drop_count);
     }
 
     let notice = match mode {
@@ -297,23 +307,102 @@ fn fallback_trim_messages(
     }
 }
 
-fn build_compaction_request_prompt(mode: CompactionMode<'_>) -> String {
+fn build_compaction_request_prompt(
+    mode: CompactionMode<'_>,
+    prior_summary: Option<&str>,
+) -> String {
+    let prior = prior_summary
+        .map(|p| {
+            format!(
+                "--- Prior Summary (merge into the new summary) ---\n{p}\n--- End Prior Summary ---\n\n"
+            )
+        })
+        .unwrap_or_default();
     match mode {
         CompactionMode::BetweenTurns => {
-            "Summarize the conversation so far in three parts: (1) what we are doing, \
-             (2) current status (completed work, relevant files/state), and (3) what to do next. \
-             Do NOT call any tools."
-                .to_string()
+            format!(
+                "{prior}Summarize the conversation so far in three parts: (1) what we are doing, \
+                 (2) current status (completed work, relevant files/state), and (3) what to do next. \
+                 Merge the prior summary rather than dropping it, and keep the result under 4,000 words. \
+                 Do NOT call any tools."
+            )
         }
         CompactionMode::MidTurnInteractive { user_input } => format!(
-            "Context is getting long mid-task. Summarize your progress on the current request in three parts:\n\
+            "{prior}Context is getting long mid-task. Summarize your progress on the current request in three parts:\n\
              Original request: {user_input}\n\n\
              (1) What we are doing, (2) current status (completed work, relevant files/state), and (3) what to do next. \
+             Merge the prior summary rather than dropping it, and keep the result under 4,000 words. \
              Do NOT call any tools."
         ),
         CompactionMode::GoalBetweenIterations { objective }
-        | CompactionMode::GoalMidTurn { objective, .. } => build_compaction_prompt(objective),
+        | CompactionMode::GoalMidTurn { objective, .. } => {
+            format!("{prior}{}", build_compaction_prompt(objective))
+        }
     }
+}
+
+fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> bool {
+    let groups = group_messages(messages);
+    let recent_start = groups.len().saturating_sub(MIN_RECENT_GROUPS);
+    let aged_limit = messages
+        .iter()
+        .scan(0usize, |count, msg| {
+            if msg.role != "tool" {
+                *count += 1;
+            }
+            Some(*count)
+        })
+        .take(recent_start)
+        .last()
+        .unwrap_or(0)
+        + 1;
+
+    let mut changed = false;
+    let mut spill_idx = 0usize;
+    for msg in messages.iter_mut().take(aged_limit) {
+        if msg.role != "tool" {
+            continue;
+        }
+        let Some(content) = msg.content.clone() else {
+            continue;
+        };
+        if content.len() <= AGED_TOOL_OUTPUT_MIN_BYTES {
+            continue;
+        }
+        if let Some(path) = spill_tool_payload(&content, spill_label, &mut spill_idx) {
+            msg.content = Some(build_offloaded_preview(&content, &path));
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn spill_tool_payload(content: &str, label: &str, spill_idx: &mut usize) -> Option<String> {
+    let seq = *spill_idx;
+    *spill_idx += 1;
+    let path = next_spill_log_path(&format!("{label}-{seq}"))?;
+    let capped = if content.len() > MAX_SPILL_BYTES {
+        let end = floor_char_boundary(content, MAX_SPILL_BYTES);
+        &content[..end]
+    } else {
+        content
+    };
+    fs::write(&path, capped).ok()?;
+    Some(path.to_string_lossy().to_string())
+}
+
+fn build_offloaded_preview(content: &str, path: &str) -> String {
+    let head_end = floor_char_boundary(content, OFFLOAD_PREVIEW_BYTES / 2);
+    let tail_start = ceil_char_boundary(
+        content,
+        content.len().saturating_sub(OFFLOAD_PREVIEW_BYTES / 2),
+    );
+    format!(
+        "[aged tool output offloaded to {path} ({:.1} KiB)]\n--- head ---\n{}\n--- tail ---\n{}\n--- end preview ---",
+        content.len() as f64 / 1024.0,
+        &content[..head_end],
+        &content[tail_start..]
+    )
 }
 
 fn build_mid_turn_resume_prompt(user_input: &str, summary: &str) -> String {
@@ -364,8 +453,32 @@ impl<C: LlmClient> Agent<C> {
             return CompactionOutcome::Skipped;
         }
         self.repair_dangling_tool_calls();
+
+        let mut offloaded = aged_tool_offload_pass(&mut self.messages, "aged-tool");
+        if offloaded {
+            self.recompute_context_tokens();
+            debug_log::log(
+                "agent.compact",
+                &format!(
+                    "aged tool-output offload -> messages={} context_tokens={} compact_tokens={}",
+                    self.messages.len(),
+                    self.context_tokens,
+                    self.budgets.compact_tokens
+                ),
+            );
+            let _ = events.send(AgentEvent::ContextUpdated {
+                budgets: self.budgets,
+                context_tokens: self.context_tokens,
+            });
+            self.refresh_snapshot();
+            offloaded = self.context_tokens < self.budgets.compact_tokens;
+        }
+        if offloaded {
+            return CompactionOutcome::Skipped;
+        }
+
         let before = self.messages.len();
-        let request_prompt = build_compaction_request_prompt(mode);
+        let request_prompt = build_compaction_request_prompt(mode, self.last_summary.as_deref());
 
         let full_est =
             estimate_messages_tokens(&self.messages) + estimate_text_tokens(&request_prompt);
@@ -398,6 +511,7 @@ impl<C: LlmClient> Agent<C> {
         };
 
         if let Some(summary) = summary {
+            self.last_summary = Some(summary.clone());
             self.messages = match mode {
                 CompactionMode::BetweenTurns => vec![
                     Message::system(self.system_prompt.clone()),
@@ -422,13 +536,15 @@ impl<C: LlmClient> Agent<C> {
                     )),
                 ],
             };
-            self.context_tokens = estimate_messages_tokens(&self.messages);
+            self.context_tokens = estimate_messages_tokens(&self.messages)
+                + estimate_tools_tokens(&tool_definitions());
             let after = self.messages.len();
             let _ = events.send(AgentEvent::ContextCompacted { before, after });
             let _ = events.send(AgentEvent::ContextUpdated {
                 budgets: self.budgets,
                 context_tokens: self.context_tokens,
             });
+            self.refresh_snapshot();
             return CompactionOutcome::Compacted { summary };
         }
 
@@ -440,13 +556,20 @@ impl<C: LlmClient> Agent<C> {
                 self.budgets.context_window,
             ) {
                 self.messages = trimmed;
-                self.context_tokens = estimate_messages_tokens(&self.messages);
+                if self.last_summary.is_none() && self.messages.len() > 1 {
+                    if let Some(text) = self.messages[1].content.clone() {
+                        self.last_summary = Some(text);
+                    }
+                }
+                self.context_tokens = estimate_messages_tokens(&self.messages)
+                    + estimate_tools_tokens(&tool_definitions());
                 let after = self.messages.len();
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
                 let _ = events.send(AgentEvent::ContextUpdated {
                     budgets: self.budgets,
                     context_tokens: self.context_tokens,
                 });
+                self.refresh_snapshot();
                 return CompactionOutcome::FallbackTrimmed;
             }
         }

@@ -4,6 +4,7 @@ mod events;
 mod state;
 #[cfg(test)]
 mod tests;
+use std::num::NonZeroUsize;
 
 use anyhow::Result;
 use crossterm::event::{
@@ -60,7 +61,7 @@ pub struct TuiOptions {
     pub workdir_display: String,
     pub is_mlx: bool,
     pub mode: ExecutionMode,
-    pub max_goal_iterations: usize,
+    pub max_goal_iterations: Option<NonZeroUsize>,
     pub budgets: ModelBudgets,
     pub compact_message_count: usize,
     pub session_store: Option<SessionStore>,
@@ -139,6 +140,8 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
         opts.theme,
     );
     app.shared_mode = agent.shared_mode();
+    app.agent_snapshot = Some(agent.messages_snapshot());
+    app.jobs_dir = Some(agent.jobs_dir());
     app.reasoning_effort = agent.reasoning_effort();
     app.system_prompt_tokens = agent.system_prompt_tokens();
     app.system_prompt_text = agent.system_prompt_text().to_string();

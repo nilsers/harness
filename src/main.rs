@@ -22,7 +22,8 @@ mod upgrade;
 use anyhow::Result;
 use clap::Parser;
 use std::io::{self, IsTerminal, Write};
-use std::sync::Arc;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
@@ -32,11 +33,12 @@ use crate::goal::GoalOutcome;
 use crate::herdr::{
     format_approval_message, HerdrReporter, HerdrResumeDefaults, HerdrSnapshot, HerdrState,
 };
-use crate::llm::{LlmClient, ModelEntry, OpenAiClient};
+use crate::llm::{LlmClient, Message, ModelEntry, OpenAiClient};
 use crate::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
 use crate::osc::{BlockedKind, Osc7501Reporter, OscStatus};
 use crate::prefs::PrefsStore;
-use crate::session::{format_relative_age, SessionStore};
+use crate::session::{format_relative_age, Session, SessionStore};
+use crate::tool::jobs::{run_job_command, JobCommand, DEFAULT_JOB_TIMEOUT_SECS};
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 #[tokio::main]
@@ -66,6 +68,13 @@ async fn main() -> Result<()> {
                 actual_path.display()
             ),
         );
+    }
+
+    if let Some(SubCommand::Jobs(ref jobs_args)) = config.command {
+        let cmd = build_jobs_command(jobs_args);
+        let output = run_job_command(cmd).await;
+        println!("{output}");
+        return Ok(());
     }
 
     if let Some(SubCommand::Upgrade(ref upgrade_args)) = config.command {
@@ -268,11 +277,15 @@ async fn main() -> Result<()> {
         let goal_compact_tokens = agent.budgets().compact_tokens;
         let exit_code = run_headless_goal(
             agent,
-            &objective,
-            config.verify.as_deref(),
-            config.max_goal_iterations,
-            goal_compact_tokens,
-            config.compact_message_count,
+            HeadlessGoalConfig {
+                objective: &objective,
+                verify_code: config.verify.as_deref(),
+                max_iterations: config.max_goal_iterations_limit(),
+                compact_tokens: goal_compact_tokens,
+                compact_message_count: config.compact_message_count,
+                initial_session: initial_session.clone(),
+                session_store: session_store.clone(),
+            },
         )
         .await;
         if exit_code != 0 {
@@ -292,7 +305,7 @@ async fn main() -> Result<()> {
             workdir_display,
             is_mlx: config.mlx,
             mode: initial_mode,
-            max_goal_iterations: config.max_goal_iterations,
+            max_goal_iterations: config.max_goal_iterations_limit(),
             budgets: initial_budgets,
             compact_message_count: config.compact_message_count,
             session_store,
@@ -307,15 +320,32 @@ async fn main() -> Result<()> {
     .await
 }
 
+#[derive(Default)]
+struct HeadlessGoalConfig<'a> {
+    objective: &'a str,
+    verify_code: Option<&'a str>,
+    max_iterations: Option<NonZeroUsize>,
+    compact_tokens: u64,
+    compact_message_count: usize,
+    initial_session: Option<Session>,
+    session_store: Option<SessionStore>,
+}
+
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 async fn run_headless_goal<C: LlmClient + 'static>(
     mut agent: Agent<C>,
-    objective: &str,
-    verify_code: Option<&str>,
-    max_iterations: usize,
-    compact_tokens: u64,
-    compact_message_count: usize,
+    config: HeadlessGoalConfig<'_>,
 ) -> i32 {
+    let HeadlessGoalConfig {
+        objective,
+        verify_code,
+        max_iterations,
+        compact_tokens,
+        compact_message_count,
+        initial_session,
+        session_store,
+    } = config;
+    let snapshot = agent.messages_snapshot();
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
     let obj = objective.to_string();
     let verify = verify_code.map(str::to_string);
@@ -348,13 +378,20 @@ async fn run_headless_goal<C: LlmClient + 'static>(
                 objective,
                 max_iterations,
             } => {
-                println!("[goal] Starting (max {max_iterations} iterations): {objective}");
+                let label = max_iterations
+                    .map(|m| format!("max {m} iterations"))
+                    .unwrap_or_else(|| "unlimited iterations".to_string());
+                println!("[goal] Starting ({label}): {objective}");
             }
             AgentEvent::GoalIteration {
                 iteration,
                 max_iterations,
             } => {
-                println!("\n[goal] === Iteration {iteration}/{max_iterations} ===");
+                let iter_label = match max_iterations {
+                    Some(max) => format!("{iteration}/{max}"),
+                    None => format!("{iteration}"),
+                };
+                println!("\n[goal] === Iteration {iter_label} ===");
             }
             AgentEvent::GoalCompacting => {
                 println!("[goal] Compacting conversation history...");
@@ -384,10 +421,14 @@ async fn run_headless_goal<C: LlmClient + 'static>(
                 command,
                 timeout_secs,
                 warning,
+                background,
                 reply,
             } => {
                 if let Some(warn) = warning {
                     println!("\n[HIGH RISK] {warn}");
+                }
+                if background.is_some() {
+                    println!("\n[background job]");
                 }
                 let approval_msg = format_approval_message(kind, &command);
                 herdr.report(HerdrSnapshot::state_only(HerdrState::Blocked {
@@ -470,6 +511,26 @@ async fn run_headless_goal<C: LlmClient + 'static>(
             AgentEvent::Error(err) => {
                 eprintln!("[error] {err}");
             }
+            AgentEvent::Checkpoint {
+                turn_idx,
+                context_tokens,
+            } => {
+                println!("[checkpoint] turn {turn_idx}, context ~{context_tokens} tokens");
+                save_headless_checkpoint(&snapshot, &initial_session, &session_store);
+            }
+            AgentEvent::JobFinished {
+                id,
+                exit_code,
+                command,
+            } => {
+                let code = exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".to_string());
+                println!(
+                    "[job {id}] finished (exit {code}): {}",
+                    command.lines().next().unwrap_or("")
+                );
+            }
             AgentEvent::TurnFinished => break,
             AgentEvent::Thinking
             | AgentEvent::ReasoningDelta(_)
@@ -481,6 +542,8 @@ async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::UpgradeAvailable { .. } => {}
         }
     }
+
+    save_headless_checkpoint(&snapshot, &initial_session, &session_store);
 
     let exit_code = match handle.await {
         Ok(GoalOutcome::Completed(summary)) => {
@@ -503,4 +566,61 @@ async fn run_headless_goal<C: LlmClient + 'static>(
     };
     herdr.release().await;
     exit_code
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn build_jobs_command(args: &crate::config::JobsArgs) -> JobCommand<'static> {
+    let action = args.action.trim().to_ascii_lowercase();
+    match action.as_str() {
+        "list" => JobCommand::List,
+        "log" => match args.id {
+            Some(id) => JobCommand::Log {
+                id,
+                tail: args.tail.clamp(1, 1024 * 1024),
+            },
+            None => JobCommand::Parse {
+                raw: "harness jobs list",
+            },
+        },
+        "wait" => match args.id {
+            Some(id) => JobCommand::Wait {
+                id,
+                timeout_secs: args.timeout.unwrap_or(DEFAULT_JOB_TIMEOUT_SECS),
+            },
+            None => JobCommand::Parse {
+                raw: "harness jobs list",
+            },
+        },
+        "kill" => match args.id {
+            Some(id) => JobCommand::Kill { id },
+            None => JobCommand::Parse {
+                raw: "harness jobs list",
+            },
+        },
+        _ => JobCommand::Parse {
+            raw: "harness jobs list",
+        },
+    }
+}
+
+fn save_headless_checkpoint(
+    snapshot: &Arc<RwLock<Arc<Vec<Message>>>>,
+    initial_session: &Option<Session>,
+    session_store: &Option<SessionStore>,
+) {
+    let Some(store) = session_store else {
+        return;
+    };
+    let messages = match snapshot.read() {
+        Ok(guard) => guard.clone(),
+        Err(_) => return,
+    };
+    let mut session = initial_session.clone().unwrap_or_else(|| {
+        Session::new(
+            DEFAULT_OPENAI_MODEL.to_string(),
+            std::env::current_dir().unwrap_or_default(),
+        )
+    });
+    session.messages = (*messages).clone();
+    let _ = store.save(&mut session);
 }
