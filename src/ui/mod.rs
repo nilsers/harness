@@ -410,7 +410,7 @@ fn render_input(
         } else if matches!(app.mode, ExecutionMode::Plan) {
             "Ask to explore or plan… (/execute to implement)"
         } else {
-            "Message Harness… (/ for commands, Shift+Enter for newline)"
+            "Message Harness… (/ for commands, Ctrl+J newline, multi-line paste supported)"
         };
         let ph: String = placeholder.chars().take(available).collect();
         vec![Line::from(Span::styled(ph, muted_style()))]

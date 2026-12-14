@@ -186,7 +186,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
                 lines.push(format!("  {usage:<24} — {}", spec.description));
             }
             lines.push(
-                "Shortcuts: Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
+                "Shortcuts: Ctrl+J newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
                     .to_string(),
             );
             app.push_transcript(TranscriptItem::System(lines.join("\n")));

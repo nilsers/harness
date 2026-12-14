@@ -872,7 +872,6 @@ pub(super) fn render_skill_selection(
             origin: s.origin,
             resource_dirs: s.resource_dirs.clone(),
             skill_md_path: s.skill_md_path.clone(),
-            base_dir: s.base_dir.clone(),
         })
         .collect();
 
@@ -894,8 +893,6 @@ struct SkillInfo {
     origin: crate::skills::SkillOrigin,
     resource_dirs: Vec<String>,
     skill_md_path: std::path::PathBuf,
-    #[expect(dead_code)]
-    base_dir: std::path::PathBuf,
 }
 
 fn render_skill_list(
@@ -1185,7 +1182,6 @@ pub(super) fn render_upgrade_selection(
     let popup_w = 52u16.min(area.width.saturating_sub(4)).max(28);
     let popup_h = match sel.state {
         UpgradeSelectionState::Available { .. } => 8,
-        UpgradeSelectionState::Running => 4,
     };
     let popup = Rect {
         x: area.x + area.width.saturating_sub(popup_w) / 2,
@@ -1237,32 +1233,6 @@ pub(super) fn render_upgrade_selection(
                 Span::styled("Close", muted_style()),
             ]);
             frame.render_widget(Paragraph::new(footer), sections[1]);
-        }
-        UpgradeSelectionState::Running => {
-            let block = block.title(" Upgrading ");
-            let inner = block.inner(popup);
-            frame.render_widget(block, popup);
-
-            let sections = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Min(1)])
-                .split(inner);
-
-            let lines = vec![
-                Line::from(vec![Span::styled(
-                    "  Downloading and installing…",
-                    muted_style(),
-                )]),
-                Line::raw(""),
-                Line::from(vec![
-                    Span::styled("  ", muted_style()),
-                    Span::styled(
-                        "Do not close the terminal",
-                        Style::default().fg(palette.yellow),
-                    ),
-                ]),
-            ];
-            frame.render_widget(Paragraph::new(lines), sections[0]);
         }
     }
 }

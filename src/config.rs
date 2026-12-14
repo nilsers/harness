@@ -249,7 +249,7 @@ impl Config {
              - Always use `rg` (ripgrep) for codebase search; fall back to `grep` only when `rg` is unavailable.\n\
              - Always format git commit messages using Conventional Commits (e.g., `feat(tui): ...`, `fix(ui): ...`, `refactor(agent): ...`, `docs: ...`).\n\
              - Make illegal states unrepresentable: prefer enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync.\n\
-             - Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with `#[allow(dead_code)]`.",
+             - Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with dead-code allow attributes.",
             workdir = workdir.display()
         );
 

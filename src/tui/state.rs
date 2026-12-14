@@ -261,7 +261,6 @@ impl SessionSelection {
     }
 }
 
-#[expect(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpgradeSelectionState {
     /// Show version info and "Upgrade" action
@@ -269,16 +268,12 @@ pub enum UpgradeSelectionState {
         current_version: String,
         latest_version: String,
     },
-    /// Upgrade is in progress
-    Running,
 }
 
-#[allow(dead_code)]
 pub struct UpgradeSelection {
     pub state: UpgradeSelectionState,
 }
 
-#[allow(dead_code)]
 impl UpgradeSelection {
     pub fn new_available(current: &str, latest: &str) -> Self {
         Self {
@@ -331,11 +326,6 @@ impl SkillSelection {
                     || s.origin.dir_label().contains(&needle)
             })
             .collect()
-    }
-
-    #[expect(dead_code)]
-    pub(super) fn selected_skill(&self) -> Option<&crate::skills::SkillSpec> {
-        self.filtered_skills().get(self.selected_index).copied()
     }
 
     pub fn clamp_selection(&mut self) {

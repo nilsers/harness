@@ -1,11 +1,43 @@
+use std::sync::Arc;
+
+use clap::Parser;
 use ratatui::layout::Rect;
 
-use crate::agent::{AgentEvent, ExecutionMode};
+use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
+use crate::config::Config;
 use crate::theme::Theme;
 use crate::tool::{ToolKind, ToolOutput};
 
-use super::events::handle_agent_event;
+use super::events::{handle_agent_event, is_complete_slash_command};
 use super::{App, CopyTarget, MouseSelection, ScrollState, TranscriptItem};
+
+struct MockLlmClient;
+
+#[async_trait::async_trait]
+impl crate::llm::LlmClient for MockLlmClient {
+    async fn chat_completion(
+        &self,
+        _messages: &[crate::llm::Message],
+        _tools: &[crate::llm::ToolDefinition],
+    ) -> anyhow::Result<crate::llm::ChatCompletionResponse> {
+        Ok(crate::llm::ChatCompletionResponse {
+            choices: vec![crate::llm::Choice {
+                message: crate::llm::Message {
+                    role: "assistant".to_string(),
+                    content: Some("ok".to_string()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+            }],
+            usage: Some(crate::llm::Usage {
+                prompt_tokens: 10,
+                completion_tokens: 0,
+                total_tokens: 10,
+                completion_tokens_details: None,
+            }),
+        })
+    }
+}
 
 #[test]
 fn extracts_last_assistant_tool_and_full_transcript() {
@@ -341,4 +373,80 @@ fn slash_command_autocomplete_matches_prefix() {
 
     assert!(super::matching_slash_commands("/copy code").is_empty());
     assert!(super::matching_slash_commands("hello").is_empty());
+}
+
+#[test]
+fn complete_slash_command_detection_guards_multiline_dispatch() {
+    assert!(is_complete_slash_command("/stats"));
+    assert!(is_complete_slash_command("/copy code"));
+    assert!(!is_complete_slash_command("/stats extra"));
+    assert!(!is_complete_slash_command("/unknown"));
+}
+
+#[tokio::test]
+async fn ctrl_j_inserts_newline_and_plain_enter_sends_multiline_prompt() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::AgentStatus;
+
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    cfg.max_turns = 2;
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.input, "h\nt");
+
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.input.is_empty());
+    assert!(matches!(app.status, AgentStatus::Thinking));
+    if let Some(handle) = active_task.take() {
+        let _ = handle.await;
+    }
 }

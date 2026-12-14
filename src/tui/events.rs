@@ -48,6 +48,19 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     *active_task = Some(handle);
 }
 
+pub(super) fn is_complete_slash_command(input: &str) -> bool {
+    let mut parts = input.splitn(2, ' ');
+    let name = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("");
+    matching_slash_commands(name).iter().any(|spec| {
+        if spec.takes_args {
+            true
+        } else {
+            rest.is_empty()
+        }
+    })
+}
+
 pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     app: &mut App,
     key: KeyEvent,
@@ -231,6 +244,9 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 
     if let Some(session_id) = app.rename_mode.clone() {
         match key.code {
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                app.insert_char('\n');
+            }
             KeyCode::Enter => {
                 let new_title = app.input.trim().to_string();
                 if new_title.is_empty() {
@@ -290,15 +306,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
-    if (key.code == KeyCode::Enter
-        && (key.modifiers.contains(KeyModifiers::SHIFT)
-            || key.modifiers.contains(KeyModifiers::ALT)))
-        || (key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('j'))
-    {
-        app.insert_char('\n');
-        return;
-    }
-
     let slash_matches = if app.rename_mode.is_none() {
         matching_slash_commands(&app.input)
     } else {
@@ -347,7 +354,10 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         }
     }
 
-    if key.code == KeyCode::Enter && app.input.starts_with('/') {
+    if key.code == KeyCode::Enter
+        && app.input.starts_with('/')
+        && is_complete_slash_command(&app.input)
+    {
         let cmd_line = std::mem::take(&mut app.input);
         app.cursor = 0;
         app.slash_selected = 0;
@@ -439,6 +449,9 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         }
         KeyCode::Char('f') if key.modifiers == KeyModifiers::ALT => {
             app.move_word_right();
+        }
+        KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL && c == 'j' => {
+            app.insert_char('\n');
         }
         KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.insert_char(c);
@@ -1414,6 +1427,5 @@ fn handle_upgrade_selection_key(picker: &mut Option<UpgradeSelection>, key: KeyE
             }
             _ => false,
         },
-        UpgradeSelectionState::Running => false,
     }
 }
