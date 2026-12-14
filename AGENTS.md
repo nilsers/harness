@@ -97,7 +97,7 @@ Use `cargo semver-checks` (via [`cargo-semver-checks`](https://crates.io/crates/
 
 ## Release
 
-Run `./scripts/release.sh <version>` (e.g. `./scripts/release.sh 0.2.0`). The script:
+Run `./scripts/release.sh <version>` (e.g. `./scripts/release.sh 0.2.0`), or `./scripts/release.sh <version> --local-macos` to build and upload the macOS binary locally instead of using GitHub Actions. The script:
 
 - Validates the version, clean working tree, and `CHANGELOG.md` `[Unreleased]` section.
 - Validates `[#hash]` commit references in the `[Unreleased]` section against git.
@@ -105,9 +105,9 @@ Run `./scripts/release.sh <version>` (e.g. `./scripts/release.sh 0.2.0`). The sc
 - Moves `[Unreleased]` entries to a new versioned section with today's date.
 - Bumps `Cargo.toml` version and syncs `Cargo.lock`.
 - Commits, pushes, and tags `v<version>`.
-- Automatically triggers the **Actions → Release** workflow via `gh workflow run`.
+- Automatically triggers the **Actions → Release** workflow via `gh workflow run` (or runs `./scripts/upload-macos-release.sh <version>` when `--local-macos` is passed).
 
-After the script finishes, the workflow builds dual-arch binaries (macOS aarch64 + Linux x86_64) and publishes them to GitHub Releases.
+After the script finishes, the workflow builds the macOS aarch64 binary and publishes it to GitHub Releases. If a GitHub `macos-latest` runner is unavailable for an already-tagged release, run `./scripts/upload-macos-release.sh <version>` directly.
 
 (Optionally publish to crates.io with `cargo publish`.)
 

@@ -2,12 +2,45 @@
 set -euo pipefail
 
 # Release script for harness
-# Usage: ./scripts/release.sh <version>
+# Usage: ./scripts/release.sh <version> [--local-macos]
 # Example: ./scripts/release.sh 0.2.0
+# Example: ./scripts/release.sh 0.2.0 --local-macos
 
 cd "$(dirname "$0")/.."
 
-VERSION="$1"
+VERSION=""
+LOCAL_MACOS=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --local-macos)
+      LOCAL_MACOS=true
+      ;;
+    -h|--help)
+      echo "Usage: ./scripts/release.sh <version> [--local-macos]"
+      exit 0
+      ;;
+    -*)
+      echo "ERROR: Unknown option: $arg"
+      echo "Usage: ./scripts/release.sh <version> [--local-macos]"
+      exit 1
+      ;;
+    *)
+      if [ -n "$VERSION" ]; then
+        echo "ERROR: Unexpected argument: $arg"
+        echo "Usage: ./scripts/release.sh <version> [--local-macos]"
+        exit 1
+      fi
+      VERSION="$arg"
+      ;;
+  esac
+done
+
+if [ -z "$VERSION" ]; then
+  echo "ERROR: Missing version."
+  echo "Usage: ./scripts/release.sh <version> [--local-macos]"
+  exit 1
+fi
 
 # Validate semver format
 if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -114,13 +147,19 @@ git push origin main
 git tag -a "v${VERSION}" -m "Release v${VERSION}"
 git push origin "v${VERSION}"
 
-# Trigger the Release workflow automatically
-echo "Triggering Actions → Release workflow for v${VERSION}..."
-if gh workflow run "Release" --ref "v${VERSION}" -f "version=${VERSION}" 2>&1; then
-  echo "Release workflow triggered successfully."
+if [ "$LOCAL_MACOS" = true ]; then
+  echo "Building and uploading macOS release locally for v${VERSION}..."
+  ./scripts/upload-macos-release.sh "$VERSION"
 else
-  echo "WARNING: Failed to trigger the Release workflow automatically."
-  echo "  Please trigger it manually: gh workflow run Release --ref v${VERSION} -f version=${VERSION}"
+  # Trigger the Release workflow automatically
+  echo "Triggering Actions → Release workflow for v${VERSION}..."
+  if gh workflow run "Release" --ref "v${VERSION}" -f "version=${VERSION}" 2>&1; then
+    echo "Release workflow triggered successfully."
+  else
+    echo "WARNING: Failed to trigger the Release workflow automatically."
+    echo "  Please trigger it manually: gh workflow run Release --ref v${VERSION} -f version=${VERSION}"
+    echo "  Or build and upload locally: ./scripts/upload-macos-release.sh ${VERSION}"
+  fi
 fi
 
 echo ""
