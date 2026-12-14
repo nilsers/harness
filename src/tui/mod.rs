@@ -19,7 +19,8 @@ use crossterm::terminal::{
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
@@ -27,8 +28,13 @@ use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode};
 use crate::debug_log;
+use crate::herdr::{
+    build_resume_argv, format_approval_message, HerdrReporter, HerdrResumeDefaults,
+    HerdrSessionInfo, HerdrSnapshot, HerdrState, ResumeContext,
+};
 use crate::llm::LlmClient;
 use crate::model_limits::ModelBudgets;
+use crate::osc::{BlockedKind, Osc7501Reporter, Osc7577Reporter, OscStatus};
 use crate::prefs::PrefsStore;
 pub use crate::session::TranscriptItem;
 use crate::session::{Session, SessionStore};
@@ -50,6 +56,7 @@ pub use state::{MouseSelection, PendingApproval};
 
 pub struct TuiOptions {
     pub model: String,
+    pub workdir: PathBuf,
     pub workdir_display: String,
     pub is_mlx: bool,
     pub mode: ExecutionMode,
@@ -62,6 +69,7 @@ pub struct TuiOptions {
     pub initial_session: Option<Session>,
     pub theme: Theme,
     pub check_for_updates: bool,
+    pub herdr_resume_defaults: HerdrResumeDefaults,
 }
 
 struct TerminalGuard {
@@ -173,6 +181,19 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut needs_redraw = true;
+    let mut herdr = HerdrReporter::from_env();
+    let mut osc_status = Osc7501Reporter::enabled();
+    let mut osc_resume = Osc7577Reporter::from_env();
+    sync_terminal_integrations(
+        &mut herdr,
+        &mut osc_status,
+        &mut osc_resume,
+        guard.terminal.backend_mut(),
+        &app,
+        false,
+        &opts.herdr_resume_defaults,
+        &opts.workdir,
+    );
 
     loop {
         if app.upgrade_pending && active_task.is_none() {
@@ -198,6 +219,17 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
             }
             break;
         }
+
+        sync_terminal_integrations(
+            &mut herdr,
+            &mut osc_status,
+            &mut osc_resume,
+            guard.terminal.backend_mut(),
+            &app,
+            active_task.is_some(),
+            &opts.herdr_resume_defaults,
+            &opts.workdir,
+        );
 
         tokio::select! {
             biased;
@@ -340,5 +372,66 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
         }
     }
 
+    if !app.upgrade_pending {
+        osc_status.clear(guard.terminal.backend_mut());
+        osc_resume.clear(guard.terminal.backend_mut());
+        herdr.release().await;
+    }
+
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_terminal_integrations<W: Write>(
+    herdr: &mut HerdrReporter,
+    osc_status: &mut Osc7501Reporter,
+    osc_resume: &mut Osc7577Reporter,
+    writer: &mut W,
+    app: &App,
+    task_active: bool,
+    defaults: &HerdrResumeDefaults,
+    workdir: &Path,
+) {
+    let (herdr_state, osc_state) = if let Some(ref approval) = app.pending_approval {
+        let msg = format_approval_message(approval.kind, &approval.command);
+        (
+            HerdrState::Blocked {
+                message: Some(msg.clone()),
+            },
+            OscStatus::Blocked {
+                kind: BlockedKind::Permission,
+                msg: Some(msg),
+            },
+        )
+    } else if task_active || !app.queued_messages.is_empty() {
+        (HerdrState::Working, OscStatus::Working { msg: None })
+    } else {
+        (HerdrState::Idle, OscStatus::Idle)
+    };
+
+    let session_id = app.session_persisted.then_some(app.session.id.as_str());
+    let effective_mode = match app.mode {
+        ExecutionMode::Plan => app.pre_plan_mode,
+        other => other,
+    };
+    let resume_argv = build_resume_argv(&ResumeContext {
+        session_id,
+        model: &app.model,
+        is_mlx: app.is_mlx,
+        base_url: &app.base_url,
+        reasoning_effort: app.reasoning_effort,
+        effective_mode,
+        defaults,
+    });
+
+    osc_status.report(writer, osc_state);
+    osc_resume.report(writer, &resume_argv, Some(workdir));
+
+    herdr.report(HerdrSnapshot {
+        state: herdr_state,
+        session: HerdrSessionInfo {
+            session_id: session_id.map(str::to_string),
+            resume_argv,
+        },
+    });
 }

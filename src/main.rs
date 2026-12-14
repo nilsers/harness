@@ -4,9 +4,11 @@ mod config;
 mod debug_log;
 mod goal;
 mod guardrails;
+mod herdr;
 mod llm;
 mod markdown;
 mod model_limits;
+mod osc;
 mod plan;
 mod prefs;
 mod session;
@@ -19,7 +21,7 @@ mod upgrade;
 
 use anyhow::Result;
 use clap::Parser;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -27,8 +29,12 @@ use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
 use crate::components::{runner::run_component, ComponentRegistry};
 use crate::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
 use crate::goal::GoalOutcome;
+use crate::herdr::{
+    format_approval_message, HerdrReporter, HerdrResumeDefaults, HerdrSnapshot, HerdrState,
+};
 use crate::llm::{LlmClient, ModelEntry, OpenAiClient};
 use crate::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
+use crate::osc::{BlockedKind, Osc7501Reporter, OscStatus};
 use crate::prefs::PrefsStore;
 use crate::session::{format_relative_age, SessionStore};
 
@@ -277,10 +283,12 @@ async fn main() -> Result<()> {
 
     let initial_mode = agent.execution_mode();
     let initial_budgets = agent.budgets();
+    let herdr_resume_defaults = HerdrResumeDefaults::from_config(&config);
     tui::run(
         agent,
         tui::TuiOptions {
             model,
+            workdir,
             workdir_display,
             is_mlx: config.mlx,
             mode: initial_mode,
@@ -293,6 +301,7 @@ async fn main() -> Result<()> {
             initial_session,
             theme: config.theme,
             check_for_updates: !config.no_update_check,
+            herdr_resume_defaults,
         },
     )
     .await
@@ -310,6 +319,14 @@ async fn run_headless_goal<C: LlmClient + 'static>(
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
     let obj = objective.to_string();
     let verify = verify_code.map(str::to_string);
+    let mut herdr = HerdrReporter::from_env();
+    herdr.report(HerdrSnapshot::state_only(HerdrState::Working));
+    let mut osc_status = if io::stdout().is_terminal() {
+        Osc7501Reporter::enabled()
+    } else {
+        Osc7501Reporter::disabled()
+    };
+    osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
 
     let handle = tokio::spawn(async move {
         agent
@@ -372,6 +389,17 @@ async fn run_headless_goal<C: LlmClient + 'static>(
                 if let Some(warn) = warning {
                     println!("\n[HIGH RISK] {warn}");
                 }
+                let approval_msg = format_approval_message(kind, &command);
+                herdr.report(HerdrSnapshot::state_only(HerdrState::Blocked {
+                    message: Some(approval_msg.clone()),
+                }));
+                osc_status.report(
+                    &mut io::stdout(),
+                    OscStatus::Blocked {
+                        kind: BlockedKind::Permission,
+                        msg: Some(approval_msg),
+                    },
+                );
                 println!("\n[{}] (timeout {timeout_secs}s):\n{command}", kind.name());
                 print!("Approve? [y/N/a(ll)]: ");
                 let _ = io::stdout().flush();
@@ -385,6 +413,8 @@ async fn run_headless_goal<C: LlmClient + 'static>(
                 } else {
                     agent::ApprovalDecision::Decline
                 };
+                herdr.report(HerdrSnapshot::state_only(HerdrState::Working));
+                osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
                 let _ = reply.send(decision);
             }
             AgentEvent::Executing { kind, command } => {
@@ -452,8 +482,25 @@ async fn run_headless_goal<C: LlmClient + 'static>(
         }
     }
 
-    match handle.await {
-        Ok(GoalOutcome::Completed(_)) => 0,
-        _ => 1,
-    }
+    let exit_code = match handle.await {
+        Ok(GoalOutcome::Completed(summary)) => {
+            osc_status.report(&mut io::stdout(), OscStatus::Done { msg: Some(summary) });
+            0
+        }
+        Ok(GoalOutcome::Blocked(reason)) => {
+            osc_status.report(&mut io::stdout(), OscStatus::Error { msg: Some(reason) });
+            1
+        }
+        _ => {
+            osc_status.report(
+                &mut io::stdout(),
+                OscStatus::Error {
+                    msg: Some("Goal failed".to_string()),
+                },
+            );
+            1
+        }
+    };
+    herdr.release().await;
+    exit_code
 }

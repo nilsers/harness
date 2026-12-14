@@ -421,6 +421,7 @@ pub struct App {
     pub prefs_store: Option<PrefsStore>,
     pub base_url: String,
     pub session_dirty: bool,
+    pub session_persisted: bool,
     pub transcript: Vec<TranscriptItem>,
     pub transcript_timestamps: Vec<u64>,
     pub streaming_content: String,
@@ -520,6 +521,7 @@ impl App {
             prefs_store: None,
             base_url: String::new(),
             session_dirty: false,
+            session_persisted: false,
             transcript: Vec::new(),
             transcript_timestamps: Vec::new(),
             streaming_content: String::new(),
@@ -735,6 +737,7 @@ impl App {
         let label = format!("Resumed #{} — {}", session.id, session.title);
         self.session = session;
         self.session_dirty = true;
+        self.session_persisted = true;
         self.show_toast(label, ToastLevel::Info);
         self.scroll_to_bottom();
     }
@@ -845,6 +848,7 @@ impl App {
                 "Failed to save session: {err:#}"
             )));
         } else {
+            self.session_persisted = true;
             self.refresh_recent_sessions();
         }
     }

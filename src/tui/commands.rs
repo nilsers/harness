@@ -573,6 +573,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
             agent.lock().await.clear_history();
             app.session = Session::new(app.model.clone(), app.workdir.clone());
             app.session_dirty = false;
+            app.session_persisted = false;
             app.transcript.clear();
             app.transcript_timestamps.clear();
             app.expanded_items.clear();

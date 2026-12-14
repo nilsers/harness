@@ -12,6 +12,8 @@
 - `src/model_limits.rs` — Multi-tier model context window resolution, proportional compaction/tool-output budget scaling, and provider 400-error limit parsing.
 - `src/tool/` — `bash` and stateful `execute_code` schemas & truncation (`mod.rs`), bounded subprocess runner (`subprocess.rs`), and persistent Python 3 REPL worker (`python.rs`).
 - `src/guardrails/` — High-risk command detection (`risk.rs`), read-only Plan Mode bash allowlist (`plan_mode.rs`), and sensitive env-var scrubbing (`mod.rs`).
+- `src/herdr.rs` — Non-blocking, coalescing Herdr pane state, resume-command, and exit-release reporter (`HERDR_ENV=1`).
+- `src/osc.rs` — Terminal Program Status (`OSC 7501`) and Program Resume (`OSC 7577`, `OSC7577_TOKEN`) escape-sequence reporters for Rex and compatible terminals.
 - `src/session.rs` — Global persistent session storage (`~/.harness/sessions/`) with atomic JSON writes.
 - `src/prefs.rs` — Persisted user preferences (`~/.harness/prefs.json`).
 - `src/skills/` — Skill discovery and YAML frontmatter parser (`mod.rs`, `frontmatter.rs`). Zero system-prompt overhead; skills are user-invoked via `/skills`.
