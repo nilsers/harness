@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Unlimited goal-mode turns (`max_turns = 0`) with an idle-goal guard that stops after 3 no-progress rounds
+- Periodic `Checkpoint` events every 5 rounds in headless goal mode, saving conversation state for resume
+- Rolling compaction summaries: each compaction merges the prior summary instead of dropping it
+- Aged tool-output offload: large tool outputs older than the recent window spill to disk and keep a head/tail preview, letting compaction skip the LLM call when context fits after offload
+- Shift+Enter inserts a newline in the input box (Kitty keyboard protocol), alongside Ctrl+J
+- Terminal Program Status (`OSC 7501`) and Program Resume (`OSC 7577`) protocol support for Rex and compatible terminals
+- Background jobs: the bash tool accepts `background: true` (detached process group, optional `job_timeout_secs`); job state is tracked with atomic JSON metadata and per-job log files under `$TMPDIR/harness-logs/jobs`
+- `harness jobs list|log|wait|kill` CLI subcommands for inspecting and managing background jobs, including read-only Plan Mode support for `list` and `log`
+- `/jobs` TUI slash command to list background jobs and kill them by id
+- Active job count badge in the TUI status footer and a background badge on approval prompts for job spawns
+
+### Changed
+
+- Context token accounting now includes tool definition tokens and is recomputed after compaction and trimming
+- Dangling tool-call repair scans the full message history and inserts synthetic cancellation responses
+- Background job spawns require risk classification and user approval outside auto mode; declined spawns report back to the model
+- Doom-loop guardrail now skips repeated `harness jobs log <id>` polls while the job log keeps growing, so waiting on long jobs no longer trips the guard
+
 ## [0.7.0] – 2026-12-14
 
 ### Added
