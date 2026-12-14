@@ -384,7 +384,7 @@ fn complete_slash_command_detection_guards_multiline_dispatch() {
 }
 
 #[tokio::test]
-async fn ctrl_j_inserts_newline_and_plain_enter_sends_multiline_prompt() {
+async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_prompt() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::AgentStatus;
@@ -435,6 +435,16 @@ async fn ctrl_j_inserts_newline_and_plain_enter_sends_multiline_prompt() {
     )
     .await;
     assert_eq!(app.input, "h\nt");
+
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.input, "h\nt\n");
 
     super::handle_key_event(
         &mut app,

@@ -366,6 +366,9 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     }
 
     match key.code {
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.insert_char('\n');
+        }
         KeyCode::Enter => {
             let input = std::mem::take(&mut app.input);
             if input.trim().is_empty() {
