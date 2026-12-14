@@ -11,6 +11,7 @@ use super::badge_style;
 use super::cache::{
     slice_visible_lines, update_committed_cache, update_streaming_cache, wrapped_line_height,
 };
+use super::extend_band_backgrounds;
 use super::muted_style;
 use super::search::highlight_line_matches;
 use super::status::append_status_lines;
@@ -43,6 +44,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         app.expand_details,
         &app.expanded_items,
         palette,
+        app.icon_mode,
     );
     update_streaming_cache(
         &mut app.transcript_cache,
@@ -50,6 +52,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         &app.streaming_content,
         inner.width,
         palette,
+        app.icon_mode,
     );
 
     if app.search.active && !app.search.query.is_empty() {
@@ -150,22 +153,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         .scroll((local_scroll, 0));
     frame.render_widget(scrolled, area);
 
-    {
-        let buf = frame.buffer_mut();
-        for y in inner.y..inner.y + inner.height {
-            if inner.width > 0 {
-                let row_bg = buf[(inner.x, y)].bg;
-                if row_bg == palette.user_bg
-                    || row_bg == palette.tool_ok_bg
-                    || row_bg == palette.tool_err_bg
-                {
-                    for x in inner.x..inner.x + inner.width {
-                        buf[(x, y)].set_bg(row_bg);
-                    }
-                }
-            }
-        }
-    }
+    extend_band_backgrounds(frame.buffer_mut(), inner, palette);
 
     app.transcript_area = inner;
     if let Some(sel) = app.selection {

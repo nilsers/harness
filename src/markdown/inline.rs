@@ -3,10 +3,13 @@ use ratatui::text::Span;
 
 use crate::theme::Palette;
 
+use super::icons::{link_icon, IconMode, LinkIconKind};
+
 pub(super) fn parse_inline_spans(
     text: &str,
     base_style: Style,
     palette: &Palette,
+    icons: IconMode,
 ) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut plain = String::new();
@@ -23,17 +26,28 @@ pub(super) fn parse_inline_spans(
     while i < len {
         let rest = &text[i..];
 
-        if let Some(after_tick) = rest.strip_prefix('`') {
-            if let Some(end_rel) = after_tick.find('`') {
+        if rest.starts_with('`') {
+            let tick_count = rest.bytes().take_while(|&b| b == b'`').count();
+            if let Some(end_rel) = find_closing_backticks(&rest[tick_count..], tick_count) {
                 flush_plain(&mut plain, &mut spans);
-                let code = &after_tick[..end_rel];
+                let mut code = &rest[tick_count..tick_count + end_rel];
+                if code.len() >= 2
+                    && code.starts_with(' ')
+                    && code.ends_with(' ')
+                    && !code.bytes().all(|b| b == b' ')
+                {
+                    code = &code[1..code.len() - 1];
+                }
                 spans.push(Span::styled(
                     code.to_string(),
-                    base_style.fg(palette.magenta),
+                    base_style.fg(palette.magenta).bg(palette.inline_code_bg),
                 ));
-                i += 1 + end_rel + 1;
+                i += tick_count + end_rel + tick_count;
                 continue;
             }
+            plain.push_str(&rest[..tick_count]);
+            i += tick_count;
+            continue;
         }
 
         if rest.starts_with("**") || rest.starts_with("__") {
@@ -46,6 +60,7 @@ pub(super) fn parse_inline_spans(
                         inner,
                         base_style.add_modifier(Modifier::BOLD),
                         palette,
+                        icons,
                     ));
                     i += 2 + end_rel + 2;
                     continue;
@@ -62,6 +77,7 @@ pub(super) fn parse_inline_spans(
                         inner,
                         base_style.add_modifier(Modifier::CROSSED_OUT),
                         palette,
+                        icons,
                     ));
                     i += 2 + end_rel + 2;
                     continue;
@@ -78,6 +94,7 @@ pub(super) fn parse_inline_spans(
                         inner,
                         base_style.add_modifier(Modifier::ITALIC),
                         palette,
+                        icons,
                     ));
                     i += 1 + end_rel + 1;
                     continue;
@@ -102,10 +119,66 @@ pub(super) fn parse_inline_spans(
                             inner,
                             base_style.add_modifier(Modifier::ITALIC),
                             palette,
+                            icons,
                         ));
                         i = after_idx;
                         continue;
                     }
+                }
+            }
+        }
+
+        if let Some(after_open) = rest.strip_prefix("![") {
+            if let Some(close_bracket) = after_open.find("](") {
+                let alt = &after_open[..close_bracket];
+                if !alt.contains('[') && !alt.contains(']') {
+                    let after_mid = &after_open[close_bracket + 2..];
+                    if let Some(close_paren) = after_mid.find(')') {
+                        flush_plain(&mut plain, &mut spans);
+                        let url = &after_mid[..close_paren];
+                        let display = if !alt.is_empty() {
+                            alt
+                        } else if !url.is_empty() {
+                            url
+                        } else {
+                            "image"
+                        };
+                        let icon = link_icon(LinkIconKind::Image, icons);
+                        let link_style = base_style
+                            .fg(palette.blue)
+                            .add_modifier(Modifier::UNDERLINED);
+                        spans.push(Span::styled(format!("{icon}{display}"), link_style));
+                        i += 2 + close_bracket + 2 + close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if let Some(after_open) = rest.strip_prefix("[[") {
+            if let Some(close_rel) = after_open.find("]]") {
+                let inner = &after_open[..close_rel];
+                if !inner.is_empty() && !inner.contains('[') && !inner.contains(']') {
+                    flush_plain(&mut plain, &mut spans);
+                    let display = match inner.split_once('|') {
+                        Some((_, alias)) if !alias.trim().is_empty() => alias.trim(),
+                        Some((page, _)) => page.trim(),
+                        None => inner.trim(),
+                    };
+                    let formatted = match icons {
+                        IconMode::Nerd => {
+                            format!("{}{display}", link_icon(LinkIconKind::Wiki, icons))
+                        }
+                        IconMode::Unicode => format!("⟦{display}⟧"),
+                    };
+                    spans.push(Span::styled(
+                        formatted,
+                        base_style
+                            .fg(palette.cyan)
+                            .add_modifier(Modifier::UNDERLINED),
+                    ));
+                    i += 2 + close_rel + 2;
+                    continue;
                 }
             }
         }
@@ -118,15 +191,18 @@ pub(super) fn parse_inline_spans(
                     if let Some(close_paren) = after_mid.find(')') {
                         flush_plain(&mut plain, &mut spans);
                         let url = &after_mid[..close_paren];
+                        let icon_kind = classify_url(url);
+                        let icon = link_icon(icon_kind, icons);
                         let link_style = base_style
                             .fg(palette.blue)
                             .add_modifier(Modifier::UNDERLINED);
-                        let link_text = if !url.is_empty() && url != label {
-                            format!("{label} ({url})")
-                        } else {
-                            label.to_string()
-                        };
-                        spans.push(Span::styled(link_text, link_style));
+                        spans.push(Span::styled(format!("{icon}{label}"), link_style));
+                        if !url.is_empty() && url != label {
+                            spans.push(Span::styled(
+                                format!(" ({url})"),
+                                base_style.add_modifier(Modifier::DIM),
+                            ));
+                        }
                         i += 1 + close_bracket + 2 + close_paren + 1;
                         continue;
                     }
@@ -141,4 +217,34 @@ pub(super) fn parse_inline_spans(
 
     flush_plain(&mut plain, &mut spans);
     spans
+}
+
+fn find_closing_backticks(s: &str, expected: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            if i - start == expected {
+                return Some(start);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn classify_url(url: &str) -> LinkIconKind {
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.starts_with("mailto:") {
+        LinkIconKind::Email
+    } else if lower.starts_with("http://") || lower.starts_with("https://") {
+        LinkIconKind::Web
+    } else {
+        LinkIconKind::Hyperlink
+    }
 }

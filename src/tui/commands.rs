@@ -6,6 +6,7 @@ use crate::agent::{Agent, AgentEvent, ExecutionMode, ModelSwitchOutcome};
 use crate::config::ReasoningEffort;
 use crate::debug_log;
 use crate::llm::LlmClient;
+use crate::markdown::IconMode;
 use crate::model_limits::{MAX_PLAUSIBLE_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW};
 use crate::session::{Session, TranscriptItem};
 use crate::ui::format_compact_tokens;
@@ -152,6 +153,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/icons",
+        args: "[nerd|unicode]",
+        description: "Inspect or switch Markdown icon set (nerd or unicode)",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/quit",
         args: "",
         description: "Quit harness",
@@ -268,6 +275,35 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/sessions" => {
             app.toggle_session_sidebar();
+        }
+        "/icons" => {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                app.push_transcript(TranscriptItem::System(format!(
+                    "Current icon mode: {} (use `/icons nerd` or `/icons unicode` to switch).",
+                    app.icon_mode
+                )));
+                app.scroll_to_bottom();
+            } else {
+                match arg.parse::<IconMode>() {
+                    Ok(mode) => {
+                        app.icon_mode = mode;
+                        if let Some(ref store) = app.prefs_store {
+                            let mut prefs = store.load().unwrap_or_default();
+                            prefs.icon_mode = Some(mode);
+                            let _ = store.save(&prefs);
+                        }
+                        let msg = format!("Icon mode set to {mode}.");
+                        app.push_transcript(TranscriptItem::System(msg.clone()));
+                        app.scroll_to_bottom();
+                        app.show_toast(msg, ToastLevel::Info);
+                    }
+                    Err(err) => {
+                        app.push_transcript(TranscriptItem::Error(err));
+                        app.scroll_to_bottom();
+                    }
+                }
+            }
         }
         "/copy" => {
             let target = match rest.trim().to_ascii_lowercase().as_str() {

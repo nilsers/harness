@@ -34,6 +34,7 @@ use crate::herdr::{
     HerdrSessionInfo, HerdrSnapshot, HerdrState, ResumeContext,
 };
 use crate::llm::LlmClient;
+use crate::markdown::IconMode;
 use crate::model_limits::ModelBudgets;
 use crate::osc::{BlockedKind, Osc7501Reporter, Osc7577Reporter, OscStatus};
 use crate::prefs::PrefsStore;
@@ -69,6 +70,7 @@ pub struct TuiOptions {
     pub base_url: String,
     pub initial_session: Option<Session>,
     pub theme: Theme,
+    pub icon_mode: IconMode,
     pub check_for_updates: bool,
     pub herdr_resume_defaults: HerdrResumeDefaults,
 }
@@ -140,6 +142,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
         opts.theme,
     );
     app.shared_mode = agent.shared_mode();
+    app.icon_mode = opts.icon_mode;
     app.agent_snapshot = Some(agent.messages_snapshot());
     app.jobs_dir = Some(agent.jobs_dir());
     app.reasoning_effort = agent.reasoning_effort();

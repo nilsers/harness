@@ -1,8 +1,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::markdown::highlight_diff_line;
-use crate::markdown::render_markdown;
+use crate::markdown::{highlight_diff_line, render_markdown, IconMode};
 use crate::session::format_hhmm;
 use crate::theme::Palette;
 use crate::tool::ToolKind;
@@ -23,6 +22,7 @@ pub(super) fn append_transcript_item(
     rule_width: usize,
     expand_details: bool,
     palette: &Palette,
+    icon_mode: IconMode,
 ) {
     match item {
         TranscriptItem::User(text) => {
@@ -66,7 +66,7 @@ pub(super) fn append_transcript_item(
         }
         TranscriptItem::Assistant(text) => {
             let md_width = transcript_width.saturating_sub(1);
-            for md_line in render_markdown(text, md_width, palette) {
+            for md_line in render_markdown(text, md_width, palette, icon_mode) {
                 lines.push(md_line);
             }
             lines.push(Line::raw(""));

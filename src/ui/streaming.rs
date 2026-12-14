@@ -1,7 +1,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::markdown::render_markdown;
+use crate::markdown::{render_markdown, IconMode};
 use crate::theme::Palette;
 
 use super::muted_style;
@@ -12,6 +12,7 @@ pub(super) fn append_streaming_lines(
     content: &str,
     width: u16,
     palette: &Palette,
+    icon_mode: IconMode,
 ) {
     if reasoning.is_empty() && content.is_empty() {
         return;
@@ -28,7 +29,7 @@ pub(super) fn append_streaming_lines(
         }
     }
     if !content.is_empty() {
-        let mut md_lines = render_markdown(content, width.saturating_sub(1), palette);
+        let mut md_lines = render_markdown(content, width.saturating_sub(1), palette, icon_mode);
         if content.ends_with('\n') || md_lines.is_empty() {
             md_lines.push(Line::raw(""));
         }

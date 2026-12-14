@@ -3,10 +3,12 @@ use ratatui::text::{Line, Span};
 
 use crate::theme::Palette;
 
+use super::icons::IconMode;
 use super::inline::parse_inline_spans;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ColumnAlign {
+    Default,
     Left,
     Center,
     Right,
@@ -37,8 +39,9 @@ pub(super) fn parse_table_alignments(trimmed: &str) -> Vec<ColumnAlign> {
             let right = c.ends_with(':');
             match (left, right) {
                 (true, true) => ColumnAlign::Center,
+                (true, false) => ColumnAlign::Left,
                 (false, true) => ColumnAlign::Right,
-                _ => ColumnAlign::Left,
+                (false, false) => ColumnAlign::Default,
             }
         })
         .collect()
@@ -75,12 +78,15 @@ pub(super) fn split_table_row(line: &str) -> Vec<String> {
     cells
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_table(
     lines: &mut Vec<Line<'static>>,
     header: &[String],
     alignments: &[ColumnAlign],
     body: &[Vec<String>],
+    max_width: u16,
     palette: &Palette,
+    icons: IconMode,
 ) {
     let num_cols = header
         .len()
@@ -98,7 +104,7 @@ pub(super) fn render_table(
     let parsed_header: Vec<Vec<Span<'static>>> = (0..num_cols)
         .map(|c| {
             let text = header.get(c).map(String::as_str).unwrap_or("");
-            parse_inline_spans(text, header_style, palette)
+            parse_inline_spans(text, header_style, palette, icons)
         })
         .collect();
 
@@ -108,7 +114,7 @@ pub(super) fn render_table(
             (0..num_cols)
                 .map(|c| {
                     let text = row.get(c).map(String::as_str).unwrap_or("");
-                    parse_inline_spans(text, Style::default(), palette)
+                    parse_inline_spans(text, Style::default(), palette, icons)
                 })
                 .collect()
         })
@@ -124,6 +130,10 @@ pub(super) fn render_table(
         }
     }
 
+    if max_width > 0 {
+        clamp_column_widths(&mut col_widths, max_width as usize);
+    }
+
     let make_border = |left: &str, mid: &str, right: &str| -> Line<'static> {
         let mut s = String::from(left);
         for (idx, &w) in col_widths.iter().enumerate() {
@@ -136,20 +146,51 @@ pub(super) fn render_table(
         Line::from(Span::styled(s, border_style))
     };
 
+    let make_header_separator = || -> Line<'static> {
+        let mut s = String::from("├");
+        for (idx, &w) in col_widths.iter().enumerate() {
+            let align = alignments.get(idx).copied().unwrap_or(ColumnAlign::Default);
+            match align {
+                ColumnAlign::Left => {
+                    s.push('━');
+                    s.push_str(&"─".repeat(w + 1));
+                }
+                ColumnAlign::Right => {
+                    s.push_str(&"─".repeat(w + 1));
+                    s.push('━');
+                }
+                ColumnAlign::Center => {
+                    s.push('━');
+                    s.push_str(&"─".repeat(w));
+                    s.push('━');
+                }
+                ColumnAlign::Default => {
+                    s.push_str(&"─".repeat(w + 2));
+                }
+            }
+            if idx + 1 < num_cols {
+                s.push('┼');
+            }
+        }
+        s.push('┤');
+        Line::from(Span::styled(s, border_style))
+    };
+
     let make_row = |cells: &[Vec<Span<'static>>]| -> Line<'static> {
         let mut row_spans: Vec<Span<'static>> = vec![Span::styled("│", border_style)];
         for (c, cell_spans) in cells.iter().enumerate() {
-            let cell_w = spans_display_width(cell_spans);
+            let truncated = truncate_spans(cell_spans, col_widths[c]);
+            let cell_w = spans_display_width(&truncated);
             let pad = col_widths[c].saturating_sub(cell_w);
-            let align = alignments.get(c).copied().unwrap_or(ColumnAlign::Left);
+            let align = alignments.get(c).copied().unwrap_or(ColumnAlign::Default);
             let (pad_left, pad_right) = match align {
-                ColumnAlign::Left => (0, pad),
+                ColumnAlign::Default | ColumnAlign::Left => (0, pad),
                 ColumnAlign::Right => (pad, 0),
                 ColumnAlign::Center => (pad / 2, pad - pad / 2),
             };
 
             row_spans.push(Span::raw(" ".repeat(1 + pad_left)));
-            row_spans.extend(cell_spans.iter().cloned());
+            row_spans.extend(truncated);
             row_spans.push(Span::raw(" ".repeat(1 + pad_right)));
             row_spans.push(Span::styled("│", border_style));
         }
@@ -158,11 +199,88 @@ pub(super) fn render_table(
 
     lines.push(make_border("┌", "┬", "┐"));
     lines.push(make_row(&parsed_header));
-    lines.push(make_border("├", "┼", "┤"));
+    lines.push(make_header_separator());
     for row in &parsed_body {
         lines.push(make_row(row));
     }
     lines.push(make_border("└", "┴", "┘"));
+}
+
+fn clamp_column_widths(col_widths: &mut [usize], max_width: usize) {
+    let num_cols = col_widths.len();
+    let overhead = num_cols * 3 + 1;
+    let avail = max_width.saturating_sub(overhead);
+    if avail < num_cols {
+        for w in col_widths.iter_mut() {
+            *w = 1;
+        }
+        return;
+    }
+
+    let mut total: usize = col_widths.iter().sum();
+    while total > avail {
+        let Some((widest_idx, &widest)) = col_widths.iter().enumerate().max_by_key(|&(_, &w)| w)
+        else {
+            break;
+        };
+        if widest <= 1 {
+            break;
+        }
+        col_widths[widest_idx] -= 1;
+        total -= 1;
+    }
+}
+
+fn truncate_spans(spans: &[Span<'static>], max_w: usize) -> Vec<Span<'static>> {
+    if spans_display_width(spans) <= max_w {
+        return spans.to_vec();
+    }
+    if max_w == 0 {
+        return Vec::new();
+    }
+    if max_w == 1 {
+        let style = spans.first().map(|s| s.style).unwrap_or_default();
+        return vec![Span::styled("…", style)];
+    }
+
+    let budget = max_w - 1;
+    let mut used = 0usize;
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut last_style = Style::default();
+
+    for span in spans {
+        last_style = span.style;
+        let sw = span.width();
+        if used + sw <= budget {
+            out.push(span.clone());
+            used += sw;
+            continue;
+        }
+
+        let remaining = budget.saturating_sub(used);
+        if remaining > 0 {
+            let mut slice_end = 0usize;
+            let mut acc_w = 0usize;
+            for (byte_idx, ch) in span.content.char_indices() {
+                let cw = Span::raw(ch.to_string()).width();
+                if acc_w + cw > remaining {
+                    break;
+                }
+                acc_w += cw;
+                slice_end = byte_idx + ch.len_utf8();
+            }
+            if slice_end > 0 {
+                out.push(Span::styled(
+                    span.content[..slice_end].to_string(),
+                    span.style,
+                ));
+            }
+        }
+        break;
+    }
+
+    out.push(Span::styled("…", last_style));
+    out
 }
 
 fn spans_display_width(spans: &[Span<'_>]) -> usize {

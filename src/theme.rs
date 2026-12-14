@@ -61,6 +61,11 @@ pub struct Palette {
     pub user_bg: Color,
     pub tool_ok_bg: Color,
     pub tool_err_bg: Color,
+    pub code_bg: Color,
+    pub inline_code_bg: Color,
+    pub code_muted_fg: Color,
+    pub heading_fg: [Color; 6],
+    pub heading_bg: [Color; 6],
 }
 
 impl Palette {
@@ -75,6 +80,25 @@ impl Palette {
             user_bg: Color::DarkGray,
             tool_ok_bg: Color::Rgb(28, 44, 24),
             tool_err_bg: Color::Rgb(52, 26, 28),
+            code_bg: Color::Rgb(24, 27, 36),
+            inline_code_bg: Color::Rgb(38, 43, 56),
+            code_muted_fg: Color::Gray,
+            heading_fg: [
+                Color::Blue,
+                Color::Cyan,
+                Color::Green,
+                Color::Yellow,
+                Color::Magenta,
+                Color::Cyan,
+            ],
+            heading_bg: [
+                Color::Rgb(32, 42, 68),
+                Color::Rgb(24, 48, 56),
+                Color::Rgb(26, 48, 36),
+                Color::Rgb(52, 44, 24),
+                Color::Rgb(48, 30, 54),
+                Color::Rgb(36, 38, 46),
+            ],
         }
     }
 
@@ -89,6 +113,25 @@ impl Palette {
             user_bg: Color::DarkGray,
             tool_ok_bg: Color::Rgb(28, 44, 24),
             tool_err_bg: Color::Rgb(52, 26, 28),
+            code_bg: Color::Rgb(24, 27, 36),
+            inline_code_bg: Color::Rgb(38, 43, 56),
+            code_muted_fg: Color::Gray,
+            heading_fg: [
+                Color::LightBlue,
+                Color::LightCyan,
+                Color::LightGreen,
+                Color::LightYellow,
+                Color::LightMagenta,
+                Color::LightCyan,
+            ],
+            heading_bg: [
+                Color::Rgb(32, 42, 68),
+                Color::Rgb(24, 48, 56),
+                Color::Rgb(26, 48, 36),
+                Color::Rgb(52, 44, 24),
+                Color::Rgb(48, 30, 54),
+                Color::Rgb(36, 38, 46),
+            ],
         }
     }
 
@@ -103,7 +146,34 @@ impl Palette {
             user_bg: Color::Gray,
             tool_ok_bg: Color::Rgb(226, 242, 224),
             tool_err_bg: Color::Rgb(248, 226, 226),
+            code_bg: Color::Rgb(236, 239, 244),
+            inline_code_bg: Color::Rgb(224, 229, 238),
+            code_muted_fg: Color::DarkGray,
+            heading_fg: [
+                Color::Blue,
+                Color::Cyan,
+                Color::Green,
+                Color::Yellow,
+                Color::Magenta,
+                Color::Cyan,
+            ],
+            heading_bg: [
+                Color::Rgb(222, 233, 252),
+                Color::Rgb(220, 242, 246),
+                Color::Rgb(224, 244, 228),
+                Color::Rgb(250, 240, 214),
+                Color::Rgb(244, 226, 248),
+                Color::Rgb(234, 236, 242),
+            ],
         }
+    }
+
+    pub fn is_band_bg(&self, color: Color) -> bool {
+        color == self.user_bg
+            || color == self.tool_ok_bg
+            || color == self.tool_err_bg
+            || color == self.code_bg
+            || self.heading_bg.contains(&color)
     }
 }
 

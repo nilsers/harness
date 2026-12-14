@@ -2,6 +2,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use std::collections::BTreeSet;
 
+use crate::markdown::IconMode;
 use crate::theme::Palette;
 use crate::tui::{TranscriptCache, TranscriptItem};
 
@@ -19,6 +20,7 @@ pub(super) fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usiz
         .line_count(wrap_width)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update_committed_cache(
     cache: &mut TranscriptCache,
     items: &[TranscriptItem],
@@ -27,8 +29,10 @@ pub(super) fn update_committed_cache(
     expand_details: bool,
     expanded_overrides: &BTreeSet<usize>,
     palette: &Palette,
+    icon_mode: IconMode,
 ) {
     let invalid = cache.palette != Some(*palette)
+        || cache.icon_mode != Some(icon_mode)
         || cache.width != width
         || cache.expand_details != expand_details
         || cache.expanded_overrides != *expanded_overrides
@@ -39,7 +43,13 @@ pub(super) fn update_committed_cache(
                 || items.get(cache.rendered_count - 1) != cache.last_item.as_ref()));
 
     if invalid {
-        cache.reset_committed(width, expand_details, expanded_overrides, *palette);
+        cache.reset_committed(
+            width,
+            expand_details,
+            expanded_overrides,
+            *palette,
+            icon_mode,
+        );
     }
 
     if cache.rendered_count == items.len() {
@@ -85,6 +95,7 @@ pub(super) fn update_committed_cache(
             rule_width,
             item_expanded,
             palette,
+            icon_mode,
         );
         for line in &cache.lines[prev_len..] {
             running_height += wrapped_line_height(line, wrap_width);
@@ -108,6 +119,7 @@ pub(super) fn update_streaming_cache(
     content: &str,
     width: u16,
     palette: &Palette,
+    icon_mode: IconMode,
 ) {
     if reasoning.is_empty() && content.is_empty() {
         if !cache.streaming_lines.is_empty()
@@ -115,12 +127,13 @@ pub(super) fn update_streaming_cache(
             || !cache.streaming_content.is_empty()
             || cache.streaming_prefix_heights.is_empty()
         {
-            cache.clear_streaming(width, *palette);
+            cache.clear_streaming(width, *palette, icon_mode);
         }
         return;
     }
 
     let up_to_date = cache.streaming_palette == Some(*palette)
+        && cache.streaming_icon_mode == Some(icon_mode)
         && cache.streaming_width == width
         && cache.streaming_reasoning == reasoning
         && cache.streaming_content == content
@@ -132,6 +145,7 @@ pub(super) fn update_streaming_cache(
 
     cache.streaming_width = width;
     cache.streaming_palette = Some(*palette);
+    cache.streaming_icon_mode = Some(icon_mode);
     cache.streaming_reasoning.clear();
     cache.streaming_reasoning.push_str(reasoning);
     cache.streaming_content.clear();
@@ -146,6 +160,7 @@ pub(super) fn update_streaming_cache(
         content,
         width,
         palette,
+        icon_mode,
     );
 
     let wrap_width = width.max(1);

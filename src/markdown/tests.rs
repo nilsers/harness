@@ -3,100 +3,72 @@ use ratatui::text::Line;
 
 use crate::theme::Palette;
 
-use super::render_markdown;
-
-/// Strip OSC 8 hyperlink escape sequences to get visible text only.
-fn strip_osc8(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let n = bytes.len();
-    while i < n {
-        if bytes[i] == b'\x1b'
-            && i + 1 < n
-            && bytes[i + 1] == b']'
-            && i + 4 < n
-            && bytes[i + 2] == b'8'
-            && bytes[i + 3] == b';'
-            && bytes[i + 4] == b';'
-        {
-            // Found start of OSC 8: ESC ] 8 ; ;
-            let mut j = i + 5;
-            // Skip URL until ESC \
-            while j + 1 < n && !(bytes[j] == b'\x1b' && bytes[j + 1] == b'\\') {
-                j += 1;
-            }
-            if j + 1 >= n {
-                result.push('\x1b');
-                i += 1;
-                continue;
-            }
-            j += 2; // Skip past ESC \
-            let text_start = j;
-            // Collect visible text until closing ESC ] 8 ; ; ESC \
-            let mut text_end = j;
-            while text_end + 4 < n {
-                if bytes[text_end] == b'\x1b'
-                    && bytes[text_end + 1] == b']'
-                    && bytes[text_end + 2] == b'8'
-                    && bytes[text_end + 3] == b';'
-                    && bytes[text_end + 4] == b';'
-                {
-                    // Check for final ESC \
-                    let close_pos = text_end + 5;
-                    if close_pos + 1 < n
-                        && bytes[close_pos] == b'\x1b'
-                        && bytes[close_pos + 1] == b'\\'
-                    {
-                        break;
-                    }
-                }
-                text_end += 1;
-            }
-            // Append visible text
-            if text_end > text_start {
-                if let Ok(visible) = std::str::from_utf8(&bytes[text_start..text_end]) {
-                    result.push_str(visible);
-                }
-            }
-            i = text_end;
-        } else {
-            // Safely advance by one character
-            let ch = s[i..].chars().next().unwrap();
-            result.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    result
-}
+use super::{render_markdown, IconMode};
 
 fn line_text(line: &Line<'_>) -> String {
-    line.spans
-        .iter()
-        .map(|s| strip_osc8(s.content.as_ref()))
-        .collect()
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
 }
 
 #[test]
-fn renders_headings_without_hash_markers() {
+fn renders_headings_h1_through_h6_and_setext_with_icons_and_bands() {
     let palette = Palette::ansi();
-    let lines = render_markdown("# Main Title\n## Section\n### Sub", 80, &palette);
-    assert_eq!(lines.len(), 3);
-    assert_eq!(line_text(&lines[0]), "Main Title");
-    assert!(lines[0].spans[0]
-        .style
-        .add_modifier
-        .contains(Modifier::BOLD));
-    assert_eq!(line_text(&lines[1]), "Section");
-    assert_eq!(line_text(&lines[2]), "Sub");
+    let md =
+        "# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n\nSetext One\n===\n\nSetext Two\n---";
+
+    let nerd = render_markdown(md, 80, &palette, IconMode::Nerd);
+    assert_eq!(line_text(&nerd[0]), " 󰲡 H1");
+    assert_eq!(nerd[0].style.bg, Some(palette.heading_bg[0]));
+    assert_eq!(nerd[0].spans[2].style.fg, Some(palette.heading_fg[0]));
+    assert!(nerd[0].spans[2].style.add_modifier.contains(Modifier::BOLD));
+
+    assert_eq!(line_text(&nerd[1]), " 󰲣 H2");
+    assert_eq!(nerd[1].style.bg, Some(palette.heading_bg[1]));
+    assert_eq!(line_text(&nerd[2]), " 󰲥 H3");
+    assert_eq!(line_text(&nerd[3]), " 󰲧 H4");
+    assert_eq!(line_text(&nerd[4]), " 󰲩 H5");
+    assert_eq!(line_text(&nerd[5]), " 󰲫 H6");
+    assert_eq!(nerd[5].style.bg, Some(palette.heading_bg[5]));
+
+    assert_eq!(line_text(&nerd[7]), " 󰲡 Setext One");
+    assert_eq!(nerd[7].style.bg, Some(palette.heading_bg[0]));
+    assert_eq!(line_text(&nerd[9]), " 󰲣 Setext Two");
+    assert_eq!(nerd[9].style.bg, Some(palette.heading_bg[1]));
+
+    let uni = render_markdown(
+        "# Main\n## Sub\n###### Six",
+        80,
+        &palette,
+        IconMode::Unicode,
+    );
+    assert_eq!(line_text(&uni[0]), " ◈ Main");
+    assert_eq!(line_text(&uni[1]), " ◆ Sub");
+    assert_eq!(line_text(&uni[2]), " · Six");
 }
 
 #[test]
-fn renders_bold_italic_and_inline_code_with_styles() {
+fn thematic_break_does_not_misfire_as_setext_after_blank_or_list() {
     let palette = Palette::ansi();
-    let lines = render_markdown("Use **bold**, *italic*, and `foo()` here.", 80, &palette);
+    let md = "- list item\n---\n\n---";
+    let lines = render_markdown(md, 20, &palette, IconMode::Unicode);
+    assert_eq!(line_text(&lines[0]), "● list item");
+    assert_eq!(line_text(&lines[1]), "─".repeat(20));
+    assert_eq!(line_text(&lines[3]), "─".repeat(20));
+}
+
+#[test]
+fn renders_bold_italic_and_inline_code_pills_including_multi_backticks() {
+    let palette = Palette::ansi();
+    let lines = render_markdown(
+        "Use **bold**, *italic*, `foo()`, and ``a ` b`` here.",
+        80,
+        &palette,
+        IconMode::Nerd,
+    );
     assert_eq!(lines.len(), 1);
-    assert_eq!(line_text(&lines[0]), "Use bold, italic, and foo() here.");
+    assert_eq!(
+        line_text(&lines[0]),
+        "Use bold, italic, foo(), and a ` b here."
+    );
 
     let bold_span = lines[0].spans.iter().find(|s| s.content == "bold").unwrap();
     assert!(bold_span.style.add_modifier.contains(Modifier::BOLD));
@@ -114,12 +86,20 @@ fn renders_bold_italic_and_inline_code_with_styles() {
         .find(|s| s.content == "foo()")
         .unwrap();
     assert_eq!(code_span.style.fg, Some(palette.magenta));
+    assert_eq!(code_span.style.bg, Some(palette.inline_code_bg));
+
+    let multi_code = lines[0]
+        .spans
+        .iter()
+        .find(|s| s.content == "a ` b")
+        .unwrap();
+    assert_eq!(multi_code.style.bg, Some(palette.inline_code_bg));
 }
 
 #[test]
 fn preserves_snake_case_identifiers() {
     let palette = Palette::ansi();
-    let lines = render_markdown("Call execute_code_tool now.", 80, &palette);
+    let lines = render_markdown("Call execute_code_tool now.", 80, &palette, IconMode::Nerd);
     assert_eq!(line_text(&lines[0]), "Call execute_code_tool now.");
     assert!(lines[0]
         .spans
@@ -128,64 +108,178 @@ fn preserves_snake_case_identifiers() {
 }
 
 #[test]
-fn renders_lists_links_and_fenced_code_blocks() {
+fn renders_shaded_code_blocks_with_thin_caps_nested_fences_and_empty_lines() {
     let palette = Palette::ansi();
-    let md = "- **First** item\n1. Second [docs](https://example.com)\n```python\nprint('hi')\n```";
-    let lines = render_markdown(md, 80, &palette);
-    assert_eq!(line_text(&lines[0]), "- First item");
-    assert_eq!(line_text(&lines[1]), "1. Second docs (https://example.com)");
-    assert!(line_text(&lines[2]).starts_with("┌─ [python] ────"));
-    assert_eq!(line_text(&lines[3]), "│ print('hi')");
-    assert!(line_text(&lines[4]).starts_with("└────"));
-    assert_eq!(lines[2].width(), lines[4].width());
+    let md = "````markdown\n```rust\nlet x = 1;\n```\n\n````\n~~~python\nprint('hi')\n~~~";
+    let lines = render_markdown(md, 40, &palette, IconMode::Nerd);
+
+    // First block: 4-backtick fence containing 3-backtick inner fence and an empty line
+    assert!(line_text(&lines[0]).starts_with("   markdown ▄"));
+    assert_eq!(lines[0].width(), 40);
+    assert_eq!(line_text(&lines[1]), "  ```rust");
+    assert_eq!(lines[1].style.bg, Some(palette.code_bg));
+    assert_eq!(line_text(&lines[2]), "  let x = 1;");
+    assert_eq!(line_text(&lines[3]), "  ```");
+    assert_eq!(line_text(&lines[4]), "  ");
+    assert_eq!(lines[4].spans[0].style.bg, Some(palette.code_bg));
+    assert_eq!(line_text(&lines[5]), "▀".repeat(40));
+    assert_eq!(lines[5].spans[0].style.fg, Some(palette.code_bg));
+
+    // No box walls or line numbers anywhere
+    for line in &lines {
+        assert!(!line_text(line).contains('│'));
+    }
+
+    // Second block: ~~~python
+    assert!(line_text(&lines[6]).starts_with("   python ▄"));
+    assert_eq!(line_text(&lines[7]), "  print('hi')");
+    assert_eq!(line_text(&lines[8]), "▀".repeat(40));
+
+    // Unclosed streaming block omits bottom cap
+    let streaming = render_markdown("```rust\nlet a = 1;", 30, &palette, IconMode::Unicode);
+    assert_eq!(streaming.len(), 2);
+    assert!(line_text(&streaming[0]).starts_with("  rust ▄"));
+    assert_eq!(line_text(&streaming[1]), "  let a = 1;");
 }
 
 #[test]
-fn renders_multiline_code_block_with_line_numbers_and_dynamic_width() {
+fn renders_callouts_with_bare_continuation_and_nested_blockquotes() {
     let palette = Palette::ansi();
-    let md = "```rust\nlet a = 1;\nlet b = 2;\n```";
-    let lines = render_markdown(md, 40, &palette);
-    assert_eq!(lines.len(), 4);
-    assert_eq!(lines[0].width(), 40);
-    assert_eq!(lines[3].width(), 40);
-    assert_eq!(line_text(&lines[1]), "│ 1 │ let a = 1;");
-    assert_eq!(line_text(&lines[2]), "│ 2 │ let b = 2;");
+    let md =
+        "> [!WARNING]+ Watch Out\n> Line one\n>\n> Line two\n\n> Outer\n> > Nested\n>> Compact";
+    let lines = render_markdown(md, 80, &palette, IconMode::Unicode);
+
+    assert_eq!(line_text(&lines[0]), "▎ ⚠ Watch Out");
+    assert_eq!(lines[0].spans[0].style.fg, Some(palette.yellow));
+    assert_eq!(lines[0].spans[1].style.fg, Some(palette.yellow));
+    assert!(lines[0].spans[1]
+        .style
+        .add_modifier
+        .contains(Modifier::BOLD));
+
+    // Body and bare '>' continuation inherit warning color
+    assert_eq!(line_text(&lines[1]), "▎ Line one");
+    assert_eq!(lines[1].spans[0].style.fg, Some(palette.yellow));
+    assert_eq!(line_text(&lines[2]), "▎ ");
+    assert_eq!(lines[2].spans[0].style.fg, Some(palette.yellow));
+    assert_eq!(line_text(&lines[3]), "▎ Line two");
+    assert_eq!(lines[3].spans[0].style.fg, Some(palette.yellow));
+
+    // Blank line resets callout; normal blockquotes use depth cycle
+    assert_eq!(line_text(&lines[5]), "▎ Outer");
+    assert_eq!(lines[5].spans[0].style.fg, Some(palette.cyan));
+    assert_eq!(line_text(&lines[6]), "▎ ▎ Nested");
+    assert_eq!(lines[6].spans[0].style.fg, Some(palette.cyan));
+    assert_eq!(lines[6].spans[1].style.fg, Some(palette.blue));
+    assert_eq!(line_text(&lines[7]), "▎ ▎ Compact");
+}
+
+#[test]
+fn renders_depth_cycled_bullets_and_inline_task_checkboxes() {
+    let palette = Palette::ansi();
+    let md = "\
+- level 0
+  - level 1
+    - level 2
+      - level 3
+\t- tab level 2
+- [ ] todo
+- [x] done
+- [-] progress
+- [~] cancelled
+- [!] important";
+    let lines = render_markdown(md, 80, &palette, IconMode::Unicode);
+    assert_eq!(line_text(&lines[0]), "● level 0");
+    assert_eq!(line_text(&lines[1]), "  ○ level 1");
+    assert_eq!(line_text(&lines[2]), "    ◆ level 2");
+    assert_eq!(line_text(&lines[3]), "      ◇ level 3");
+    assert_eq!(line_text(&lines[4]), "    ◆ tab level 2");
+    assert_eq!(line_text(&lines[5]), "☐ todo");
+    assert_eq!(line_text(&lines[6]), "☑ done");
+    assert_eq!(lines[6].spans[1].style.fg, Some(palette.green));
+    assert_eq!(line_text(&lines[7]), "◷ progress");
+    assert_eq!(lines[7].spans[1].style.fg, Some(palette.yellow));
+    assert_eq!(line_text(&lines[8]), "☒ cancelled");
+    assert_eq!(lines[8].spans[1].style.fg, Some(palette.red));
+    assert_eq!(line_text(&lines[9]), "⚠ important");
+}
+
+#[test]
+fn renders_contextual_links_images_and_wikilinks() {
+    let palette = Palette::ansi();
+    let md = "Web [docs](https://example.com), mail [me](mailto:a@b.com), img ![logo](a.png), wiki [[Home|Start]].";
+    let nerd = render_markdown(md, 100, &palette, IconMode::Nerd);
+    assert_eq!(
+        line_text(&nerd[0]),
+        "Web 󰖟 docs (https://example.com), mail 󰀓 me (mailto:a@b.com), img 󰥶 logo, wiki 󱗖 Start."
+    );
+
+    let uni = render_markdown(md, 100, &palette, IconMode::Unicode);
+    assert_eq!(
+        line_text(&uni[0]),
+        "Web ↗ docs (https://example.com), mail ✉ me (mailto:a@b.com), img ▣ logo, wiki ⟦Start⟧."
+    );
+
+    // Redundant label == url omits duplicate (url)
+    let same = render_markdown(
+        "[https://example.com](https://example.com)",
+        80,
+        &palette,
+        IconMode::Unicode,
+    );
+    assert_eq!(line_text(&same[0]), "↗ https://example.com");
 }
 
 #[test]
 fn handles_utf8_boundaries_safely() {
     let palette = Palette::ansi();
-    let lines = render_markdown("Héllo **wörld** 🚀 `λx.x`", 80, &palette);
+    let lines = render_markdown("Héllo **wörld** 🚀 `λx.x`", 80, &palette, IconMode::Nerd);
     assert_eq!(line_text(&lines[0]), "Héllo wörld 🚀 λx.x");
 }
 
 #[test]
-fn renders_gfm_table_with_box_borders_and_unicode_alignment() {
+fn renders_gfm_table_with_alignment_markers_and_width_clamping() {
     let palette = Palette::ansi();
     let md = "\
-| Feature | TUI | Web |
-|---|:---:|---:|
-| Stream | ✅ | ❌ |
-| **Bold** `code` | ok | 100% |";
-    let lines = render_markdown(md, 80, &palette);
+| Feature | Left | Center | Right |
+|---|:---|:---:|---:|
+| Stream | ok | ✅ | ❌ |
+| **Bold** `code` | alpha | ok | 100% |";
+    let lines = render_markdown(md, 80, &palette, IconMode::Unicode);
     assert_eq!(lines.len(), 6);
     assert!(line_text(&lines[0]).starts_with('┌'));
     assert!(line_text(&lines[1]).contains("Feature"));
-    assert!(line_text(&lines[2]).starts_with('├'));
-    assert!(line_text(&lines[3]).contains("✅"));
-    assert!(line_text(&lines[4]).contains("Bold code"));
-    assert!(line_text(&lines[5]).starts_with('└'));
+    let sep = line_text(&lines[2]);
+    assert!(sep.starts_with("├───────────┼━"), "sep={sep}");
+    assert!(sep.contains("┼━──────━┼"), "sep={sep}");
+    assert!(sep.ends_with("━┤"), "sep={sep}");
     let expected_w = lines[0].width();
     for line in &lines {
         assert_eq!(line.width(), expected_w);
     }
+
+    // Narrow width clamps wide columns without exceeding max_width
+    let wide = "\
+| ColumnOne | ColumnTwo |
+|:---|---:|
+| This is a very long value indeed | Another very long cell value |";
+    let clamped = render_markdown(wide, 28, &palette, IconMode::Unicode);
+    for line in &clamped {
+        assert!(
+            line.width() <= 28,
+            "line exceeded 28 cols (got {}): {}",
+            line.width(),
+            line_text(line)
+        );
+    }
+    assert!(clamped.iter().any(|l| line_text(l).contains('…')));
 }
 
 #[test]
-fn highlights_diff_and_rust_code_blocks() {
+fn highlights_diff_and_rust_code_blocks_on_code_bg() {
     let palette = Palette::ansi();
     let md = "```diff\n@@ -1,2 +1,2 @@\n-old line\n+new line\n```\n\n```rust\nfn main() {\n    let s = \"hi\"; // comment\n}\n```";
-    let lines = render_markdown(md, 80, &palette);
+    let lines = render_markdown(md, 80, &palette, IconMode::Nerd);
 
     let find_span = |needle: &str| {
         lines
@@ -195,10 +289,9 @@ fn highlights_diff_and_rust_code_blocks() {
             .cloned()
     };
 
-    assert_eq!(
-        find_span("+new line").unwrap().style.fg,
-        Some(palette.green)
-    );
+    let added = find_span("+new line").unwrap();
+    assert_eq!(added.style.fg, Some(palette.green));
+    assert_eq!(added.style.bg, Some(palette.code_bg));
     assert_eq!(find_span("-old line").unwrap().style.fg, Some(palette.red));
     assert_eq!(
         find_span("@@ -1,2 +1,2 @@").unwrap().style.fg,
@@ -206,13 +299,22 @@ fn highlights_diff_and_rust_code_blocks() {
     );
     assert_eq!(find_span("fn").unwrap().style.fg, Some(palette.magenta));
     assert_eq!(find_span("\"hi\"").unwrap().style.fg, Some(palette.green));
+    assert_eq!(
+        find_span("// comment").unwrap().style.fg,
+        Some(palette.code_muted_fg)
+    );
 }
 
 #[test]
 fn link_parser_does_not_swallow_preceding_brackets_or_embed_osc8() {
     let palette = Palette::ansi();
-    let lines = render_markdown("- [x] see [docs](https://example.com)", 80, &palette);
+    let lines = render_markdown(
+        "- [x] see [docs](https://example.com)",
+        80,
+        &palette,
+        IconMode::Unicode,
+    );
     let rendered = line_text(&lines[0]);
-    assert!(rendered.contains("[x] see docs (https://example.com)"));
+    assert_eq!(rendered, "☑ see ↗ docs (https://example.com)");
     assert!(!rendered.contains('\x1b'));
 }

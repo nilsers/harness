@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 use crate::agent::{ApprovalDecision, ExecutionMode, SharedExecutionMode};
 use crate::config::ReasoningEffort;
 use crate::llm::{Message, Usage};
+use crate::markdown::IconMode;
 use crate::model_limits::{resolve_default_budgets, ContextWindowSource, ModelBudgets};
 use crate::prefs::PrefsStore;
 use crate::session::{unix_now, Session, SessionStore, SessionSummary, TranscriptItem};
@@ -355,6 +356,7 @@ pub struct TranscriptCache {
     pub expand_details: bool,
     pub expanded_overrides: BTreeSet<usize>,
     pub palette: Option<Palette>,
+    pub icon_mode: Option<IconMode>,
     pub rendered_count: usize,
     pub first_item: Option<TranscriptItem>,
     pub last_item: Option<TranscriptItem>,
@@ -363,6 +365,7 @@ pub struct TranscriptCache {
     pub collapsible_rows: Vec<(usize, usize)>,
     pub streaming_width: u16,
     pub streaming_palette: Option<Palette>,
+    pub streaming_icon_mode: Option<IconMode>,
     pub streaming_reasoning: String,
     pub streaming_content: String,
     pub streaming_lines: Vec<Line<'static>>,
@@ -380,12 +383,14 @@ impl TranscriptCache {
         expand_details: bool,
         expanded_overrides: &BTreeSet<usize>,
         palette: Palette,
+        icon_mode: IconMode,
     ) {
         self.generation = self.generation.wrapping_add(1);
         self.width = width;
         self.expand_details = expand_details;
         self.expanded_overrides = expanded_overrides.clone();
         self.palette = Some(palette);
+        self.icon_mode = Some(icon_mode);
         self.rendered_count = 0;
         self.first_item = None;
         self.last_item = None;
@@ -395,9 +400,10 @@ impl TranscriptCache {
         self.collapsible_rows.clear();
     }
 
-    pub fn clear_streaming(&mut self, width: u16, palette: Palette) {
+    pub fn clear_streaming(&mut self, width: u16, palette: Palette, icon_mode: IconMode) {
         self.streaming_width = width;
         self.streaming_palette = Some(palette);
+        self.streaming_icon_mode = Some(icon_mode);
         self.streaming_reasoning.clear();
         self.streaming_content.clear();
         self.streaming_lines.clear();
@@ -413,6 +419,7 @@ pub struct App {
     pub git_branch: Option<String>,
     pub is_mlx: bool,
     pub theme: Theme,
+    pub icon_mode: IconMode,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub mode: ExecutionMode,
     pub shared_mode: SharedExecutionMode,
@@ -516,6 +523,7 @@ impl App {
             git_branch,
             is_mlx,
             theme,
+            icon_mode: IconMode::default(),
             reasoning_effort: None,
             mode,
             shared_mode: SharedExecutionMode::new(mode),

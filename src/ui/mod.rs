@@ -10,6 +10,7 @@ mod transcript;
 mod transcript_item;
 mod welcome;
 
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -143,7 +144,39 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         render_upgrade_selection(frame, area, sel, palette);
     }
     if let Some(ref mut sel) = app.skill_selection {
-        render_skill_selection(frame, area, sel, palette);
+        render_skill_selection(frame, area, sel, palette, app.icon_mode);
+    }
+}
+
+pub(super) fn extend_band_backgrounds(buf: &mut Buffer, area: Rect, palette: &Palette) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    for y in area.y..area.y + area.height {
+        let mut is_cap_row = false;
+        let mut row_bg: Option<Color> = None;
+        for x in area.x..area.x + area.width {
+            let cell = &buf[(x, y)];
+            let sym = cell.symbol();
+            if sym == "▄" || sym == "▀" {
+                is_cap_row = true;
+                break;
+            }
+            if row_bg.is_none() && palette.is_band_bg(cell.bg) {
+                row_bg = Some(cell.bg);
+            }
+        }
+        if is_cap_row {
+            continue;
+        }
+        if let Some(bg) = row_bg {
+            for x in area.x..area.x + area.width {
+                let cell = &mut buf[(x, y)];
+                if cell.bg == Color::Reset {
+                    cell.set_bg(bg);
+                }
+            }
+        }
     }
 }
 

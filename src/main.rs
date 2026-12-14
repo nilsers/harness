@@ -224,6 +224,7 @@ async fn main() -> Result<()> {
         },
     };
     let reasoning_effort = config.reasoning_effort.or(saved_prefs.reasoning_effort);
+    let icon_mode = config.icons.or(saved_prefs.icon_mode).unwrap_or_default();
 
     let mode = SharedExecutionMode::new(if config.auto_approve() {
         ExecutionMode::Auto
@@ -313,6 +314,7 @@ async fn main() -> Result<()> {
             base_url,
             initial_session,
             theme: config.theme,
+            icon_mode,
             check_for_updates: !config.no_update_check,
             herdr_resume_defaults,
         },

@@ -335,18 +335,18 @@ fn uses_only_terminal_theme_colors() {
     let buf = terminal.backend().buffer();
     for cell in buf.content() {
         assert!(
-            !matches!(
-                cell.fg,
-                Color::Rgb(_, _, _) | Color::Indexed(_) | Color::White | Color::Black
-            ),
+            cell.fg == palette.code_bg
+                || !matches!(
+                    cell.fg,
+                    Color::Rgb(_, _, _) | Color::Indexed(_) | Color::White | Color::Black
+                ),
             "Unexpected hardcoded fg color: {:?}",
             cell.fg
         );
         assert!(
             cell.bg == Color::Reset
-                || cell.bg == palette.user_bg
-                || cell.bg == palette.tool_ok_bg
-                || cell.bg == palette.tool_err_bg,
+                || palette.is_band_bg(cell.bg)
+                || cell.bg == palette.inline_code_bg,
             "Expected default or palette band background, got: {:?}",
             cell.bg
         );
@@ -1470,4 +1470,124 @@ fn footer_and_model_picker_reflect_model_specific_context_windows() {
     assert!(modal.contains("[1.0M]"), "expected 1.0M badge:\n{modal}");
     assert!(modal.contains("[128k]"), "expected 128k badge:\n{modal}");
     assert!(modal.contains("[8.2k]"), "expected 8.2k badge:\n{modal}");
+}
+
+#[test]
+fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.icon_mode = crate::markdown::IconMode::Unicode;
+    app.transcript.push(TranscriptItem::Assistant(
+        "# Heading with `code`\n```rust\nlet x = 1;\n```".to_string(),
+    ));
+    app.search.active = true;
+    app.search.query = " ".to_string();
+
+    let palette = Palette::ansi();
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    // Row 1 is the H1 heading: col 0 matched search (" ") -> yellow reversed badge,
+    // inline code pill keeps inline_code_bg, trailing empty cells get heading_bg[0].
+    assert_eq!(buf[(0, 1)].fg, palette.yellow);
+    assert!(buf[(0, 1)]
+        .modifier
+        .contains(ratatui::style::Modifier::REVERSED));
+    assert_eq!(buf[(59, 1)].bg, palette.heading_bg[0]);
+    let has_inline_bg = (0..60u16).any(|x| buf[(x, 1)].bg == palette.inline_code_bg);
+    assert!(
+        has_inline_bg,
+        "inline code pill inside heading should keep inline_code_bg"
+    );
+
+    // Row 2 is the labeled rust code top cap: `▄` cells must keep Color::Reset bg
+    let cap_x = (0..60u16)
+        .find(|&x| buf[(x, 2)].symbol() == "▄")
+        .expect("expected ▄ half-block cap on row 2");
+    assert_eq!(
+        buf[(cap_x, 2)].bg,
+        Color::Reset,
+        "half-block cap should not be clobbered by extend_band_backgrounds"
+    );
+
+    // Row 3 is the code line: trailing cells extend full width with code_bg
+    assert_eq!(buf[(59, 3)].bg, palette.code_bg);
+}
+
+#[test]
+fn transcript_cache_invalidates_committed_and_streaming_on_icon_mode_change() {
+    assert!(crate::tui::matching_slash_commands("/ic")
+        .iter()
+        .any(|c| c.name == "/icons"));
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.icon_mode = crate::markdown::IconMode::Nerd;
+    app.transcript
+        .push(TranscriptItem::Assistant("# Committed".to_string()));
+    app.streaming_content = "## Streaming".to_string();
+
+    let palette = Palette::ansi();
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let nerd_view = buffer_to_string(&terminal);
+    assert!(nerd_view.contains("󰲡 Committed"), "nerd:\n{nerd_view}");
+    assert!(nerd_view.contains("󰲣 Streaming"), "nerd:\n{nerd_view}");
+
+    app.icon_mode = crate::markdown::IconMode::Unicode;
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let uni_view = buffer_to_string(&terminal);
+    assert!(uni_view.contains("◈ Committed"), "unicode:\n{uni_view}");
+    assert!(uni_view.contains("◆ Streaming"), "unicode:\n{uni_view}");
+}
+
+#[test]
+fn skill_detail_modal_renders_markdown_with_heading_bands() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.icon_mode = crate::markdown::IconMode::Unicode;
+    let skill = crate::skills::SkillSpec {
+        name: "demo".to_string(),
+        description: "Demo skill".to_string(),
+        body: "# Overview\n\n> [!NOTE]\n> Rendered markdown".to_string(),
+        scope: crate::skills::SkillScope::Project,
+        origin: crate::skills::SkillOrigin::Harness,
+        resource_dirs: Vec::new(),
+        skill_md_path: std::path::PathBuf::from("/tmp/SKILL.md"),
+        base_dir: std::path::PathBuf::from("/tmp"),
+    };
+    let mut sel = crate::tui::SkillSelection::new(vec![skill]);
+    sel.view = crate::tui::SkillModalView::Detail { scroll: 0 };
+    app.skill_selection = Some(sel);
+
+    let palette = Palette::ansi();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let view = buffer_to_string(&terminal);
+    assert!(view.contains("◈ Overview"), "modal:\n{view}");
+    assert!(view.contains("ℹ Note"), "modal:\n{view}");
+
+    let buf = terminal.backend().buffer();
+    let has_heading_band =
+        (0..24u16).any(|y| (0..80u16).any(|x| buf[(x, y)].bg == palette.heading_bg[0]));
+    assert!(
+        has_heading_band,
+        "expected H1 heading band inside /skills detail modal"
+    );
 }

@@ -857,6 +857,7 @@ pub(super) fn render_skill_selection(
     area: Rect,
     sel: &mut SkillSelection,
     palette: &Palette,
+    icon_mode: crate::markdown::IconMode,
 ) {
     let popup = centered_rect(80, 64, area);
     frame.render_widget(Clear, popup);
@@ -889,7 +890,7 @@ pub(super) fn render_skill_selection(
         SkillModalView::List => render_skill_list(frame, area, sel, &skill_info, palette),
         SkillModalView::Detail { scroll } => {
             let detail_skill = skill_info.get(sel.selected_index);
-            render_skill_detail(frame, area, sel, scroll, detail_skill, palette);
+            render_skill_detail(frame, area, sel, scroll, detail_skill, palette, icon_mode);
         }
     }
 }
@@ -1079,6 +1080,7 @@ fn render_skill_detail(
     scroll: u16,
     skill: Option<&SkillInfo>,
     palette: &Palette,
+    icon_mode: crate::markdown::IconMode,
 ) {
     let popup = centered_rect(82, 74, area);
     frame.render_widget(Clear, popup);
@@ -1152,13 +1154,9 @@ fn render_skill_detail(
         );
     }
 
+    let md_width = sections[1].width.saturating_sub(1).max(1);
     let body_lines: Vec<Line<'static>> = skill
-        .map(|s| {
-            s.body
-                .lines()
-                .map(|l| Line::raw(format!("  {l}")))
-                .collect()
-        })
+        .map(|s| crate::markdown::render_markdown(&s.body, md_width, palette, icon_mode))
         .unwrap_or_default();
 
     let body = Paragraph::new(body_lines).wrap(Wrap { trim: false });
@@ -1166,6 +1164,7 @@ fn render_skill_detail(
     let max_scroll = total_rows.saturating_sub(sections[1].height as usize);
     let clamped_scroll = (scroll as usize).min(max_scroll) as u16;
     frame.render_widget(body.scroll((clamped_scroll, 0)), sections[1]);
+    super::extend_band_backgrounds(frame.buffer_mut(), sections[1], palette);
 
     if max_scroll > 0 {
         render_vertical_scrollbar(frame, sections[1], max_scroll, clamped_scroll as usize);

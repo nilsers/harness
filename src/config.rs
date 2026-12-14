@@ -192,6 +192,9 @@ pub struct Config {
     #[arg(long, env = "HARNESS_THEME", value_enum, default_value = "ansi")]
     pub theme: crate::theme::Theme,
 
+    #[arg(long, env = "HARNESS_ICONS", value_enum)]
+    pub icons: Option<crate::markdown::IconMode>,
+
     #[arg(long)]
     pub rename: Option<String>,
 
@@ -390,6 +393,7 @@ mod tests {
             resume: None,
             sessions: false,
             theme: crate::theme::Theme::Ansi,
+            icons: None,
             rename: None,
             debug: false,
             debug_log: None,

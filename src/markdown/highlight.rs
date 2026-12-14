@@ -1,4 +1,4 @@
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::theme::Palette;
@@ -118,23 +118,55 @@ pub(super) fn classify_lang(lang: &str) -> LangKind {
     }
 }
 
+pub(super) fn lang_badge_color(lang: &str, palette: &Palette) -> Color {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "rust" | "rs" => palette.red,
+        "python" | "py" | "python3" | "js" | "jsx" | "javascript" => palette.yellow,
+        "bash" | "sh" | "zsh" | "shell" => palette.green,
+        "ts" | "tsx" | "typescript" | "go" | "golang" | "c" | "h" | "cpp" | "cc" | "cxx"
+        | "hpp" | "c++" | "sql" | "lua" => palette.blue,
+        "diff" | "patch" => palette.magenta,
+        _ => palette.cyan,
+    }
+}
+
 pub(super) fn highlight_code_line_with_kind(
     line: &str,
     kind: LangKind,
     palette: &Palette,
+    bg: Option<Color>,
 ) -> Vec<Span<'static>> {
-    match kind {
-        LangKind::Diff => vec![highlight_diff_line(line, palette)],
+    let mut spans = match kind {
+        LangKind::Diff => vec![highlight_diff_line_with_bg(line, palette, bg)],
         LangKind::Plain => vec![Span::styled(
             line.to_string(),
-            Style::default().fg(palette.yellow),
+            apply_bg(Style::default().fg(palette.yellow), bg),
         )],
-        LangKind::HashComment(keywords) => highlight_tokens(line, "#", keywords, palette),
-        LangKind::SlashComment(keywords) => highlight_tokens(line, "//", keywords, palette),
+        LangKind::HashComment(keywords) => highlight_tokens(line, "#", keywords, palette, bg),
+        LangKind::SlashComment(keywords) => highlight_tokens(line, "//", keywords, palette, bg),
+    };
+    if let Some(bg_color) = bg {
+        for span in &mut spans {
+            if span.style.bg.is_none() {
+                span.style = span.style.bg(bg_color);
+            }
+        }
+    }
+    spans
+}
+
+fn apply_bg(style: Style, bg: Option<Color>) -> Style {
+    match bg {
+        Some(c) => style.bg(c),
+        None => style,
     }
 }
 
 pub(crate) fn highlight_diff_line(line: &str, palette: &Palette) -> Span<'static> {
+    highlight_diff_line_with_bg(line, palette, None)
+}
+
+fn highlight_diff_line_with_bg(line: &str, palette: &Palette, bg: Option<Color>) -> Span<'static> {
     let style = if line.starts_with("+++")
         || line.starts_with("---")
         || line.starts_with("diff ")
@@ -149,10 +181,14 @@ pub(crate) fn highlight_diff_line(line: &str, palette: &Palette) -> Span<'static
         Style::default().fg(palette.green)
     } else if line.starts_with('-') {
         Style::default().fg(palette.red)
+    } else if bg.is_some() {
+        Style::default()
+            .fg(palette.code_muted_fg)
+            .add_modifier(Modifier::DIM)
     } else {
         Style::default().add_modifier(Modifier::DIM)
     };
-    Span::styled(line.to_string(), style)
+    Span::styled(line.to_string(), apply_bg(style, bg))
 }
 
 fn highlight_tokens(
@@ -160,9 +196,10 @@ fn highlight_tokens(
     comment_prefix: &str,
     keywords: &[&str],
     palette: &Palette,
+    bg: Option<Color>,
 ) -> Vec<Span<'static>> {
     if line.is_empty() {
-        return vec![Span::raw("")];
+        return Vec::new();
     }
 
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -173,7 +210,7 @@ fn highlight_tokens(
         if !buf.is_empty() {
             out.push(Span::styled(
                 std::mem::take(buf),
-                Style::default().fg(palette.yellow),
+                apply_bg(Style::default().fg(palette.yellow), bg),
             ));
         }
     };
@@ -181,10 +218,14 @@ fn highlight_tokens(
     while !rest.is_empty() {
         if rest.starts_with(comment_prefix) {
             flush_plain(&mut plain_buf, &mut spans);
-            spans.push(Span::styled(
-                rest.to_string(),
-                Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC),
-            ));
+            let comment_style = if bg.is_some() {
+                Style::default()
+                    .fg(palette.code_muted_fg)
+                    .add_modifier(Modifier::DIM | Modifier::ITALIC)
+            } else {
+                Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC)
+            };
+            spans.push(Span::styled(rest.to_string(), apply_bg(comment_style, bg)));
             break;
         }
 
@@ -197,7 +238,7 @@ fn highlight_tokens(
             let end = find_string_end(rest, first);
             spans.push(Span::styled(
                 rest[..end].to_string(),
-                Style::default().fg(palette.green),
+                apply_bg(Style::default().fg(palette.green), bg),
             ));
             rest = &rest[end..];
             continue;
@@ -212,9 +253,12 @@ fn highlight_tokens(
                 flush_plain(&mut plain_buf, &mut spans);
                 spans.push(Span::styled(
                     word.to_string(),
-                    Style::default()
-                        .fg(palette.magenta)
-                        .add_modifier(Modifier::BOLD),
+                    apply_bg(
+                        Style::default()
+                            .fg(palette.magenta)
+                            .add_modifier(Modifier::BOLD),
+                        bg,
+                    ),
                 ));
             } else {
                 plain_buf.push_str(word);
@@ -230,7 +274,7 @@ fn highlight_tokens(
             flush_plain(&mut plain_buf, &mut spans);
             spans.push(Span::styled(
                 rest[..end].to_string(),
-                Style::default().fg(palette.cyan),
+                apply_bg(Style::default().fg(palette.cyan), bg),
             ));
             rest = &rest[end..];
             continue;

@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::config::ReasoningEffort;
+use crate::markdown::IconMode;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPrefs {
@@ -14,6 +15,8 @@ pub struct UserPrefs {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub context_windows_by_model: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_mode: Option<IconMode>,
 }
 
 impl UserPrefs {
@@ -143,6 +146,27 @@ mod tests {
         cleared.set_context_window("qwen3-coder", None);
         assert_eq!(cleared.context_window_for("qwen3-coder"), None);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round_trips_icon_mode_and_handles_missing_field() {
+        let legacy: UserPrefs = serde_json::from_str(r#"{"models_by_base_url":{}}"#).unwrap();
+        assert_eq!(legacy.icon_mode, None);
+
+        let dir =
+            std::env::temp_dir().join(format!("harness_prefs_icons_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = PrefsStore::at_path(dir.join("prefs.json"));
+
+        let prefs = UserPrefs {
+            icon_mode: Some(IconMode::Unicode),
+            ..Default::default()
+        };
+        store.save(&prefs).unwrap();
+
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.icon_mode, Some(IconMode::Unicode));
         let _ = fs::remove_dir_all(&dir);
     }
 }
