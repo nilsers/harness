@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `render-markdown.nvim`-style terminal Markdown rendering across committed messages, live streaming output, and the `/skills` detail modal: H1–H6 + Setext headings with icons and full-width tinted bands, shaded copy-friendly fenced code blocks with `▄`/`▀` thin caps and language badges, inline-code pills (including multi-backtick spans), GitHub & Obsidian callouts with multi-level blockquotes, depth-cycled list bullets, inline task checkboxes (`[ ]`, `[x]`, `[-]`, `[~]`, `[!]`), contextual link/image/WikiLink icons, full-width thematic breaks, and GFM tables with `━` alignment indicators and narrow-terminal width clamping [#c300d91]
+- Configurable Markdown icon set (`--icons nerd|unicode`, `HARNESS_ICONS`, and live `/icons` slash command persisted in `~/.harness/prefs.json`) [#c300d91]
+
+### Changed
+
+- Expanded `Theme::Ansi`, `Theme::Dark`, and `Theme::Light` palettes with heading and code surface colors and refactored full-width band background rendering to preserve half-block caps, inline-code pills, and `Ctrl+F` search highlights [#c300d91]
+
 ## [0.8.0] – 2026-12-14
 
 ### Added
