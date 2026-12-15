@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Usage guidelines in the `bash` and `execute_code` tool definitions (prefer `rg` over `grep`, page large files with `sed -n` instead of `cat`, reuse stateful session variables) [#a51f2f3]
+
+### Changed
+
+- Truncation notices now include a continuation hint telling the model how to retrieve the omitted output [#a51f2f3]
+
 ## [0.12.0] – 2026-12-15
 
 ### Added
