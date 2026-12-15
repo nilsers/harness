@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- MCP (Model Context Protocol) support: servers configured in `~/.harness/mcp.json` and `.harness/mcp.json` (or `--mcp-config` / `HARNESS_MCP_CONFIG`, `--mcp-servers` / `HARNESS_MCP`) start at boot over stdio with JSON-RPC 2.0, and their tools are exposed to the model as `mcp_<server>_<tool>` alongside `bash` and `execute_code` [#fa7faa4]
+- `/mcp` slash command listing MCP servers, connection status, and available tools
+
 ## [0.10.0] – 2026-12-15
 
 ### Changed
