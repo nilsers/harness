@@ -57,7 +57,10 @@ async fn main() -> Result<()> {
                 config.streaming_enabled(),
                 config.confirm,
                 config.timeout,
-                config.max_turns,
+                config
+                    .max_turns
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "default".to_string()),
                 config.max_output_bytes,
                 config.context_window,
                 config.compact_tokens,

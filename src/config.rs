@@ -9,6 +9,12 @@ pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o";
 pub const DEFAULT_MLX_BASE_URL: &str = "http://localhost:8000/v1";
 
+/// Default cap on tool rounds per turn for interactive turns.
+pub const DEFAULT_MAX_TURNS: usize = 100;
+
+/// Default cap on tool rounds per turn while a goal is active.
+pub const GOAL_MAX_TURNS: usize = 1_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
@@ -138,9 +144,10 @@ pub struct Config {
     #[arg(long, default_value_t = 30)]
     pub timeout: u64,
 
-    /// Maximum tool rounds per turn; 0 means unlimited
-    #[arg(long, default_value_t = 100)]
-    pub max_turns: usize,
+    /// Maximum tool rounds per turn; 0 means unlimited.
+    /// Defaults to 100, or to 1000 when a goal is active.
+    #[arg(long)]
+    pub max_turns: Option<usize>,
 
     /// Maximum goal iterations; 0 means unlimited
     #[arg(long, default_value_t = 30)]
@@ -237,10 +244,6 @@ impl Config {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."))
-    }
-
-    pub fn max_turns_limit(&self) -> Option<NonZeroUsize> {
-        NonZeroUsize::new(self.max_turns)
     }
 
     pub fn max_goal_iterations_limit(&self) -> Option<NonZeroUsize> {
@@ -353,7 +356,7 @@ mod tests {
             reasoning_effort: None,
             workdir: Some(tmpdir.clone()),
             timeout: 30,
-            max_turns: 100,
+            max_turns: None,
             max_output_bytes: None,
             confirm: false,
             no_stream: false,

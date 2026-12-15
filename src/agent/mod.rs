@@ -13,7 +13,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::components::ComponentRegistry;
-use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
+use crate::config::{
+    Config, ReasoningEffort, DEFAULT_MAX_TURNS, DEFAULT_OPENAI_MODEL, GOAL_MAX_TURNS,
+};
 use crate::debug_log;
 use crate::goal::{
     build_goal_initial_prompt, build_goal_nudge_prompt, build_post_compaction_prompt,
@@ -186,7 +188,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) components: ComponentRegistry,
     pub(super) python: PythonSession,
     pub(super) default_timeout: u64,
-    pub(super) max_turns: Option<NonZeroUsize>,
+    pub(super) max_turns: Option<usize>,
     pub(super) compact_message_count: usize,
     pub(super) max_tokens: Option<u64>,
     pub(super) context_tokens: u64,
@@ -234,7 +236,7 @@ impl<C: LlmClient> Agent<C> {
             workdir,
             components,
             default_timeout: config.timeout,
-            max_turns: config.max_turns_limit(),
+            max_turns: config.max_turns,
             compact_message_count: config.compact_message_count,
             max_tokens: config.max_tokens,
             context_tokens: 0,
@@ -542,9 +544,11 @@ impl<C: LlmClient> Agent<C> {
         if self.needs_compaction_for_incoming(policy, user_input) {
             self.compact_conversation(&events).await;
         }
+        let max_turns = NonZeroUsize::new(self.max_turns.unwrap_or(DEFAULT_MAX_TURNS));
         if let TurnOutcome::Aborted(reason) = self
             .run_turn_inner(
                 user_input,
+                max_turns,
                 policy,
                 CompactionMode::MidTurnInteractive { user_input },
                 &events,
@@ -596,6 +600,7 @@ impl<C: LlmClient> Agent<C> {
         });
 
         let mut prompt = build_goal_initial_prompt(objective, verify_code);
+        let goal_turn_limit = NonZeroUsize::new(self.max_turns.unwrap_or(GOAL_MAX_TURNS));
         let mut idle_rounds = 0usize;
         let mut iteration = 0usize;
         loop {
@@ -643,6 +648,7 @@ impl<C: LlmClient> Agent<C> {
             match self
                 .run_turn_inner(
                     &prompt,
+                    goal_turn_limit,
                     goal_policy,
                     CompactionMode::GoalMidTurn {
                         objective,

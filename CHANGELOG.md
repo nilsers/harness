@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Raised the default per-turn tool round limit from 100 to 1,000 while a goal is active (`--goal` or `/goal`); `--max-turns` still overrides both defaults
+
 ## [0.9.1] – 2026-12-15
 
 ### Fixed

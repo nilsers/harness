@@ -401,7 +401,7 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let mut cfg = Config::parse_from(["harness", "--no-stream"]);
-    cfg.max_turns = 2;
+    cfg.max_turns = Some(2);
     let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
     let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
         client,

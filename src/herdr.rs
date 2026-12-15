@@ -130,11 +130,12 @@ impl HerdrResumeDefaults {
             args.push("--timeout".to_string());
             args.push(config.timeout.to_string());
         }
-        if let Some(limit) = config.max_turns_limit() {
-            if limit.get() != 100 {
-                args.push("--max-turns".to_string());
-                args.push(limit.to_string());
-            }
+        if let Some(limit) = config
+            .max_turns
+            .filter(|v| *v != crate::config::DEFAULT_MAX_TURNS)
+        {
+            args.push("--max-turns".to_string());
+            args.push(limit.to_string());
         }
         if let Some(bytes) = config.max_output_bytes {
             args.push("--max-output-bytes".to_string());

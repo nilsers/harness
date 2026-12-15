@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -273,6 +274,7 @@ impl<C: LlmClient> Agent<C> {
     pub(super) async fn run_turn_inner(
         &mut self,
         user_input: &str,
+        max_turns: Option<NonZeroUsize>,
         compaction_policy: CompactionPolicy,
         mid_turn_mode: CompactionMode<'_>,
         events: &mpsc::UnboundedSender<AgentEvent>,
@@ -305,7 +307,6 @@ impl<C: LlmClient> Agent<C> {
         let mut poll_log_lens: std::collections::HashMap<u64, u64> =
             std::collections::HashMap::new();
 
-        let max_turns = self.max_turns;
         let mut turn_idx = 0usize;
         let mut used_tools = false;
         let mut tools_used_this_round = false;

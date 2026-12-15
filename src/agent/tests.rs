@@ -105,7 +105,7 @@ fn test_config() -> Config {
     let mut cfg = Config::parse_from(["harness", "--no-stream"]);
     cfg.compact_tokens = Some(1_000);
     cfg.compact_message_count = 0;
-    cfg.max_turns = 8;
+    cfg.max_turns = Some(8);
     cfg
 }
 
@@ -509,7 +509,7 @@ async fn unlimited_max_turns_respects_max_tokens_budget() {
     ]));
 
     let mut cfg = test_config();
-    cfg.max_turns = 0;
+    cfg.max_turns = Some(0);
     cfg.max_tokens = Some(30_000);
     let mode = SharedExecutionMode::new(ExecutionMode::Auto);
     let mut agent = Agent::new(client, &cfg, mode);
@@ -525,6 +525,25 @@ async fn unlimited_max_turns_respects_max_tokens_budget() {
         )),
         "expected token budget abort, events: {events:?}"
     );
+}
+
+#[tokio::test]
+async fn goal_turns_use_raised_default_limit() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "echo one", 100),
+        text_response("Done!\n<GOAL_COMPLETE>finished goal</GOAL_COMPLETE>", 100),
+    ]));
+
+    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    cfg.compact_tokens = Some(1_000);
+    cfg.compact_message_count = 0;
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+    assert_eq!(agent.max_turns, None);
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    let outcome = agent.run_goal("Long goal", None, None, 1_000, 0, tx).await;
+    assert_eq!(outcome, GoalOutcome::Completed("finished goal".to_string()));
 }
 
 #[tokio::test]
