@@ -1,0 +1,191 @@
+//! Slash commands for session management and input history.
+
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+
+use crate::agent::Agent;
+use crate::llm::LlmClient;
+use crate::session::{Session, TranscriptItem};
+
+use super::super::clipboard::CopyTarget;
+use super::super::state::{App, SessionSelection, ToastLevel};
+
+pub(super) fn sessions_cmd(app: &mut App) {
+    app.toggle_session_sidebar();
+}
+pub(super) fn copy_cmd(app: &mut App, rest: &str) {
+    let target = match rest.trim().to_ascii_lowercase().as_str() {
+        "all" => CopyTarget::All,
+        "tool" => CopyTarget::LastTool,
+        "code" => CopyTarget::LastCodeBlock,
+        _ => CopyTarget::LastAssistant,
+    };
+    app.copy_output(target);
+}
+
+pub(super) async fn resume_cmd<C: LlmClient + 'static>(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent<C>>>,
+    active_task: &mut Option<JoinHandle<()>>,
+    rest: &str,
+) {
+    let rest = rest.trim();
+    let Some(ref store) = app.session_store else {
+        app.push_transcript(TranscriptItem::Error(
+            "Session storage is unavailable.".to_string(),
+        ));
+        app.scroll_to_bottom();
+        return;
+    };
+    if rest.is_empty() {
+        match store.list() {
+            Ok(list) => {
+                if list.is_empty() {
+                    app.push_transcript(TranscriptItem::Error(
+                        "No saved sessions found.".to_string(),
+                    ));
+                } else {
+                    app.session_selection =
+                        Some(SessionSelection::new(list, app.session.id.clone()));
+                }
+            }
+            Err(err) => {
+                app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+            }
+        }
+        app.scroll_to_bottom();
+        return;
+    }
+    if active_task.is_some() {
+        app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+        return;
+    }
+    match store.load(rest) {
+        Ok(loaded) => {
+            let mut guard = agent.lock().await;
+            guard.load_messages(loaded.messages.clone());
+            guard.set_cumulative_tokens(loaded.usage.total_tokens);
+            let ctx_tok = guard.context_tokens();
+            drop(guard);
+            app.apply_loaded_session(loaded);
+            app.context_tokens = ctx_tok;
+        }
+        Err(err) => {
+            app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+            app.scroll_to_bottom();
+        }
+    }
+}
+
+pub(super) async fn new_cmd<C: LlmClient + 'static>(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent<C>>>,
+    active_task: &mut Option<JoinHandle<()>>,
+) {
+    if active_task.is_some() {
+        app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+        return;
+    }
+    agent.lock().await.clear_history();
+    app.session = Session::new(app.model.clone(), app.workdir.clone());
+    app.session_dirty = false;
+    app.session_persisted = false;
+    app.transcript.clear();
+    app.transcript_timestamps.clear();
+    app.expanded_items.clear();
+    app.selection = None;
+    app.search = Default::default();
+    app.scroll_to_bottom();
+    app.prompt_tokens = 0;
+    app.completion_tokens = 0;
+    app.total_tokens = 0;
+    app.context_tokens = 0;
+    app.refresh_recent_sessions();
+    app.push_transcript(TranscriptItem::System(format!(
+        "Started new session {}.",
+        app.session.id
+    )));
+}
+
+pub(super) async fn rename_cmd<C: LlmClient + 'static>(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent<C>>>,
+    active_task: &mut Option<JoinHandle<()>>,
+    rest: &str,
+) {
+    if rest.is_empty() {
+        app.push_transcript(TranscriptItem::Error(
+            "Usage: /rename <new title>".to_string(),
+        ));
+        app.scroll_to_bottom();
+        return;
+    }
+    app.session.title = rest.to_string();
+    app.session_dirty = true;
+    if active_task.is_none() {
+        let snapshot = agent.lock().await.messages().to_vec();
+        app.persist_session(snapshot);
+    }
+    app.push_transcript(TranscriptItem::System(format!(
+        "Renamed session {} to \"{}\".",
+        app.session.id, app.session.title
+    )));
+    app.scroll_to_bottom();
+}
+
+pub(super) async fn clear_cmd<C: LlmClient + 'static>(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent<C>>>,
+    active_task: &mut Option<JoinHandle<()>>,
+) {
+    if active_task.is_some() {
+        app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+        return;
+    }
+    agent.lock().await.clear_history();
+    app.transcript.clear();
+    app.transcript_timestamps.clear();
+    app.expanded_items.clear();
+    app.selection = None;
+    app.search = Default::default();
+    app.prompt_tokens = 0;
+    app.completion_tokens = 0;
+    app.total_tokens = 0;
+    app.context_tokens = 0;
+    app.scroll_to_bottom();
+    app.push_transcript(TranscriptItem::System("Conversation cleared.".to_string()));
+}
+pub(super) fn history_cmd(app: &mut App, rest: &str) {
+    let count = rest
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n > 0)
+        .unwrap_or(20);
+    let history_len = app.history.len();
+    let start = history_len.saturating_sub(count);
+    let entries = &app.history[start..];
+    if entries.is_empty() {
+        app.push_transcript(TranscriptItem::System("No input history yet.".to_string()));
+    } else {
+        let mut lines = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let num = start + i + 1;
+            let display = if entry.chars().count() > 120 {
+                format!("{}...", entry.chars().take(120).collect::<String>())
+            } else {
+                entry.clone()
+            };
+            lines.push(format!("  {num:>4}. {display}"));
+        }
+        let shown = entries.len();
+        let total = app.history.len();
+        let msg = format!(
+            "Input history (showing {shown} of {total}):\n{}",
+            lines.join("\n")
+        );
+        app.push_transcript(TranscriptItem::System(msg));
+    }
+    app.scroll_to_bottom();
+}
