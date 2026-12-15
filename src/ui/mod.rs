@@ -21,13 +21,14 @@ use crate::agent::ExecutionMode;
 use crate::theme::Palette;
 use crate::tui::{matching_slash_commands, AgentStatus, App, ToastLevel};
 
+pub use cache::TranscriptRow;
 use overlays::{
     render_approval_modal, render_effort_selection, render_model_selection,
     render_session_selection, render_session_sidebar, render_skill_selection,
     render_slash_autocomplete, render_system_prompt_modal, render_upgrade_selection,
 };
 use transcript::render_transcript;
-pub use transcript_item::is_read_tool_command;
+pub use transcript_item::{is_read_tool_command, parse_tool_path, ToolPath};
 
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 

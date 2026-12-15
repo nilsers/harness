@@ -11,7 +11,9 @@ use crate::session::TranscriptItem;
 
 use super::clipboard::CopyTarget;
 use super::commands::{apply_model_switch_to_app, handle_slash_command, matching_slash_commands};
-use super::state::{AgentStatus, App, MouseSelection, ScrollState, SkillModalView, ToastLevel};
+use super::state::{
+    AgentStatus, App, MouseClick, MouseSelection, ScrollState, SkillModalView, ToastLevel,
+};
 
 mod agent;
 mod modals;
@@ -535,6 +537,7 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             } else if app.pending_approval.is_some() {
                 app.approval_scroll = app.approval_scroll.saturating_sub(2);
             } else if !app.has_blocking_modal() {
+                app.last_click_at = None;
                 app.scroll_up(1);
             }
             true
@@ -557,6 +560,7 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             } else if app.pending_approval.is_some() {
                 app.approval_scroll = app.approval_scroll.saturating_add(2);
             } else if !app.has_blocking_modal() {
+                app.last_click_at = None;
                 app.scroll_down(1);
             }
             true
@@ -565,6 +569,7 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             if app.has_blocking_modal() {
                 return false;
             }
+            let click = classify_click(app, mouse.column, mouse.row);
             if let Some(pill) = app.jump_pill_area {
                 if rect_contains(pill, mouse.column, mouse.row) {
                     app.scroll_to_bottom();
@@ -605,8 +610,19 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
                     .iter()
                     .find(|&&(y, _)| y == mouse.row)
                 {
+                    if click == MouseClick::Double {
+                        app.copy_path_at(item_idx);
+                        return true;
+                    }
                     app.toggle_item_expanded(item_idx);
                     return true;
+                }
+            }
+            if click == MouseClick::Double {
+                if let Some((item_idx, _)) = app.transcript_item_at(mouse.column, mouse.row) {
+                    if app.copy_path_at(item_idx) {
+                        return true;
+                    }
                 }
             }
             app.selection = Some(MouseSelection {
@@ -626,3 +642,21 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
         _ => false,
     }
 }
+
+fn classify_click(app: &mut App, col: u16, row: u16) -> MouseClick {
+    let now = std::time::Instant::now();
+    let is_double = app
+        .last_click_at
+        .is_some_and(|t| now.duration_since(t) < DOUBLE_CLICK_WINDOW)
+        && app.last_mouse_down == Some((col, row));
+    app.last_mouse_down = Some((col, row));
+    app.last_click_at = Some(now);
+    if is_double {
+        app.last_mouse_down = None;
+        MouseClick::Double
+    } else {
+        MouseClick::Single
+    }
+}
+
+const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);

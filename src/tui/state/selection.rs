@@ -247,3 +247,9 @@ impl SkillSelection {
         clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseClick {
+    Single,
+    Double,
+}

@@ -16,6 +16,7 @@ use super::muted_style;
 use super::search::highlight_line_matches;
 use super::status::append_status_lines;
 use super::welcome::render_welcome_card;
+use crate::ui::TranscriptRow;
 
 pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) {
     let inner = area;
@@ -130,7 +131,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         }
     }
 
-    let (mut visible_lines, local_scroll) = slice_visible_lines(
+    let (mut visible_lines, visible_rows, local_scroll) = slice_visible_lines(
         &app.transcript_cache,
         status_lines,
         committed_rows,
@@ -146,6 +147,26 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
         for line in &mut visible_lines {
             highlight_line_matches(line, &needle, hl_style);
         }
+    }
+
+    app.transcript_row_map.clear();
+    let mut row_cursor = local_scroll as usize;
+    let mut offset = 0usize;
+    while row_cursor < view_end && offset < visible_lines.len() {
+        let height = wrapped_line_height(&visible_lines[offset], wrap_width);
+        let row = visible_rows.get(offset).copied().unwrap_or(TranscriptRow {
+            item_idx: None,
+            line_offset: 0,
+        });
+        for _ in 0..height {
+            app.transcript_row_map
+                .push(row.item_idx.map(|idx| (idx, row.line_offset)));
+            row_cursor += 1;
+        }
+        offset += 1;
+    }
+    while app.transcript_row_map.len() < inner.height as usize {
+        app.transcript_row_map.push(None);
     }
 
     let scrolled = Paragraph::new(visible_lines)

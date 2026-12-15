@@ -1592,3 +1592,51 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
         "expected H1 heading band inside /skills detail modal"
     );
 }
+
+#[test]
+fn transcript_row_map_attributes_visible_rows_to_tool_items() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::User("hello".to_string()));
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "cat src/main.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "fn main() {}\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: None,
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    assert!(!app.transcript_row_map.is_empty());
+    let mut tool_rows = Vec::new();
+    for (row, entry) in app.transcript_row_map.iter().enumerate() {
+        let in_area = app
+            .transcript_item_at(0, app.transcript_area.y + row as u16)
+            .is_some();
+        if in_area && matches!(entry, Some((1, _))) {
+            tool_rows.push(row);
+        }
+    }
+    assert!(!tool_rows.is_empty(), "expected tool rows in map");
+    let row = tool_rows[0] as u16;
+    assert!(app
+        .transcript_item_at(0, app.transcript_area.y + row)
+        .is_some());
+    assert!(app.resolve_cell_path(1).is_some());
+}

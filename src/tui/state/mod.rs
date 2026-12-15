@@ -122,6 +122,7 @@ pub struct TranscriptCache {
     pub last_item: Option<TranscriptItem>,
     pub lines: Vec<Line<'static>>,
     pub prefix_heights: Vec<usize>,
+    pub line_items: Vec<(usize, usize)>,
     pub collapsible_rows: Vec<(usize, usize)>,
     pub streaming_width: u16,
     pub streaming_palette: Option<Palette>,
@@ -157,6 +158,7 @@ impl TranscriptCache {
         self.lines.clear();
         self.prefix_heights.clear();
         self.prefix_heights.push(0);
+        self.line_items.clear();
         self.collapsible_rows.clear();
     }
 
@@ -207,8 +209,11 @@ pub struct App {
     pub unread_below: bool,
     pub transcript_area: Rect,
     pub transcript_cache: TranscriptCache,
+    pub transcript_row_map: Vec<Option<(usize, usize)>>,
     pub visible_cells: Vec<Vec<String>>,
     pub selection: Option<MouseSelection>,
+    pub last_mouse_down: Option<(u16, u16)>,
+    pub last_click_at: Option<Instant>,
     pub expand_details: bool,
     pub expanded_items: BTreeSet<usize>,
     pub queued_messages: VecDeque<String>,
@@ -312,8 +317,11 @@ impl App {
             unread_below: false,
             transcript_area: Rect::default(),
             transcript_cache: TranscriptCache::default(),
+            transcript_row_map: Vec::new(),
             visible_cells: Vec::new(),
             selection: None,
+            last_mouse_down: None,
+            last_click_at: None,
             expand_details: false,
             expanded_items: BTreeSet::new(),
             queued_messages: VecDeque::new(),
@@ -755,6 +763,39 @@ impl App {
         }
         out_lines.join("\n").trim_end().to_string()
     }
+
+    pub fn transcript_item_at(&self, col: u16, row: u16) -> Option<(usize, usize)> {
+        let area = self.transcript_area;
+        if !rect_contains(area, col, row) {
+            return None;
+        }
+        let row_idx = (row - area.y) as usize;
+        self.transcript_row_map.get(row_idx).copied().flatten()
+    }
+
+    pub fn resolve_cell_path(&self, item_idx: usize) -> Option<crate::ui::ToolPath> {
+        let item = self.transcript.get(item_idx)?;
+        match item {
+            TranscriptItem::ToolResult { kind, command, .. } => {
+                crate::ui::parse_tool_path(kind, command)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn copy_path_at(&mut self, item_idx: usize) -> bool {
+        let Some(tool_path) = self.resolve_cell_path(item_idx) else {
+            return false;
+        };
+        let full = tool_path.expanded(&self.workdir);
+        let display = if tool_path.is_dir && !full.to_string_lossy().ends_with('/') {
+            format!("{}/", full.display())
+        } else {
+            full.to_string_lossy().into_owned()
+        };
+        self.copy_text_with_label("file path", display);
+        true
+    }
 }
 
 fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
@@ -788,6 +829,13 @@ fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
         return None;
     }
     None
+}
+
+fn rect_contains(r: Rect, col: u16, row: u16) -> bool {
+    col >= r.x
+        && col < r.x.saturating_add(r.width)
+        && row >= r.y
+        && row < r.y.saturating_add(r.height)
 }
 
 fn strip_transcript_gutter(line: &str) -> &str {

@@ -11,6 +11,12 @@ use super::transcript_item::{
     append_transcript_item, is_read_tool_command, COLLAPSE_TOOL_THRESHOLD,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscriptRow {
+    pub item_idx: Option<usize>,
+    pub line_offset: usize,
+}
+
 pub(super) fn wrapped_line_height(line: &Line<'static>, wrap_width: u16) -> usize {
     if wrap_width == 0 || line.width() <= wrap_width as usize {
         return 1;
@@ -97,6 +103,9 @@ pub(super) fn update_committed_cache(
             palette,
             icon_mode,
         );
+        for (line_offset, _) in cache.lines[prev_len..].iter().enumerate() {
+            cache.line_items.push((item_idx, line_offset));
+        }
         for line in &cache.lines[prev_len..] {
             running_height += wrapped_line_height(line, wrap_width);
             cache.prefix_heights.push(running_height);
@@ -184,12 +193,13 @@ pub(super) fn slice_visible_lines(
     status_rows: usize,
     view_start: usize,
     view_end: usize,
-) -> (Vec<Line<'static>>, u16) {
+) -> (Vec<Line<'static>>, Vec<TranscriptRow>, u16) {
     if view_start >= view_end {
-        return (Vec::new(), 0);
+        return (Vec::new(), Vec::new(), 0);
     }
 
     let mut visible_lines: Vec<Line<'static>> = Vec::new();
+    let mut rows: Vec<TranscriptRow> = Vec::new();
     let mut local_scroll: usize = 0;
     let mut started = false;
 
@@ -204,7 +214,18 @@ pub(super) fn slice_visible_lines(
             .min(cache.lines.len());
         local_scroll = view_start - cache.prefix_heights[s];
         started = true;
-        visible_lines.extend_from_slice(&cache.lines[s..e]);
+        for (idx, line) in cache.lines[s..e].iter().enumerate() {
+            visible_lines.push(line.clone());
+            let (item_idx, line_offset) = cache
+                .line_items
+                .get(s + idx)
+                .copied()
+                .unwrap_or((usize::MAX, idx));
+            rows.push(TranscriptRow {
+                item_idx: Some(item_idx),
+                line_offset,
+            });
+        }
     }
 
     let streaming_end = committed_rows + streaming_rows;
@@ -227,15 +248,31 @@ pub(super) fn slice_visible_lines(
             local_scroll = seg_start - cache.streaming_prefix_heights[s];
             started = true;
         }
-        visible_lines.extend_from_slice(&cache.streaming_lines[s..e]);
+        for (idx, line) in cache.streaming_lines[s..e].iter().enumerate() {
+            visible_lines.push(line.clone());
+            rows.push(TranscriptRow {
+                item_idx: None,
+                line_offset: idx,
+            });
+        }
     }
 
     if status_rows > 0 && view_end > streaming_end {
         if !started {
             local_scroll = view_start.saturating_sub(streaming_end);
         }
-        visible_lines.extend(status_lines);
+        for line in status_lines {
+            visible_lines.push(line);
+            rows.push(TranscriptRow {
+                item_idx: None,
+                line_offset: 0,
+            });
+        }
     }
 
-    (visible_lines, local_scroll.min(u16::MAX as usize) as u16)
+    (
+        visible_lines,
+        rows,
+        local_scroll.min(u16::MAX as usize) as u16,
+    )
 }

@@ -460,3 +460,86 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
         let _ = handle.await;
     }
 }
+
+#[test]
+fn parses_file_paths_from_tool_headlines() {
+    let bash = ToolRoute::Builtin(ToolKind::Bash);
+    let cases: &[(&str, Option<(&str, bool)>)] = &[
+        ("cat src/main.rs", Some(("src/main.rs", false))),
+        ("head -n 20 README.md", Some(("README.md", false))),
+        ("sed -n '1,10p' Cargo.toml", Some(("Cargo.toml", false))),
+        ("nl -ba notes.txt", Some(("notes.txt", false))),
+        ("ls src", Some(("src", false))),
+        ("ls ./", Some(("./", true))),
+        ("cat .env", Some((".env", false))),
+        ("cat file.txt | head", None),
+        ("git status", None),
+        ("echo hi", None),
+        ("cargo test", None),
+        ("rg -n foo src", None),
+    ];
+    for (command, expected) in cases {
+        let parsed = crate::ui::parse_tool_path(&bash, command);
+        let got = parsed.as_ref().map(|p| (p.raw.as_str(), p.is_dir));
+        assert_eq!(got, *expected, "command: {command}");
+    }
+}
+
+#[test]
+fn expands_relative_and_home_paths_against_workdir() {
+    let workdir = std::path::Path::new("/tmp/project");
+    let rel = crate::ui::ToolPath {
+        raw: "src/main.rs".to_string(),
+        is_dir: false,
+    };
+    assert_eq!(
+        rel.expanded(workdir),
+        std::path::PathBuf::from("/tmp/project/src/main.rs")
+    );
+
+    let abs = crate::ui::ToolPath {
+        raw: "/etc/hosts".to_string(),
+        is_dir: false,
+    };
+    assert_eq!(
+        abs.expanded(workdir),
+        std::path::PathBuf::from("/etc/hosts")
+    );
+
+    let dot = crate::ui::ToolPath {
+        raw: ".".to_string(),
+        is_dir: true,
+    };
+    assert_eq!(
+        dot.expanded(workdir),
+        std::path::PathBuf::from("/tmp/project")
+    );
+}
+
+#[test]
+fn resolves_and_copies_path_for_tool_result_cell() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "cat src/main.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "fn main() {}\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: None,
+    });
+    assert!(app.resolve_cell_path(0).is_some());
+
+    app.transcript
+        .push(TranscriptItem::Assistant("no path here".to_string()));
+    assert!(app.resolve_cell_path(1).is_none());
+}

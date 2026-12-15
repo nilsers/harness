@@ -1,5 +1,6 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::path::{Component, Path, PathBuf};
 
 use crate::markdown::{highlight_diff_line, render_markdown, IconMode};
 use crate::session::format_hhmm;
@@ -437,6 +438,136 @@ pub(super) struct ToolHeadline {
 
 pub fn is_read_tool_command(kind: &ToolRoute, command: &str) -> bool {
     parse_tool_headline(kind.clone(), command).is_read
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolPath {
+    pub raw: String,
+    pub is_dir: bool,
+}
+
+impl ToolPath {
+    pub fn expanded(&self, workdir: &Path) -> PathBuf {
+        expand_path(Path::new(&self.raw), workdir)
+    }
+}
+
+pub fn parse_tool_path(kind: &ToolRoute, command: &str) -> Option<ToolPath> {
+    if !matches!(kind, ToolRoute::Builtin(ToolKind::Bash)) {
+        return None;
+    }
+    let headline = parse_tool_headline(kind.clone(), command);
+    match headline.verb {
+        "read" => raw_target_path(&headline.target).map(|raw| ToolPath { raw, is_dir: false }),
+        "list" => {
+            let raw = list_target(&headline.target)?;
+            let is_dir = raw == "." || raw == ".." || raw.ends_with('/');
+            Some(ToolPath { raw, is_dir })
+        }
+        _ => parse_simple_command_path(command),
+    }
+}
+
+fn parse_simple_command_path(command: &str) -> Option<ToolPath> {
+    let effective = strip_leading_cd(command.trim());
+    if effective.contains(['\n', '|', '&', ';']) {
+        return None;
+    }
+    let tokens: Vec<&str> = effective.split_whitespace().collect();
+    if tokens.len() != 2 {
+        return None;
+    }
+    let (verb, raw) = (tokens[0], tokens[1]);
+    if !matches!(
+        verb,
+        "cat" | "head" | "tail" | "nl" | "less" | "more" | "ls" | "tree" | "fd"
+    ) {
+        return None;
+    }
+    if raw.starts_with('-') {
+        return None;
+    }
+    let is_dir = matches!(verb, "ls" | "tree" | "fd") || raw.ends_with('/');
+    raw_target_path(raw).map(|raw| ToolPath { raw, is_dir })
+}
+
+fn list_target(target: &str) -> Option<String> {
+    let trimmed = target.trim().trim_matches('\'').trim_matches('"');
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) || trimmed.starts_with('-') {
+        return None;
+    }
+    let last = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let has_extension = last.contains('.') && last != "." && last != "..";
+    if has_extension {
+        raw_target_path(trimmed)
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn raw_target_path(target: &str) -> Option<String> {
+    let trimmed = target.trim();
+    let trimmed = trimmed.trim_matches('\'');
+    let trimmed = trimmed.trim_matches('"');
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) || trimmed.starts_with('-') {
+        return None;
+    }
+    let looks_like_path = trimmed.starts_with('~')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('.');
+    if looks_like_path {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub(super) fn expand_path(path: &Path, workdir: &Path) -> PathBuf {
+    let expanded = expand_tilde(path);
+    if expanded.is_absolute() {
+        return normalize_lexical(&expanded);
+    }
+    normalize_lexical(&workdir.join(&expanded))
+}
+
+fn expand_tilde(path: &Path) -> PathBuf {
+    if path == Path::new("~") {
+        if let Some(home) = home_dir() {
+            return home;
+        }
+    } else if let Ok(rest) = path.strip_prefix("~") {
+        if let Some(home) = home_dir() {
+            return home.join(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(Component::RootDir);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadline {
