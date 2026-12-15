@@ -99,6 +99,39 @@ pub struct SearchState {
     pub last_cache_gen: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FilterState {
+    pub text: String,
+    pub active: bool,
+}
+
+impl FilterState {
+    pub fn is_shown(&self) -> bool {
+        self.active || !self.text.is_empty()
+    }
+
+    pub fn push_char(&mut self, c: char) {
+        self.text.push(c);
+    }
+
+    pub fn pop(&mut self) {
+        self.text.pop();
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+    }
+}
+
+fn clamp_index(selected: &mut usize, scroll: &mut usize, filtered_len: usize) {
+    if filtered_len == 0 {
+        *selected = 0;
+        *scroll = 0;
+    } else if *selected >= filtered_len {
+        *selected = filtered_len - 1;
+    }
+}
+
 pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
     (None, "default", "Server default (omit reasoning_effort)"),
     (Some(ReasoningEffort::None), "none", "Disable reasoning"),
@@ -144,8 +177,7 @@ pub struct ModelSelection {
     pub selected_index: usize,
     pub scroll_offset: usize,
     pub current_model: String,
-    pub filter: String,
-    pub filter_active: bool,
+    pub filter: FilterState,
 }
 
 impl ModelSelection {
@@ -158,16 +190,7 @@ impl ModelSelection {
                 (m.clone(), b.context_window)
             })
             .collect();
-        let selected_index = models.iter().position(|m| m == &current_model).unwrap_or(0);
-        Self {
-            models,
-            context_windows,
-            selected_index,
-            scroll_offset: 0,
-            current_model,
-            filter: String::new(),
-            filter_active: false,
-        }
+        Self::build(models, context_windows, current_model)
     }
 
     pub fn with_budgets(entries: Vec<(String, ModelBudgets)>, current_model: String) -> Self {
@@ -177,6 +200,14 @@ impl ModelSelection {
             context_windows.insert(id.clone(), budgets.context_window);
             models.push(id);
         }
+        Self::build(models, context_windows, current_model)
+    }
+
+    fn build(
+        models: Vec<String>,
+        context_windows: std::collections::BTreeMap<String, u64>,
+        current_model: String,
+    ) -> Self {
         let selected_index = models.iter().position(|m| m == &current_model).unwrap_or(0);
         Self {
             models,
@@ -184,8 +215,7 @@ impl ModelSelection {
             selected_index,
             scroll_offset: 0,
             current_model,
-            filter: String::new(),
-            filter_active: false,
+            filter: FilterState::default(),
         }
     }
 
@@ -194,7 +224,7 @@ impl ModelSelection {
     }
 
     pub fn filtered_models(&self) -> Vec<&str> {
-        let needle = self.filter.trim().to_ascii_lowercase();
+        let needle = self.filter.text.trim().to_ascii_lowercase();
         if needle.is_empty() {
             return self.models.iter().map(String::as_str).collect();
         }
@@ -207,12 +237,7 @@ impl ModelSelection {
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_models().len();
-        if len == 0 {
-            self.selected_index = 0;
-            self.scroll_offset = 0;
-        } else if self.selected_index >= len {
-            self.selected_index = len - 1;
-        }
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
     }
 }
 
@@ -221,8 +246,7 @@ pub struct SessionSelection {
     pub selected_index: usize,
     pub scroll_offset: usize,
     pub current_session_id: String,
-    pub filter: String,
-    pub filter_active: bool,
+    pub filter: FilterState,
     pub confirm_delete: Option<String>,
 }
 
@@ -233,14 +257,13 @@ impl SessionSelection {
             selected_index: 0,
             scroll_offset: 0,
             current_session_id,
-            filter: String::new(),
-            filter_active: false,
+            filter: FilterState::default(),
             confirm_delete: None,
         }
     }
 
     pub fn filtered_sessions(&self) -> Vec<&SessionSummary> {
-        let needle = self.filter.trim().to_ascii_lowercase();
+        let needle = self.filter.text.trim().to_ascii_lowercase();
         if needle.is_empty() {
             return self.sessions.iter().collect();
         }
@@ -256,35 +279,20 @@ impl SessionSelection {
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_sessions().len();
-        if len == 0 {
-            self.selected_index = 0;
-            self.scroll_offset = 0;
-        } else if self.selected_index >= len {
-            self.selected_index = len - 1;
-        }
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpgradeSelectionState {
-    /// Show version info and "Upgrade" action
-    Available {
-        current_version: String,
-        latest_version: String,
-    },
-}
-
 pub struct UpgradeSelection {
-    pub state: UpgradeSelectionState,
+    pub current_version: String,
+    pub latest_version: String,
 }
 
 impl UpgradeSelection {
     pub fn new_available(current: &str, latest: &str) -> Self {
         Self {
-            state: UpgradeSelectionState::Available {
-                current_version: current.to_string(),
-                latest_version: latest.to_string(),
-            },
+            current_version: current.to_string(),
+            latest_version: latest.to_string(),
         }
     }
 }
@@ -299,8 +307,7 @@ pub struct SkillSelection {
     pub skills: Vec<crate::skills::SkillSpec>,
     pub selected_index: usize,
     pub scroll_offset: usize,
-    pub filter: String,
-    pub filter_active: bool,
+    pub filter: FilterState,
     pub view: SkillModalView,
 }
 
@@ -310,14 +317,13 @@ impl SkillSelection {
             skills,
             selected_index: 0,
             scroll_offset: 0,
-            filter: String::new(),
-            filter_active: false,
+            filter: FilterState::default(),
             view: SkillModalView::List,
         }
     }
 
     pub fn filtered_skills(&self) -> Vec<&crate::skills::SkillSpec> {
-        let needle = self.filter.trim().to_lowercase();
+        let needle = self.filter.text.trim().to_lowercase();
         if needle.is_empty() {
             return self.skills.iter().collect();
         }
@@ -334,12 +340,7 @@ impl SkillSelection {
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_skills().len();
-        if len == 0 {
-            self.selected_index = 0;
-            self.scroll_offset = 0;
-        } else if self.selected_index >= len {
-            self.selected_index = len - 1;
-        }
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
     }
 }
 

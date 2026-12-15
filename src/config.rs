@@ -110,6 +110,8 @@ pub struct RunArgs {
     pub extra_args: Vec<String>,
 }
 
+pub mod prompt;
+
 #[derive(Debug, Clone, Parser)]
 #[command(name = "harness", version, about)]
 pub struct Config {
@@ -267,47 +269,22 @@ impl Config {
         if let Some(ref custom) = self.system_prompt {
             return custom.clone();
         }
-        let workdir = self.resolved_workdir();
-        let os = std::env::consts::OS;
-        let arch = std::env::consts::ARCH;
-        let mut prompt = format!(
-            "You are a capable, concise AI coding assistant running inside a terminal harness.\n\
-             Environment: OS={os}, ARCH={arch}, working_directory={workdir}.\n\
-             You have TWO tools:\n\
-             1. `bash` — for files, git, searching, builds, tests, and managing processes.\n\
-             2. `execute_code` — a persistent stateful Python 3 REPL (variables and imports survive across calls) for computation, data processing, structured transforms, and everything else.\n\
-             Prefer `bash` for shell/filesystem/process tasks and `execute_code` for Python logic and data work. Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) within a single `bash` tool call whenever possible, rather than issuing separate tool calls for each step. Never remove or override uncommitted work; stop and ask the user first. Do not add comments to code unless the user requests them. Summarize results clearly for the user. All output using ASD-STE100. Prefer glanceable lists instead of long sentences.\n\
-             \n\
-             ## General Rules\n\
-             - Always use `rg` (ripgrep) for codebase search; fall back to `grep` only when `rg` is unavailable.\n\
-             - Always format git commit messages using Conventional Commits (e.g., `feat(tui): ...`, `fix(ui): ...`, `refactor(agent): ...`, `docs: ...`).\n\
-             - Make illegal states unrepresentable: prefer enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync.\n\
-             - Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with dead-code allow attributes.",
-            workdir = workdir.display()
-        );
-
-        if self.agents_md {
-            let agents_md_path = workdir.join("AGENTS.md");
-            if let Ok(agents_md) = std::fs::read_to_string(&agents_md_path) {
-                let trimmed = agents_md.trim();
-                if !trimmed.is_empty() {
-                    prompt.push_str(&format!("\n\n# AGENTS.md\n{trimmed}"));
-                }
-            }
-        }
-
-        let components = crate::components::ComponentRegistry::load(&workdir);
-        if let Some(section) = components.format_prompt_section() {
-            prompt.push_str(&format!("\n\n{section}"));
-        }
-
-        prompt
+        prompt::build_default_prompt(&self.resolved_workdir(), self.agents_md)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unique_tmp(name: &str) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("harness_test_{name}_{}_{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn mlx_flag_sets_local_defaults_and_allows_auto_detect() {
@@ -342,7 +319,7 @@ mod tests {
 
     #[test]
     fn agents_md_is_appended_to_system_prompt() {
-        let tmpdir = std::env::temp_dir().join("harness_test_agents_md");
+        let tmpdir = unique_tmp("agents_md");
         std::fs::create_dir_all(&tmpdir).unwrap();
         std::fs::write(
             tmpdir.join("AGENTS.md"),
@@ -359,7 +336,7 @@ mod tests {
 
     #[test]
     fn no_agents_md_flag_disables_reading() {
-        let tmpdir = std::env::temp_dir().join("harness_test_no_agents_md");
+        let tmpdir = unique_tmp("no_agents_md");
         std::fs::create_dir_all(&tmpdir).unwrap();
         std::fs::write(
             tmpdir.join("AGENTS.md"),
@@ -407,7 +384,7 @@ mod tests {
 
     #[test]
     fn missing_agents_md_does_not_error() {
-        let tmpdir = std::env::temp_dir().join("harness_test_missing_agents_md");
+        let tmpdir = unique_tmp("missing_agents_md");
         std::fs::create_dir_all(&tmpdir).unwrap();
         let cfg = Config::parse_from(["harness", "--workdir", tmpdir.to_str().unwrap()]);
         let _prompt = cfg.resolved_system_prompt(); // should not panic

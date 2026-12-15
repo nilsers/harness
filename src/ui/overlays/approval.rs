@@ -1,0 +1,116 @@
+//! Tool approval modal.
+
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::Frame;
+
+use crate::theme::Palette;
+use crate::tool::ToolKind;
+
+use super::shared::{centered_rect, render_vertical_scrollbar};
+use crate::ui::badge_style;
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn render_approval_modal(
+    frame: &mut Frame,
+    area: Rect,
+    kind: ToolKind,
+    command: &str,
+    timeout_secs: u64,
+    warning: Option<&str>,
+    background: Option<u64>,
+    scroll: u16,
+    palette: &Palette,
+) {
+    let popup = centered_rect(76, 52, area);
+    frame.render_widget(Clear, popup);
+
+    let border_color = if warning.is_some() {
+        palette.red
+    } else {
+        palette.yellow
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(border_color)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(format!(" Approve {}? ", kind.name()));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(2), Constraint::Length(2)])
+        .split(inner);
+
+    let action_desc = match kind {
+        ToolKind::Bash => "execute a bash command",
+        ToolKind::ExecuteCode => "execute Python code",
+    };
+    let mut lines = Vec::new();
+    if let Some(job_timeout) = background {
+        lines.push(Line::from(vec![
+            Span::styled(" BACKGROUND ", badge_style(palette.cyan)),
+            Span::raw(format!(
+                " job timeout {job_timeout}s; run detached and inspect later"
+            )),
+        ]));
+        lines.push(Line::raw(""));
+    }
+    if let Some(warn) = warning {
+        lines.push(Line::from(vec![
+            Span::styled(" HIGH RISK ", badge_style(palette.red)),
+            Span::raw(" "),
+            Span::styled(
+                warn.to_string(),
+                Style::default()
+                    .fg(palette.red)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        lines.push(Line::raw(""));
+    }
+    lines.push(Line::from(format!(
+        "The agent wants to {action_desc} (timeout: {timeout_secs}s):"
+    )));
+    lines.push(Line::raw(""));
+    for l in command.lines() {
+        let prefix = match kind {
+            ToolKind::Bash => "  $ ",
+            ToolKind::ExecuteCode => "  ",
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{prefix}{l}"),
+            Style::default()
+                .fg(palette.yellow)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
+
+    let body_paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let total_body_rows = body_paragraph.line_count(sections[0].width.max(1));
+    let max_scroll = total_body_rows.saturating_sub(sections[0].height as usize);
+    let clamped_scroll = (scroll as usize).min(max_scroll) as u16;
+    frame.render_widget(body_paragraph.scroll((clamped_scroll, 0)), sections[0]);
+
+    if max_scroll > 0 {
+        render_vertical_scrollbar(frame, sections[0], max_scroll, clamped_scroll as usize);
+    }
+
+    let actions = vec![
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(" [y/Enter] Approve ", badge_style(palette.green)),
+            Span::raw("  "),
+            Span::styled(" [n/Esc] Decline ", badge_style(palette.red)),
+            Span::raw("  "),
+            Span::styled(" [a] Approve All ", badge_style(palette.cyan)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(actions), sections[1]);
+}

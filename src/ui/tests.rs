@@ -1159,8 +1159,8 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
     assert!(rendered.contains("llama-3.3-70b"));
 
     if let Some(ref mut ms) = app.model_selection {
-        ms.filter_active = true;
-        ms.filter = "llama".to_string();
+        ms.filter.active = true;
+        ms.filter.text = "llama".to_string();
         ms.clamp_selection();
     }
     terminal

@@ -50,8 +50,7 @@ pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
 pub use state::{
     AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection,
-    SkillModalView, SkillSelection, ToastLevel, TranscriptCache, UpgradeSelection,
-    UpgradeSelectionState, EFFORT_OPTIONS,
+    SkillModalView, SkillSelection, ToastLevel, TranscriptCache, UpgradeSelection, EFFORT_OPTIONS,
 };
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};

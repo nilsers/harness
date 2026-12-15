@@ -1,0 +1,48 @@
+//! Default system prompt construction: base prompt + AGENTS.md + components.
+
+use crate::components::ComponentRegistry;
+
+const BASE_PROMPT_BODY: &str = "\
+You have TWO tools:
+1. `bash` — for files, git, searching, builds, tests, and managing processes.
+2. `execute_code` — a persistent stateful Python 3 REPL (variables and imports survive across calls) for computation, data processing, structured transforms, and everything else.
+Prefer `bash` for shell/filesystem/process tasks and `execute_code` for Python logic and data work. Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) within a single `bash` tool call whenever possible, rather than issuing separate tool calls for each step. Never remove or override uncommitted work; stop and ask the user first. Do not add comments to code unless the user requests them. Summarize results clearly for the user. All output using ASD-STE100. Prefer glanceable lists instead of long sentences.
+
+## General Rules
+- Always use `rg` (ripgrep) for codebase search; fall back to `grep` only when `rg` is unavailable.
+- Always format git commit messages using Conventional Commits (e.g., `feat(tui): ...`, `fix(ui): ...`, `refactor(agent): ...`, `docs: ...`).
+- Make illegal states unrepresentable: prefer enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync.
+- Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with dead-code allow attributes.";
+
+pub fn build_default_prompt(workdir: &std::path::Path, read_agents_md: bool) -> String {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let mut prompt = format!(
+        "You are a capable, concise AI coding assistant running inside a terminal harness.\n\
+         Environment: OS={os}, ARCH={arch}, working_directory={workdir}.\n\
+         {BASE_PROMPT_BODY}",
+        workdir = workdir.display()
+    );
+    if read_agents_md {
+        append_agents_md(&mut prompt, workdir);
+    }
+    append_components(&mut prompt, workdir);
+    prompt
+}
+
+fn append_agents_md(prompt: &mut String, workdir: &std::path::Path) {
+    let Ok(agents_md) = std::fs::read_to_string(workdir.join("AGENTS.md")) else {
+        return;
+    };
+    let trimmed = agents_md.trim();
+    if !trimmed.is_empty() {
+        prompt.push_str(&format!("\n\n# AGENTS.md\n{trimmed}"));
+    }
+}
+
+fn append_components(prompt: &mut String, workdir: &std::path::Path) {
+    let components = ComponentRegistry::load(workdir);
+    if let Some(section) = components.format_prompt_section() {
+        prompt.push_str(&format!("\n\n{section}"));
+    }
+}

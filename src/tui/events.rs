@@ -6,14 +6,14 @@ use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ApprovalDecision, ExecutionMode};
 use crate::llm::LlmClient;
-use crate::session::TranscriptItem;
+use crate::session::{Session, TranscriptItem};
 use crate::tool::ToolKind;
 
 use super::clipboard::CopyTarget;
 use super::commands::{apply_model_switch_to_app, handle_slash_command, matching_slash_commands};
 use super::state::{
     ActiveGoal, AgentStatus, App, MouseSelection, PendingApproval, ScrollState, ToastLevel,
-    UpgradeSelection, UpgradeSelectionState,
+    UpgradeSelection,
 };
 use super::state::{SkillModalView, SkillSelection};
 
@@ -149,29 +149,8 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     }
 
     if app.session_selection.is_some() {
-        match handle_session_picker_key(&mut app.session_selection, key) {
-            SessionPickerAction::Resume(id) => {
-                if active_task.is_some() {
-                    app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
-                } else {
-                    load_selected_session(app, &id, agent).await;
-                }
-            }
-            SessionPickerAction::Rename { id, current_title } => {
-                app.rename_mode = Some(id);
-                app.input = if current_title == "Untitled session" {
-                    String::new()
-                } else {
-                    current_title
-                };
-                app.cursor = app.input.chars().count();
-            }
-            SessionPickerAction::Delete(id) => {
-                delete_selected_session(app, &id, false);
-                app.refresh_recent_sessions();
-            }
-            SessionPickerAction::None => {}
-        }
+        let action = handle_session_picker_key(&mut app.session_selection, key);
+        apply_session_picker_action(app, action, agent, active_task, false).await;
         return;
     }
 
@@ -180,29 +159,8 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             app.session_sidebar = None;
             return;
         }
-        match handle_session_picker_key(&mut app.session_sidebar, key) {
-            SessionPickerAction::Resume(id) => {
-                if active_task.is_some() {
-                    app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
-                } else {
-                    load_selected_session(app, &id, agent).await;
-                }
-            }
-            SessionPickerAction::Rename { id, current_title } => {
-                app.rename_mode = Some(id);
-                app.input = if current_title == "Untitled session" {
-                    String::new()
-                } else {
-                    current_title
-                };
-                app.cursor = app.input.chars().count();
-            }
-            SessionPickerAction::Delete(id) => {
-                delete_selected_session(app, &id, true);
-                app.refresh_recent_sessions();
-            }
-            SessionPickerAction::None => {}
-        }
+        let action = handle_session_picker_key(&mut app.session_sidebar, key);
+        apply_session_picker_action(app, action, agent, active_task, true).await;
         return;
     }
 
@@ -715,15 +673,15 @@ fn handle_model_picker_key(
 ) -> Option<String> {
     let sel = picker.as_mut()?;
 
-    if sel.filter_active {
+    if sel.filter.active {
         match key.code {
             KeyCode::Esc => {
-                sel.filter_active = false;
+                sel.filter.active = false;
                 sel.filter.clear();
                 sel.clamp_selection();
             }
             KeyCode::Enter => {
-                sel.filter_active = false;
+                sel.filter.active = false;
             }
             KeyCode::Backspace => {
                 sel.filter.pop();
@@ -739,7 +697,7 @@ fn handle_model_picker_key(
                 }
             }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                sel.filter.push(c);
+                sel.filter.push_char(c);
                 sel.selected_index = 0;
                 sel.scroll_offset = 0;
             }
@@ -761,7 +719,7 @@ fn handle_model_picker_key(
             None
         }
         KeyCode::Char('/') => {
-            sel.filter_active = true;
+            sel.filter.active = true;
             None
         }
         KeyCode::Enter => {
@@ -773,7 +731,7 @@ fn handle_model_picker_key(
             chosen
         }
         KeyCode::Esc => {
-            if !sel.filter.is_empty() {
+            if !sel.filter.text.is_empty() {
                 sel.filter.clear();
                 sel.clamp_selection();
             } else {
@@ -813,15 +771,15 @@ fn handle_session_picker_key(
         }
     }
 
-    if sel.filter_active {
+    if sel.filter.active {
         match key.code {
             KeyCode::Esc => {
-                sel.filter_active = false;
+                sel.filter.active = false;
                 sel.filter.clear();
                 sel.clamp_selection();
             }
             KeyCode::Enter => {
-                sel.filter_active = false;
+                sel.filter.active = false;
             }
             KeyCode::Backspace => {
                 sel.filter.pop();
@@ -837,7 +795,7 @@ fn handle_session_picker_key(
                 }
             }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                sel.filter.push(c);
+                sel.filter.push_char(c);
                 sel.selected_index = 0;
                 sel.scroll_offset = 0;
             }
@@ -861,7 +819,7 @@ fn handle_session_picker_key(
             SessionPickerAction::None
         }
         KeyCode::Char('/') => {
-            sel.filter_active = true;
+            sel.filter.active = true;
             SessionPickerAction::None
         }
         KeyCode::Char('r') => {
@@ -897,7 +855,7 @@ fn handle_session_picker_key(
                 .unwrap_or(SessionPickerAction::None)
         }
         KeyCode::Esc => {
-            if !sel.filter.is_empty() {
+            if !sel.filter.text.is_empty() {
                 sel.filter.clear();
                 sel.clamp_selection();
             } else {
@@ -906,6 +864,38 @@ fn handle_session_picker_key(
             SessionPickerAction::None
         }
         _ => SessionPickerAction::None,
+    }
+}
+
+async fn apply_session_picker_action<C: LlmClient + 'static>(
+    app: &mut App,
+    action: SessionPickerAction,
+    agent: &Arc<Mutex<Agent<C>>>,
+    active_task: &Option<JoinHandle<()>>,
+    is_sidebar: bool,
+) {
+    match action {
+        SessionPickerAction::Resume(id) => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+            } else {
+                load_selected_session(app, &id, agent).await;
+            }
+        }
+        SessionPickerAction::Rename { id, current_title } => {
+            app.rename_mode = Some(id);
+            app.input = if current_title == Session::DEFAULT_TITLE {
+                String::new()
+            } else {
+                current_title
+            };
+            app.cursor = app.input.chars().count();
+        }
+        SessionPickerAction::Delete(id) => {
+            delete_selected_session(app, &id, is_sidebar);
+            app.refresh_recent_sessions();
+        }
+        SessionPickerAction::None => {}
     }
 }
 
@@ -1325,15 +1315,15 @@ fn handle_skill_picker_key(
         None => return SkillPickerAction::None,
     };
 
-    if sel.filter_active {
+    if sel.filter.active {
         match key.code {
             KeyCode::Esc => {
-                sel.filter_active = false;
+                sel.filter.active = false;
                 sel.filter.clear();
                 sel.clamp_selection();
             }
             KeyCode::Enter => {
-                sel.filter_active = false;
+                sel.filter.active = false;
             }
             KeyCode::Backspace => {
                 sel.filter.pop();
@@ -1349,7 +1339,7 @@ fn handle_skill_picker_key(
                 }
             }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                sel.filter.push(c);
+                sel.filter.push_char(c);
                 sel.selected_index = 0;
                 sel.scroll_offset = 0;
             }
@@ -1375,7 +1365,7 @@ fn handle_skill_picker_key(
                     SkillPickerAction::None
                 }
                 KeyCode::Char('/') => {
-                    sel.filter_active = true;
+                    sel.filter.active = true;
                     SkillPickerAction::None
                 }
                 KeyCode::Char('r') => SkillPickerAction::Reload,
@@ -1394,7 +1384,7 @@ fn handle_skill_picker_key(
                         .unwrap_or(SkillPickerAction::None)
                 }
                 KeyCode::Esc => {
-                    if !sel.filter.is_empty() {
+                    if !sel.filter.text.is_empty() {
                         sel.filter.clear();
                         sel.clamp_selection();
                     } else {
@@ -1442,22 +1432,19 @@ fn handle_skill_picker_key(
 }
 
 fn handle_upgrade_selection_key(picker: &mut Option<UpgradeSelection>, key: KeyEvent) -> bool {
-    let sel = match picker.as_mut() {
-        Some(s) => s,
-        None => return false,
-    };
+    if picker.is_none() {
+        return false;
+    }
 
-    match sel.state {
-        UpgradeSelectionState::Available { .. } => match key.code {
-            KeyCode::Enter | KeyCode::Char('u') => {
-                *picker = None;
-                true
-            }
-            KeyCode::Esc => {
-                *picker = None;
-                false
-            }
-            _ => false,
-        },
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('u') => {
+            *picker = None;
+            true
+        }
+        KeyCode::Esc => {
+            *picker = None;
+            false
+        }
+        _ => false,
     }
 }

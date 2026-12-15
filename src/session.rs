@@ -75,11 +75,13 @@ pub struct SessionSummary {
 }
 
 impl Session {
+    pub const DEFAULT_TITLE: &'static str = "Untitled session";
+
     pub fn new(model: String, workdir: PathBuf) -> Self {
         let now = unix_now();
         Self {
             id: generate_session_id(now),
-            title: "Untitled session".to_string(),
+            title: Self::DEFAULT_TITLE.to_string(),
             created_at: now,
             updated_at: now,
             model,
@@ -92,7 +94,7 @@ impl Session {
     }
 
     pub fn set_title_from_prompt_if_default(&mut self, prompt: &str) {
-        if self.title == "Untitled session" {
+        if self.title == Self::DEFAULT_TITLE {
             let trimmed = prompt.trim().lines().next().unwrap_or("").trim();
             if !trimmed.is_empty() {
                 let mut title: String = trimmed.chars().take(60).collect();

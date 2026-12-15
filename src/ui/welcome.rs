@@ -121,7 +121,7 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
         )));
         for s in app.recent_sessions.iter().take(3) {
             let short = s.id.rsplit('-').next().unwrap_or(&s.id);
-            let title = if s.title == "Untitled session" {
+            let title = if s.title == crate::session::Session::DEFAULT_TITLE {
                 "(no title)"
             } else {
                 &s.title
