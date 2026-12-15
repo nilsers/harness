@@ -63,7 +63,7 @@ pub(super) fn append_status_lines(
             let preview = format_command_preview(cmd, 80);
             Line::from(vec![
                 Span::styled(
-                    format!("{spinner} {}{elapsed_suffix}: ", kind.name()),
+                    format!("{spinner} {}{elapsed_suffix}: ", kind.display_name()),
                     Style::default()
                         .fg(palette.magenta)
                         .add_modifier(Modifier::BOLD),

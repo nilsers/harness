@@ -19,7 +19,7 @@ use crate::model_limits::{resolve_default_budgets, ContextWindowSource, ModelBud
 use crate::prefs::PrefsStore;
 use crate::session::{unix_now, Session, SessionStore, SessionSummary, TranscriptItem};
 use crate::theme::{Palette, Theme};
-use crate::tool::ToolKind;
+use crate::tool::ToolRoute;
 use std::num::NonZeroUsize;
 
 #[derive(Debug, Clone)]
@@ -28,7 +28,7 @@ pub enum AgentStatus {
     Thinking,
     Streaming,
     AwaitingApproval,
-    Executing(ToolKind, String),
+    Executing(ToolRoute, String),
 }
 
 #[derive(Debug, Clone)]
@@ -72,7 +72,7 @@ impl MouseSelection {
 
 #[derive(Debug)]
 pub struct PendingApproval {
-    pub kind: ToolKind,
+    pub kind: ToolRoute,
     pub command: String,
     pub timeout_secs: u64,
     pub warning: Option<String>,
@@ -213,6 +213,7 @@ pub struct App {
     pub expanded_items: BTreeSet<usize>,
     pub queued_messages: VecDeque<String>,
     pub jobs_dir: Option<PathBuf>,
+    pub mcp: Option<Arc<crate::mcp::McpManager>>,
     pub active_jobs: usize,
     pub slash_selected: usize,
     pub status: AgentStatus,
@@ -317,6 +318,7 @@ impl App {
             expanded_items: BTreeSet::new(),
             queued_messages: VecDeque::new(),
             jobs_dir: None,
+            mcp: None,
             active_jobs: 0,
             slash_selected: 0,
             status: AgentStatus::Idle,
@@ -429,6 +431,13 @@ impl App {
     pub(super) fn mark_unread_if_manual(&mut self) {
         if matches!(self.scroll_state, ScrollState::Manual(_)) {
             self.unread_below = true;
+        }
+    }
+
+    pub async fn mcp_reports(&self) -> Vec<crate::mcp::McpServerReport> {
+        match &self.mcp {
+            Some(mgr) => mgr.server_details().await,
+            None => Vec::new(),
         }
     }
 

@@ -5,7 +5,7 @@ use tokio::sync::oneshot;
 
 use crate::agent::ExecutionMode;
 use crate::theme::{Palette, Theme};
-use crate::tool::{ToolKind, ToolOutput};
+use crate::tool::{ToolKind, ToolOutput, ToolRoute};
 use crate::tui::{AgentStatus, App, MouseSelection, PendingApproval, ScrollState, TranscriptItem};
 
 use super::render;
@@ -35,7 +35,7 @@ fn renders_idle_transcript_and_tool_output() {
     app.transcript
         .push(TranscriptItem::User("echo hi".to_string()));
     app.transcript.push(TranscriptItem::ToolResult {
-        kind: ToolKind::ExecuteCode,
+        kind: ToolRoute::Builtin(ToolKind::ExecuteCode),
         command: "echo hi".to_string(),
         output: ToolOutput {
             exit_code: Some(0),
@@ -100,7 +100,7 @@ fn renders_approval_modal_when_pending() {
     let (tx, _rx) = oneshot::channel();
     app.status = AgentStatus::AwaitingApproval;
     app.pending_approval = Some(PendingApproval {
-        kind: ToolKind::Bash,
+        kind: ToolRoute::Builtin(ToolKind::Bash),
         command: "rm -rf /tmp/demo".to_string(),
         timeout_secs: 30,
         warning: Some("Destructive recursive delete (`rm -rf`) detected".to_string()),
@@ -311,7 +311,7 @@ fn uses_only_terminal_theme_colors() {
         "# Heading\n\nUse `inline()` and:\n```rust\nfn main() {}\n```\n> quote\n".to_string(),
     ));
     app.transcript.push(TranscriptItem::ToolResult {
-        kind: ToolKind::Bash,
+        kind: ToolRoute::Builtin(ToolKind::Bash),
         command: "echo hi".to_string(),
         output: ToolOutput {
             exit_code: Some(0),
@@ -488,7 +488,7 @@ fn renders_executing_status_in_conversation_with_utf8_preview() {
         Theme::Ansi,
     );
     app.status = AgentStatus::Executing(
-        ToolKind::Bash,
+        ToolRoute::Builtin(ToolKind::Bash),
         "echo 'héllo 世界'\necho second_line".to_string(),
     );
 
@@ -553,7 +553,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
         .collect::<Vec<_>>()
         .join("\n");
     app.transcript.push(TranscriptItem::ToolResult {
-        kind: ToolKind::Bash,
+        kind: ToolRoute::Builtin(ToolKind::Bash),
         command: "seq 20".to_string(),
         output: ToolOutput {
             exit_code: Some(0),
@@ -1041,7 +1041,8 @@ fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
     });
     app.toggle_item_expanded(0);
     app.show_toast("Copied selection", crate::tui::ToastLevel::Success);
-    app.status = AgentStatus::Executing(ToolKind::Bash, "cargo test".to_string());
+    app.status =
+        AgentStatus::Executing(ToolRoute::Builtin(ToolKind::Bash), "cargo test".to_string());
     app.push_live_tool_chunk("running 3 tests\ntest alpha ... ok\n");
 
     let mut terminal = Terminal::new(TestBackend::new(90, 22)).unwrap();
@@ -1242,7 +1243,7 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
         Theme::Ansi,
     );
     app.transcript.push(TranscriptItem::ToolResult {
-        kind: ToolKind::Bash,
+        kind: ToolRoute::Builtin(ToolKind::Bash),
         command: "cargo test 2>&1".to_string(),
         output: ToolOutput {
             exit_code: Some(0),
@@ -1326,7 +1327,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
         Theme::Ansi,
     );
     app.transcript.push(TranscriptItem::ToolResult {
-        kind: ToolKind::Bash,
+        kind: ToolRoute::Builtin(ToolKind::Bash),
         command: "sed -n '1,60p' src/main.rs".to_string(),
         output: ToolOutput {
             exit_code: Some(0),
@@ -1408,7 +1409,7 @@ fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
         Theme::Ansi,
     );
     app.transcript.push(TranscriptItem::ToolResult {
-        kind: ToolKind::Bash,
+        kind: ToolRoute::Builtin(ToolKind::Bash),
         command: "cd /Users/dev/workspace/harness && git diff src/theme.rs".to_string(),
         output: ToolOutput {
             exit_code: Some(0),

@@ -867,3 +867,124 @@ async fn rolling_summary_survives_repeated_compactions() {
         "summary request should merge prior state"
     );
 }
+
+fn mcp_tool_response(
+    call_id: &str,
+    name: &str,
+    total_tokens: u64,
+) -> Result<ChatCompletionResponse> {
+    Ok(ChatCompletionResponse {
+        choices: vec![Choice {
+            message: Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: call_id.to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: name.to_string(),
+                        arguments: serde_json::json!({ "text": "ping" }).to_string(),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+        }],
+        usage: Some(Usage {
+            prompt_tokens: total_tokens.saturating_sub(20),
+            completion_tokens: 20.min(total_tokens),
+            total_tokens,
+            completion_tokens_details: None,
+        }),
+    })
+}
+
+#[tokio::test]
+async fn mcp_tool_call_routes_to_manager_and_replies() {
+    use crate::mcp::{config::McpServerConfig, McpManager};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("harness_mcp_agent_test_{}_{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("server.py");
+    std::fs::write(
+        &script,
+        r#"import sys, json
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    rid = req.get("id")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake", "version": "0.0.1"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo", "description": "Echo text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}}
+    elif method == "tools/call":
+        args = req.get("params", {}).get("arguments", {})
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "echo:" + str(args.get("text", ""))}], "isError": False}}
+    elif rid is not None:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+
+    let cfg_server = McpServerConfig {
+        name: "fake".to_string(),
+        spec: crate::mcp::config::McpServerSpec::Stdio {
+            command: python,
+            args: vec![script.to_str().unwrap().to_string()],
+            env: Default::default(),
+        },
+        timeout_secs: 5,
+        requires_approval: false,
+        read_only: false,
+    };
+    let manager = std::sync::Arc::new(McpManager::from_configs(vec![cfg_server]).await);
+    assert_eq!(manager.tool_definitions().await.len(), 1);
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        mcp_tool_response("call_mcp_1", "mcp_fake_echo", 300),
+        text_response("Echo done.", 200),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(1_000_000);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode).with_mcp_manager(manager);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn("Call the MCP echo tool", tx).await;
+    let events = drain_events(&mut rx);
+
+    let result = events.iter().find_map(|e| match e {
+        AgentEvent::ToolResult { kind, output, .. } => Some((kind.clone(), output.stdout.clone())),
+        _ => None,
+    });
+    let (kind, stdout) = result.expect("expected MCP tool result event");
+    assert!(matches!(kind, crate::tool::ToolRoute::Mcp { .. }));
+    assert_eq!(stdout, "echo:ping");
+
+    let final_msg = events.iter().find_map(|e| match e {
+        AgentEvent::AssistantMessage(s) => Some(s.as_str()),
+        _ => None,
+    });
+    assert_eq!(final_msg, Some("Echo done."));
+
+    let requests = client.seen_requests();
+    let last = requests.last().expect("requests recorded");
+    assert!(last
+        .iter()
+        .any(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("call_mcp_1")));
+    agent.mcp_shutdown_for_test().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

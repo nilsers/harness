@@ -12,7 +12,7 @@ use crate::agent::ExecutionMode;
 use crate::config::{Config, ReasoningEffort, DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL};
 use crate::debug_log;
 use crate::theme::Theme;
-use crate::tool::ToolKind;
+use crate::tool::ToolRoute;
 
 const HERDR_SOURCE: &str = "harness";
 const HERDR_AGENT: &str = "harness";
@@ -251,7 +251,7 @@ pub fn is_valid_resume_argv(argv: &[String]) -> bool {
     true
 }
 
-pub fn format_approval_message(kind: ToolKind, command: &str) -> String {
+pub fn format_approval_message(kind: ToolRoute, command: &str) -> String {
     let first_line = command
         .lines()
         .map(str::trim)
@@ -263,9 +263,9 @@ pub fn format_approval_message(kind: ToolKind, command: &str) -> String {
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
-        return format!("Approval required for {}", kind.name());
+        return format!("Approval required for {}", kind.display_name());
     }
-    let prefix = format!("Approval required for {}: ", kind.name());
+    let prefix = format!("Approval required for {}: ", kind.display_name());
     let budget = MAX_MESSAGE_CHARS.saturating_sub(prefix.chars().count());
     let snippet = if trimmed.chars().count() > budget {
         let mut s: String = trimmed.chars().take(budget.saturating_sub(1)).collect();
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn format_approval_message_sanitizes_and_truncates_utf8() {
         let cmd = format!("echo\t{}", "🚀".repeat(200));
-        let msg = format_approval_message(ToolKind::Bash, &cmd);
+        let msg = format_approval_message(ToolRoute::Builtin(crate::tool::ToolKind::Bash), &cmd);
         assert!(msg.starts_with("Approval required for bash: echo "));
         assert!(msg.ends_with('…'));
         assert!(msg.chars().count() <= MAX_MESSAGE_CHARS);
@@ -684,9 +684,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let log_path = dir.join("calls.log");
         let mock_bin = dir.join("mock-herdr");
+        let started_path = dir.join("calls.started");
         let script = format!(
-            "#!/bin/sh\nsleep 0.15\nprintf '%s\\n' \"$*\" >> '{}'\n",
-            log_path.display()
+            "#!/bin/sh\nprintf 'x' >> '{started}'\nsleep 0.15\nprintf '%s\\n' \"$*\" >> '{log}'\n",
+            log = log_path.display(),
+            started = started_path.display()
         );
         std::fs::write(&mock_bin, script).unwrap();
         let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
@@ -698,8 +700,17 @@ mod tests {
             HerdrReporter::with_env(env, Duration::from_secs(2), Duration::from_secs(2));
 
         reporter.report(HerdrSnapshot::state_only(HerdrState::Idle));
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        // Rapidly queue multiple transitions while the first report is sleeping.
+        // Wait until the first mock command starts (it touches calls.started
+        // before sleeping), then queue transitions so the worker coalesces
+        // them into a single final report.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !started_path.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "mock herdr never started the first report"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         reporter.report(HerdrSnapshot::state_only(HerdrState::Working));
         reporter.report(HerdrSnapshot::state_only(HerdrState::Blocked {
             message: Some("wait".to_string()),

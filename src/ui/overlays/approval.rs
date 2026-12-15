@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::theme::Palette;
-use crate::tool::ToolKind;
+use crate::tool::{ToolKind, ToolRoute};
 
 use super::shared::{centered_rect, render_vertical_scrollbar};
 use crate::ui::badge_style;
@@ -16,7 +16,7 @@ use crate::ui::badge_style;
 pub(in crate::ui) fn render_approval_modal(
     frame: &mut Frame,
     area: Rect,
-    kind: ToolKind,
+    kind: ToolRoute,
     command: &str,
     timeout_secs: u64,
     warning: Option<&str>,
@@ -39,7 +39,7 @@ pub(in crate::ui) fn render_approval_modal(
                 .fg(border_color)
                 .add_modifier(Modifier::BOLD),
         )
-        .title(format!(" Approve {}? ", kind.name()));
+        .title(format!(" Approve {}? ", kind.display_name()));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -49,8 +49,9 @@ pub(in crate::ui) fn render_approval_modal(
         .split(inner);
 
     let action_desc = match kind {
-        ToolKind::Bash => "execute a bash command",
-        ToolKind::ExecuteCode => "execute Python code",
+        ToolRoute::Builtin(ToolKind::Bash) => "execute a bash command",
+        ToolRoute::Builtin(ToolKind::ExecuteCode) => "execute Python code",
+        ToolRoute::Mcp { .. } => "call an MCP tool",
     };
     let mut lines = Vec::new();
     if let Some(job_timeout) = background {
@@ -81,8 +82,9 @@ pub(in crate::ui) fn render_approval_modal(
     lines.push(Line::raw(""));
     for l in command.lines() {
         let prefix = match kind {
-            ToolKind::Bash => "  $ ",
-            ToolKind::ExecuteCode => "  ",
+            ToolRoute::Builtin(ToolKind::Bash) => "  $ ",
+            ToolRoute::Builtin(ToolKind::ExecuteCode) => "  ",
+            ToolRoute::Mcp { .. } => "  ",
         };
         lines.push(Line::from(Span::styled(
             format!("{prefix}{l}"),

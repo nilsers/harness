@@ -56,6 +56,7 @@ pub use state::{
 pub use state::{MouseSelection, PendingApproval};
 
 pub struct TuiOptions {
+    pub mcp: Arc<crate::mcp::McpManager>,
     pub model: String,
     pub workdir: PathBuf,
     pub workdir_display: String,
@@ -130,7 +131,12 @@ fn install_panic_hook() {
     }));
 }
 
-pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> Result<()> {
+pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
+    let exit_code = run_inner(agent, opts).await;
+    exit_code
+}
+
+async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
     install_panic_hook();
     let mut guard = TerminalGuard::enter()?;
     let mut app = App::new(
@@ -144,6 +150,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     app.icon_mode = opts.icon_mode;
     app.agent_snapshot = Some(agent.messages_snapshot());
     app.jobs_dir = Some(agent.jobs_dir());
+    app.mcp = Some(opts.mcp);
     app.reasoning_effort = agent.reasoning_effort();
     app.system_prompt_tokens = agent.system_prompt_tokens();
     app.system_prompt_text = agent.system_prompt_text().to_string();
@@ -383,7 +390,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
         herdr.release().await;
     }
 
-    Ok(())
+    Ok(0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -398,7 +405,7 @@ fn sync_terminal_integrations<W: Write>(
     workdir: &Path,
 ) {
     let (herdr_state, osc_state) = if let Some(ref approval) = app.pending_approval {
-        let msg = format_approval_message(approval.kind, &approval.command);
+        let msg = format_approval_message(approval.kind.clone(), &approval.command);
         (
             HerdrState::Blocked {
                 message: Some(msg.clone()),

@@ -3,7 +3,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::session::TranscriptItem;
-use crate::tool::ToolKind;
+use crate::tool::{ToolKind, ToolRoute};
 
 use super::state::{App, ToastLevel};
 
@@ -107,17 +107,21 @@ impl App {
                             ..
                         } => {
                             let lang = match kind {
-                                ToolKind::Bash => "bash",
-                                ToolKind::ExecuteCode => "python",
+                                ToolRoute::Builtin(ToolKind::Bash) => "bash",
+                                ToolRoute::Builtin(ToolKind::ExecuteCode) => "python",
+                                ToolRoute::Mcp { .. } => "json",
                             };
                             out.push_str(&format!(
                                 "{}:\n```{lang}\n{command}\n```\n{}\n",
-                                kind.name(),
+                                kind.display_name(),
                                 output.format_for_llm()
                             ));
                         }
                         TranscriptItem::ToolDeclined { kind, command } => {
-                            out.push_str(&format!("{} (declined):\n{command}\n\n", kind.name()));
+                            out.push_str(&format!(
+                                "{} (declined):\n{command}\n\n",
+                                kind.display_name()
+                            ));
                         }
                         TranscriptItem::ToolBlocked {
                             kind,
@@ -126,7 +130,7 @@ impl App {
                         } => {
                             out.push_str(&format!(
                                 "{} (blocked in Plan Mode):\n{command}\nReason: {reason}\n\n",
-                                kind.name()
+                                kind.display_name()
                             ));
                         }
                         TranscriptItem::Error(e) => out.push_str(&format!("Error:\n{e}\n\n")),

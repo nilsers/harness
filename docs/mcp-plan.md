@@ -1,6 +1,6 @@
 # Plan: MCP (Model Context Protocol) Support for harness
 
-Status: proposed
+Status: implemented
 Scope: add support for MCP servers as dynamic tools alongside `bash` and `execute_code`.
 
 Current-code context: tools are a fixed enum (`ToolKind::Bash`/`ExecuteCode`) in

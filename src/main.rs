@@ -9,6 +9,7 @@ mod headless;
 mod herdr;
 mod llm;
 mod markdown;
+mod mcp;
 mod model_limits;
 mod osc;
 mod plan;
@@ -241,7 +242,23 @@ async fn main() -> Result<()> {
     if !discovered_entries.is_empty() {
         client.seed_reported_context_windows(&discovered_entries);
     }
-    let mut agent = Agent::new(client, &config, mode);
+    let mcp_manager = match crate::mcp::McpManager::from_config(
+        &workdir,
+        config.mcp_config.as_deref(),
+        config.mcp_servers.as_deref(),
+    )
+    .await
+    {
+        Ok(mgr) => Arc::new(mgr),
+        Err(err) => {
+            debug_log::log(
+                "mcp.config",
+                &format!("failed to load MCP configs: {err:#}"),
+            );
+            Arc::new(crate::mcp::McpManager::empty())
+        }
+    };
+    let mut agent = Agent::new(client, &config, mode).with_mcp_manager(Arc::clone(&mcp_manager));
     if !saved_prefs.context_windows_by_model.is_empty() {
         agent.seed_context_window_prefs(saved_prefs.context_windows_by_model.clone());
     }
@@ -288,6 +305,7 @@ async fn main() -> Result<()> {
             },
         )
         .await;
+        mcp_manager.shutdown().await;
         if exit_code != 0 {
             std::process::exit(exit_code);
         }
@@ -300,6 +318,7 @@ async fn main() -> Result<()> {
     tui::run(
         agent,
         tui::TuiOptions {
+            mcp: Arc::clone(&mcp_manager),
             model,
             workdir,
             workdir_display,
@@ -318,5 +337,7 @@ async fn main() -> Result<()> {
             herdr_resume_defaults,
         },
     )
-    .await
+    .await?;
+    mcp_manager.shutdown().await;
+    Ok(())
 }

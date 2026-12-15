@@ -128,7 +128,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         render_approval_modal(
             frame,
             area,
-            approval.kind,
+            approval.kind.clone(),
             &approval.command,
             approval.timeout_secs,
             approval.warning.as_deref(),

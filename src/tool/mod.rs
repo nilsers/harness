@@ -59,6 +59,34 @@ pub enum ToolKind {
     ExecuteCode,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolRoute {
+    Builtin(ToolKind),
+    Mcp { server: String, tool: String },
+}
+
+impl Default for ToolRoute {
+    fn default() -> Self {
+        ToolRoute::Builtin(ToolKind::default())
+    }
+}
+
+impl ToolRoute {
+    pub fn display_name(&self) -> String {
+        match self {
+            ToolRoute::Builtin(kind) => kind.name().to_string(),
+            ToolRoute::Mcp { server, tool } => format!("mcp_{server}_{tool}"),
+        }
+    }
+
+    pub fn builtin_kind(&self) -> Option<ToolKind> {
+        match self {
+            ToolRoute::Builtin(kind) => Some(*kind),
+            ToolRoute::Mcp { .. } => None,
+        }
+    }
+}
+
 impl ToolKind {
     pub fn name(self) -> &'static str {
         match self {

@@ -216,6 +216,14 @@ pub struct Config {
     /// Disable the background startup check for newer releases
     #[arg(long, env = "HARNESS_NO_UPDATE_CHECK", default_value_t = false)]
     pub no_update_check: bool,
+
+    /// Path to an MCP server config file (overrides ~/.harness/mcp.json and .harness/mcp.json)
+    #[arg(long, env = "HARNESS_MCP_CONFIG")]
+    pub mcp_config: Option<PathBuf>,
+
+    /// Comma-separated list of MCP server names to enable (default: all configured)
+    #[arg(long, env = "HARNESS_MCP")]
+    pub mcp_servers: Option<String>,
 }
 
 impl Config {
@@ -350,6 +358,8 @@ mod tests {
         let cfg = Config {
             command: None,
             mlx: false,
+            mcp_config: None,
+            mcp_servers: None,
             api_key: None,
             base_url: Some("http://localhost:8080/v1".to_string()),
             model: Some("test-model".to_string()),

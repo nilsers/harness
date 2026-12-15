@@ -14,8 +14,8 @@ use crate::llm::{LlmClient, Message, StreamChunk};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
 use crate::tool::{
-    execute_bash_with_options, jobs, tool_definitions, truncate_output, BashArgs, BashExecOptions,
-    ExecuteCodeArgs, ToolKind, ToolOutput, BASH_TOOL_NAME, PYTHON_TOOL_NAME,
+    execute_bash_with_options, jobs, truncate_output, BashArgs, BashExecOptions, ExecuteCodeArgs,
+    ToolKind, ToolOutput, ToolRoute, BASH_TOOL_NAME, MAX_TIMEOUT_SECS, PYTHON_TOOL_NAME,
 };
 
 use super::compaction::{
@@ -64,7 +64,7 @@ impl<C: LlmClient> Agent<C> {
 
     async fn request_approval(
         &self,
-        kind: ToolKind,
+        kind: ToolRoute,
         payload: &str,
         timeout_secs: u64,
         warning: Option<String>,
@@ -73,7 +73,7 @@ impl<C: LlmClient> Agent<C> {
     ) -> ApprovalOutcome {
         let (reply_tx, reply_rx) = oneshot::channel();
         let _ = events.send(AgentEvent::RequestApproval {
-            kind,
+            kind: kind.clone(),
             command: payload.to_string(),
             timeout_secs,
             warning,
@@ -89,7 +89,7 @@ impl<C: LlmClient> Agent<C> {
             }
             Ok(ApprovalDecision::Decline) => {
                 let _ = events.send(AgentEvent::ToolDeclined {
-                    kind,
+                    kind: kind.clone(),
                     command: payload.to_string(),
                 });
                 ApprovalOutcome::Declined
@@ -98,15 +98,138 @@ impl<C: LlmClient> Agent<C> {
         }
     }
 
-    async fn execute_tool_call(
+    async fn execute_mcp_tool_call(
+        &mut self,
+        route: &ToolRoute,
+        args_json: &str,
+        timeout: u64,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> (String, bool) {
+        let ToolRoute::Mcp { server, tool } = route else {
+            return (
+                "Error: internal routing error for MCP tool call.".to_string(),
+                true,
+            );
+        };
+        let _ = events.send(AgentEvent::Executing {
+            kind: route.clone(),
+            command: args_json.to_string(),
+        });
+        debug_log::log_block(
+            "tool.exec",
+            &format!("kind=mcp timeout={timeout}s server={server} tool={tool}"),
+            args_json,
+        );
+        let started = Instant::now();
+        let parsed_args: serde_json::Value = match serde_json::from_str(args_json) {
+            Ok(v) => v,
+            Err(err) => {
+                let err_text = format!("Error: invalid MCP arguments JSON: {err}");
+                let _ = events.send(AgentEvent::ToolResult {
+                    kind: route.clone(),
+                    command: args_json.to_string(),
+                    output: ToolOutput {
+                        exit_code: None,
+                        timed_out: false,
+                        stdout: String::new(),
+                        stderr: err_text.clone(),
+                    },
+                    summary: None,
+                });
+                return (err_text, true);
+            }
+        };
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout.min(MAX_TIMEOUT_SECS)),
+            self.mcp.call(&route.display_name(), parsed_args),
+        )
+        .await;
+        match output {
+            Ok(Ok(result)) => {
+                let failed = result.is_error;
+                let formatted = if result.text.is_empty() {
+                    "(no output)".to_string()
+                } else {
+                    result.text.clone()
+                };
+                debug_log::log(
+                    "tool.result",
+                    &format!(
+                        "kind=mcp elapsed={}ms server={server} tool={tool} is_error={failed} llm_text={}B",
+                        started.elapsed().as_millis(),
+                        formatted.len()
+                    ),
+                );
+                if debug_log::is_enabled() {
+                    debug_log::log_block("tool.raw_stdout", &route.display_name(), &result.text);
+                }
+                let _ = events.send(AgentEvent::ToolResult {
+                    kind: route.clone(),
+                    command: args_json.to_string(),
+                    output: ToolOutput {
+                        exit_code: Some(if failed { 1 } else { 0 }),
+                        timed_out: false,
+                        stdout: result.text.clone(),
+                        stderr: String::new(),
+                    },
+                    summary: None,
+                });
+                (formatted, failed)
+            }
+            Ok(Err(err)) => {
+                let err_text = format!("Error: {err:#}");
+                debug_log::log(
+                    "tool.error",
+                    &format!(
+                        "kind=mcp elapsed={}ms server={server} tool={tool} err={err_text}",
+                        started.elapsed().as_millis()
+                    ),
+                );
+                let _ = events.send(AgentEvent::ToolResult {
+                    kind: route.clone(),
+                    command: args_json.to_string(),
+                    output: ToolOutput {
+                        exit_code: None,
+                        timed_out: false,
+                        stdout: String::new(),
+                        stderr: err_text.clone(),
+                    },
+                    summary: None,
+                });
+                (err_text, true)
+            }
+            Err(_) => {
+                let err_text = format!(
+                    "Error: MCP tool call '{}' timed out after {timeout}s",
+                    route.display_name()
+                );
+                debug_log::log("tool.error", &format!("kind=mcp {err_text}"));
+                let _ = events.send(AgentEvent::ToolResult {
+                    kind: route.clone(),
+                    command: args_json.to_string(),
+                    output: ToolOutput {
+                        exit_code: None,
+                        timed_out: true,
+                        stdout: String::new(),
+                        stderr: err_text.clone(),
+                    },
+                    summary: None,
+                });
+                (err_text, true)
+            }
+        }
+    }
+
+    async fn execute_builtin_tool_call(
         &mut self,
         kind: ToolKind,
         payload: &str,
         timeout: u64,
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> (String, bool) {
+        let route = ToolRoute::Builtin(kind);
         let _ = events.send(AgentEvent::Executing {
-            kind,
+            kind: route.clone(),
             command: payload.to_string(),
         });
         let started = Instant::now();
@@ -208,7 +331,7 @@ impl<C: LlmClient> Agent<C> {
                     tool_output
                 };
                 let _ = events.send(AgentEvent::ToolResult {
-                    kind,
+                    kind: ToolRoute::Builtin(kind),
                     command: payload.to_string(),
                     output: ui_output,
                     summary,
@@ -226,7 +349,7 @@ impl<C: LlmClient> Agent<C> {
                     ),
                 );
                 let _ = events.send(AgentEvent::ToolResult {
-                    kind,
+                    kind: route.clone(),
                     command: payload.to_string(),
                     output: ToolOutput {
                         exit_code: None,
@@ -237,6 +360,25 @@ impl<C: LlmClient> Agent<C> {
                     summary: None,
                 });
                 (err_text, true)
+            }
+        }
+    }
+
+    async fn execute_tool_call(
+        &mut self,
+        route: ToolRoute,
+        payload: &str,
+        timeout: u64,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> (String, bool) {
+        match route {
+            ToolRoute::Builtin(kind) => {
+                self.execute_builtin_tool_call(kind, payload, timeout, events)
+                    .await
+            }
+            ToolRoute::Mcp { .. } => {
+                self.execute_mcp_tool_call(&route, payload, timeout, events)
+                    .await
             }
         }
     }
@@ -291,7 +433,7 @@ impl<C: LlmClient> Agent<C> {
             ),
             user_input,
         );
-        let tools = tool_definitions();
+        let tools = self.all_tool_definitions().await;
         let user_msg = Message::user(user_input);
         let user_msg_tokens = estimate_message_tokens(&user_msg);
         self.messages.push(user_msg);
@@ -486,7 +628,7 @@ impl<C: LlmClient> Agent<C> {
                     continue;
                 }
 
-                let Some(kind) = ToolKind::from_name(&call.function.name) else {
+                let Some(route) = self.resolve_tool_route(&call.function.name) else {
                     let mut msg = format!(
                         "Error: Unknown tool '{}'. Available tools: '{}' and '{}'.",
                         call.function.name, BASH_TOOL_NAME, PYTHON_TOOL_NAME
@@ -498,6 +640,85 @@ impl<C: LlmClient> Agent<C> {
                         &mut doom_loop_reason,
                     );
                     self.push_tool_message(call.id, msg);
+                    continue;
+                };
+
+                let Some(kind) = route.builtin_kind() else {
+                    let route_name = route.display_name();
+                    if self.mode.is_plan() {
+                        let mut msg = format!(
+                            "Blocked in Plan Mode: MCP tool '{route_name}' is not available in read-only Plan Mode."
+                        );
+                        apply_loop_action(
+                            loop_detector.record(&route_name, &call.function.arguments, true),
+                            &mut msg,
+                            events,
+                            &mut doom_loop_reason,
+                        );
+                        self.push_tool_message(call.id, msg);
+                        continue;
+                    }
+
+                    let risk_warning = if !self.mode.is_auto() {
+                        Some(format!(
+                            "MCP tool '{route_name}' executes external server logic."
+                        ))
+                    } else {
+                        None
+                    };
+                    let needs_approval = risk_warning.is_some();
+                    if needs_approval {
+                        debug_log::log(
+                            "guardrail.approval",
+                            &format!(
+                                "requesting approval kind={route_name} risk={risk_warning:?} cmd={}",
+                                call.function.arguments
+                            ),
+                        );
+                        let mcp_timeout = self.mcp_call_timeout(&route);
+                        match self
+                            .request_approval(
+                                route.clone(),
+                                &call.function.arguments,
+                                mcp_timeout,
+                                risk_warning,
+                                None,
+                                events,
+                            )
+                            .await
+                        {
+                            ApprovalOutcome::Proceed => {
+                                debug_log::log("guardrail.approval", "decision=approve");
+                            }
+                            ApprovalOutcome::Declined => {
+                                debug_log::log("guardrail.approval", "decision=decline");
+                                self.push_tool_message(
+                                    call.id,
+                                    "Execution declined by user.".to_string(),
+                                );
+                                continue;
+                            }
+                            ApprovalOutcome::Aborted => {
+                                debug_log::log("guardrail.approval", "decision=abort");
+                                return TurnOutcome::Aborted(
+                                    "Execution cancelled by user.".to_string(),
+                                );
+                            }
+                        }
+                    }
+
+                    let mcp_timeout = self.mcp_call_timeout(&route);
+                    let (mut formatted, failed) = self
+                        .execute_tool_call(route, &call.function.arguments, mcp_timeout, events)
+                        .await;
+                    tools_used_this_round = true;
+                    apply_loop_action(
+                        loop_detector.record(&route_name, &call.function.arguments, failed),
+                        &mut formatted,
+                        events,
+                        &mut doom_loop_reason,
+                    );
+                    self.push_tool_message(call.id, formatted);
                     continue;
                 };
 
@@ -558,7 +779,7 @@ impl<C: LlmClient> Agent<C> {
                         );
                         match self
                             .request_approval(
-                                kind,
+                                ToolRoute::Builtin(kind),
                                 &payload,
                                 job_timeout,
                                 risk_warning,
@@ -599,7 +820,7 @@ impl<C: LlmClient> Agent<C> {
                                 spawned.id
                             );
                             let _ = events.send(AgentEvent::Executing {
-                                kind,
+                                kind: ToolRoute::Builtin(kind),
                                 command: format!("[background] {payload}"),
                             });
                             self.push_tool_message(call.id, out);
@@ -630,7 +851,12 @@ impl<C: LlmClient> Agent<C> {
                     match decision {
                         PlanModeDecision::AllowReadOnly => {
                             let (mut formatted, failed) = self
-                                .execute_tool_call(kind, &payload, timeout, events)
+                                .execute_tool_call(
+                                    ToolRoute::Builtin(kind),
+                                    &payload,
+                                    timeout,
+                                    events,
+                                )
                                 .await;
                             apply_loop_action(
                                 loop_detector.record(kind.name(), &payload, failed),
@@ -652,7 +878,7 @@ impl<C: LlmClient> Agent<C> {
                                 ),
                             );
                             let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
-                                kind,
+                                kind: ToolRoute::Builtin(kind),
                                 command: payload.clone(),
                                 reason: reason.clone(),
                             });
@@ -686,7 +912,14 @@ impl<C: LlmClient> Agent<C> {
                         ),
                     );
                     match self
-                        .request_approval(kind, &payload, timeout, risk_warning, None, events)
+                        .request_approval(
+                            ToolRoute::Builtin(kind),
+                            &payload,
+                            timeout,
+                            risk_warning,
+                            None,
+                            events,
+                        )
                         .await
                     {
                         ApprovalOutcome::Proceed => {
@@ -710,7 +943,7 @@ impl<C: LlmClient> Agent<C> {
                 }
 
                 let (mut formatted, failed) = self
-                    .execute_tool_call(kind, &payload, timeout, events)
+                    .execute_tool_call(ToolRoute::Builtin(kind), &payload, timeout, events)
                     .await;
                 tools_used_this_round = true;
                 let record = if kind == ToolKind::Bash {

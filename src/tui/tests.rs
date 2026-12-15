@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use crate::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
 use crate::config::Config;
 use crate::theme::Theme;
-use crate::tool::{ToolKind, ToolOutput};
+use crate::tool::{ToolKind, ToolOutput, ToolRoute};
 
 use super::events::{handle_agent_event, is_complete_slash_command};
 use super::{App, CopyTarget, MouseSelection, ScrollState, TranscriptItem};
@@ -54,7 +54,7 @@ fn extracts_last_assistant_tool_and_full_transcript() {
     app.transcript
         .push(TranscriptItem::User("run 2+2".to_string()));
     app.transcript.push(TranscriptItem::ToolResult {
-        kind: ToolKind::ExecuteCode,
+        kind: ToolRoute::Builtin(ToolKind::ExecuteCode),
         command: "print(4)".to_string(),
         output: ToolOutput {
             exit_code: Some(0),
@@ -137,7 +137,7 @@ fn manual_scroll_is_preserved_across_agent_events() {
     handle_agent_event(
         &mut app,
         AgentEvent::Executing {
-            kind: ToolKind::Bash,
+            kind: ToolRoute::Builtin(ToolKind::Bash),
             command: "echo hi".to_string(),
         },
         &mut active_task,
@@ -145,7 +145,7 @@ fn manual_scroll_is_preserved_across_agent_events() {
     handle_agent_event(
         &mut app,
         AgentEvent::ToolResult {
-            kind: ToolKind::Bash,
+            kind: ToolRoute::Builtin(ToolKind::Bash),
             command: "echo hi".to_string(),
             output: ToolOutput {
                 exit_code: Some(0),

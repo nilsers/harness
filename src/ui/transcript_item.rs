@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use crate::markdown::{highlight_diff_line, render_markdown, IconMode};
 use crate::session::format_hhmm;
 use crate::theme::Palette;
-use crate::tool::ToolKind;
+use crate::tool::{ToolKind, ToolRoute};
 use crate::tui::TranscriptItem;
 
 use super::format::{format_duration_ms, suggest_error_remediation, truncate_preview};
@@ -114,7 +114,7 @@ pub(super) fn append_transcript_item(
             let band_style = Style::default().bg(tool_bg);
             let width = (transcript_width as usize).max(1);
             let pad_line = Line::from(Span::styled("\u{00A0}", band_style)).style(band_style);
-            let headline = parse_tool_headline(*kind, command);
+            let headline = parse_tool_headline(kind.clone(), command);
 
             let (status_text, status_fg) = if output.timed_out {
                 ("TIMED OUT".to_string(), palette.red)
@@ -323,16 +323,16 @@ pub(super) fn append_transcript_item(
         TranscriptItem::ToolDeclined { kind, command } => {
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{} ", kind.name()),
+                    format!("{} ", kind.display_name()),
                     Style::default()
                         .fg(palette.yellow)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(" DECLINED ", badge_style(palette.yellow)),
             ]));
-            let prefix = match kind {
-                ToolKind::Bash => "  $ ",
-                ToolKind::ExecuteCode => "  >>> ",
+            let prefix = match kind.builtin_kind() {
+                Some(ToolKind::Bash) | None => "  $ ",
+                Some(ToolKind::ExecuteCode) => "  >>> ",
             };
             lines.push(Line::from(Span::styled(
                 format!("{prefix}{command}"),
@@ -347,16 +347,16 @@ pub(super) fn append_transcript_item(
         } => {
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{} ", kind.name()),
+                    format!("{} ", kind.display_name()),
                     Style::default()
                         .fg(palette.yellow)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(" BLOCKED (PLAN) ", badge_style(palette.blue)),
             ]));
-            let prefix = match kind {
-                ToolKind::Bash => "  $ ",
-                ToolKind::ExecuteCode => "  >>> ",
+            let prefix = match kind.builtin_kind() {
+                Some(ToolKind::Bash) | None => "  $ ",
+                Some(ToolKind::ExecuteCode) => "  >>> ",
             };
             lines.push(Line::from(Span::styled(
                 format!("{prefix}{command}"),
@@ -435,13 +435,21 @@ pub(super) struct ToolHeadline {
     pub is_read: bool,
 }
 
-pub fn is_read_tool_command(kind: ToolKind, command: &str) -> bool {
-    parse_tool_headline(kind, command).is_read
+pub fn is_read_tool_command(kind: &ToolRoute, command: &str) -> bool {
+    parse_tool_headline(kind.clone(), command).is_read
 }
 
-pub(super) fn parse_tool_headline(kind: ToolKind, command: &str) -> ToolHeadline {
+pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadline {
     let trimmed = command.trim();
-    if kind == ToolKind::ExecuteCode {
+    if let ToolRoute::Mcp { .. } = &kind {
+        return ToolHeadline {
+            verb: "mcp",
+            target: trimmed.lines().next().unwrap_or("").to_string(),
+            range: None,
+            is_read: false,
+        };
+    }
+    if kind == ToolRoute::Builtin(ToolKind::ExecuteCode) {
         let first = trimmed
             .lines()
             .find(|l| !l.trim().is_empty())

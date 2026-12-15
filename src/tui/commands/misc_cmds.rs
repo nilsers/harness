@@ -24,6 +24,42 @@ pub(super) fn help_cmd(app: &mut App) {
     app.push_transcript(TranscriptItem::System(lines.join("\n")));
     app.scroll_to_bottom();
 }
+pub(super) async fn mcp_cmd(app: &mut App) {
+    let reports = app.mcp_reports().await;
+    if reports.is_empty() {
+        app.push_transcript(TranscriptItem::System(
+            "No MCP servers configured. Add entries to ~/.harness/mcp.json or .harness/mcp.json."
+                .to_string(),
+        ));
+        app.scroll_to_bottom();
+        return;
+    }
+    let mut lines = vec!["MCP servers:".to_string()];
+    for report in reports {
+        let mut flags = Vec::new();
+        if report.requires_approval {
+            flags.push("requires-approval");
+        }
+        if report.read_only {
+            flags.push("read-only");
+        }
+        let flag_suffix = if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", flags.join(", "))
+        };
+        lines.push(format!(
+            "  {} — {}{flag_suffix}",
+            report.name, report.status
+        ));
+        for tool in &report.tools {
+            lines.push(format!("    {tool}"));
+        }
+    }
+    app.push_transcript(TranscriptItem::System(lines.join("\n")));
+    app.scroll_to_bottom();
+}
+
 pub(super) fn debug_cmd(app: &mut App, rest: &str) {
     let arg = rest.trim();
     let enable_target: Option<Option<std::path::PathBuf>> = if arg.is_empty() {

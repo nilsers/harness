@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::llm::{Message, Usage};
-use crate::tool::{ToolKind, ToolOutput};
+use crate::tool::{ToolOutput, ToolRoute};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -21,7 +21,7 @@ pub enum TranscriptItem {
     },
     ToolResult {
         #[serde(default)]
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
         output: ToolOutput,
         #[serde(default)]
@@ -31,12 +31,12 @@ pub enum TranscriptItem {
     },
     ToolDeclined {
         #[serde(default)]
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
     },
     ToolBlocked {
         #[serde(default)]
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
         reason: String,
     },

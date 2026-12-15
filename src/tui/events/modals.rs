@@ -126,7 +126,7 @@ pub(super) fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<u
                 let line_count = output.stdout.lines().count() + output.stderr.lines().count();
                 let is_read_ok = !output.timed_out
                     && output.exit_code == Some(0)
-                    && crate::ui::is_read_tool_command(*kind, command);
+                    && crate::ui::is_read_tool_command(kind, command);
                 (((summary.is_some() || is_read_ok) && line_count > 0) || line_count > 12)
                     .then_some(idx)
             }

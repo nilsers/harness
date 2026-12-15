@@ -136,6 +136,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
+        name: "/mcp",
+        args: "",
+        description: "Show MCP servers and their tools",
+        takes_args: false,
+    },
+    SlashCommandSpec {
         name: "/help",
         args: "",
         description: "Show available commands",
@@ -239,6 +245,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/skills" | "/skill" => {
             skills_cmd(app, agent, event_tx, active_task, rest).await;
+        }
+        "/mcp" => {
+            mcp_cmd(app).await;
         }
         "/help" => {
             help_cmd(app);

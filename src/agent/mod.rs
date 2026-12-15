@@ -22,11 +22,12 @@ use crate::goal::{
     build_verification_failed_prompt, parse_goal_signal, GoalOutcome, GoalSignal,
 };
 use crate::llm::{LlmClient, Message, Usage};
+use crate::mcp::McpManager;
 use crate::model_limits::{
     parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ContextWindowSource,
     ModelBudgets, MIN_CONTEXT_WINDOW,
 };
-use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolOutput};
+use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolOutput, ToolRoute};
 use compaction::estimate_tools_tokens;
 
 use compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
@@ -105,7 +106,7 @@ pub enum AgentEvent {
     AssistantMessageDone,
     AssistantMessage(String),
     RequestApproval {
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
         timeout_secs: u64,
         warning: Option<String>,
@@ -113,22 +114,22 @@ pub enum AgentEvent {
         reply: oneshot::Sender<ApprovalDecision>,
     },
     Executing {
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
     },
     ToolOutputChunk(String),
     ToolResult {
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
         output: ToolOutput,
         summary: Option<String>,
     },
     ToolDeclined {
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
     },
     ToolBlockedInPlanMode {
-        kind: ToolKind,
+        kind: ToolRoute,
         command: String,
         reason: String,
     },
@@ -198,6 +199,8 @@ pub struct Agent<C: LlmClient> {
     pub(super) snapshot: Arc<RwLock<Arc<Vec<Message>>>>,
     pub(super) last_summary: Option<String>,
     pub(super) jobs: JobRegistry,
+    pub(super) mcp: Arc<McpManager>,
+    pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
 }
 
 impl<C: LlmClient> Agent<C> {
@@ -246,7 +249,43 @@ impl<C: LlmClient> Agent<C> {
             snapshot: Arc::new(RwLock::new(Arc::new(Vec::new()))),
             last_summary: None,
             jobs: JobRegistry::new(),
+            mcp: Arc::new(McpManager::empty()),
+            current_tool_definitions: tool_definitions(),
         }
+    }
+
+    pub fn with_mcp_manager(mut self, mcp: Arc<McpManager>) -> Self {
+        self.mcp = mcp;
+        self
+    }
+
+    #[cfg(test)]
+    pub async fn mcp_shutdown_for_test(&self) {
+        self.mcp.shutdown().await;
+    }
+
+    pub(super) fn mcp_call_timeout(&self, route: &ToolRoute) -> u64 {
+        let display = route.display_name();
+        self.mcp
+            .server_timeout_for(&display)
+            .unwrap_or(self.default_timeout)
+    }
+
+    pub(super) fn resolve_tool_route(&self, name: &str) -> Option<ToolRoute> {
+        if let Some(kind) = ToolKind::from_name(name) {
+            return Some(ToolRoute::Builtin(kind));
+        }
+        let info = self.mcp.resolve(name)?;
+        Some(ToolRoute::Mcp {
+            server: info.server,
+            tool: info.tool,
+        })
+    }
+
+    pub async fn all_tool_definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+        let mut defs = tool_definitions();
+        defs.extend(self.mcp.tool_definitions().await);
+        defs
     }
 
     pub fn messages_snapshot(&self) -> Arc<RwLock<Arc<Vec<Message>>>> {
@@ -456,7 +495,7 @@ impl<C: LlmClient> Agent<C> {
 
     pub(super) fn recompute_context_tokens(&mut self) {
         self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
-            + estimate_tools_tokens(&tool_definitions());
+            + estimate_tools_tokens(&self.current_tool_definitions);
     }
 
     pub fn repair_dangling_tool_calls(&mut self) {

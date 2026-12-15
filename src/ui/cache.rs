@@ -77,7 +77,7 @@ pub(super) fn update_committed_cache(
                 let total_lines = output.stdout.lines().count() + output.stderr.lines().count();
                 let is_read_ok = !output.timed_out
                     && output.exit_code == Some(0)
-                    && is_read_tool_command(*kind, command);
+                    && is_read_tool_command(kind, command);
                 ((summary.is_some() || is_read_ok) && total_lines > 0)
                     || total_lines > COLLAPSE_TOOL_THRESHOLD
             }

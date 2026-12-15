@@ -9,6 +9,7 @@ use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
 use crate::session::TranscriptItem;
 use crate::tool::ToolKind;
+use crate::tool::ToolRoute;
 
 use super::super::state::{ActiveGoal, AgentStatus, App, PendingApproval};
 use crate::agent::ExecutionMode;
@@ -163,7 +164,7 @@ pub(crate) fn handle_agent_event(
         }
         AgentEvent::GoalVerifying => {
             app.set_status(AgentStatus::Executing(
-                ToolKind::ExecuteCode,
+                ToolRoute::Builtin(ToolKind::ExecuteCode),
                 "[verification]".to_string(),
             ));
         }

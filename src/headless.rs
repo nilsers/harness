@@ -124,7 +124,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 if background.is_some() {
                     println!("\n[background job]");
                 }
-                let approval_msg = format_approval_message(kind, &command);
+                let approval_msg = format_approval_message(kind.clone(), &command);
                 herdr.report(HerdrSnapshot::state_only(HerdrState::Blocked {
                     message: Some(approval_msg.clone()),
                 }));
@@ -135,7 +135,10 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                         msg: Some(approval_msg),
                     },
                 );
-                println!("\n[{}] (timeout {timeout_secs}s):\n{command}", kind.name());
+                println!(
+                    "\n[{}] (timeout {timeout_secs}s):\n{command}",
+                    kind.display_name()
+                );
                 print!("Approve? [y/N/a(ll)]: ");
                 let _ = io::stdout().flush();
                 let mut line = String::new();
@@ -154,7 +157,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             }
             AgentEvent::Executing { kind, command } => {
                 let first_line = command.lines().next().unwrap_or("");
-                println!("[{}] {first_line}", kind.name());
+                println!("[{}] {first_line}", kind.display_name());
             }
             AgentEvent::ToolResult {
                 kind,
@@ -173,7 +176,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                             .unwrap_or_else(|| "signal".to_string())
                     )
                 };
-                println!("[{}] ({status})", kind.name());
+                println!("[{}] ({status})", kind.display_name());
                 if let Some(summary_text) = summary {
                     println!("{summary_text}");
                 } else {
@@ -186,14 +189,14 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 }
             }
             AgentEvent::ToolDeclined { kind, .. } => {
-                println!("[{}] Declined by user.", kind.name());
+                println!("[{}] Declined by user.", kind.display_name());
             }
             AgentEvent::ToolBlockedInPlanMode {
                 kind,
                 command,
                 reason,
             } => {
-                println!("[{}] BLOCKED (PLAN): {reason}", kind.name());
+                println!("[{}] BLOCKED (PLAN): {reason}", kind.display_name());
                 println!("  Command: {command}");
             }
             AgentEvent::GoalCompleted(summary) => {
