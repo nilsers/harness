@@ -1,0 +1,135 @@
+//! Key handling for modal overlays: approval, search, and the system-prompt viewer.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::agent::ApprovalDecision;
+use crate::session::TranscriptItem;
+
+use super::super::state::{AgentStatus, App, ScrollState};
+
+pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.approval_scroll = app.approval_scroll.saturating_sub(1);
+            return;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.approval_scroll = app.approval_scroll.saturating_add(1);
+            return;
+        }
+        KeyCode::PageUp => {
+            app.approval_scroll = app.approval_scroll.saturating_sub(8);
+            return;
+        }
+        KeyCode::PageDown => {
+            app.approval_scroll = app.approval_scroll.saturating_add(8);
+            return;
+        }
+        _ => {}
+    }
+    let decision = match key.code {
+        KeyCode::Enter | KeyCode::Char('y') => ApprovalDecision::Approve,
+        KeyCode::Char('a') => ApprovalDecision::ApproveAll,
+        KeyCode::Char('n') | KeyCode::Esc => ApprovalDecision::Decline,
+        _ => return,
+    };
+    if let Some(approval) = app.pending_approval.take() {
+        app.approval_scroll = 0;
+        let _ = approval.reply.send(decision);
+        app.set_status(AgentStatus::Idle);
+    }
+}
+pub(super) fn handle_system_prompt_modal_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            app.show_system_prompt_modal = false;
+            app.system_prompt_scroll = 0;
+        }
+        KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
+            app.show_system_prompt_modal = false;
+            app.system_prompt_scroll = 0;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(10);
+        }
+        KeyCode::PageDown => {
+            app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(10);
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            app.system_prompt_scroll = 0;
+        }
+        _ => {}
+    }
+}
+pub(super) fn handle_search_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            app.search.active = false;
+            app.search.query.clear();
+            app.search.match_rows.clear();
+            app.search.current_match = 0;
+        }
+        KeyCode::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
+            app.search.active = false;
+        }
+        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            jump_search_match(app, -1);
+        }
+        KeyCode::Enter | KeyCode::Down => {
+            jump_search_match(app, 1);
+        }
+        KeyCode::Up => {
+            jump_search_match(app, -1);
+        }
+        KeyCode::Backspace => {
+            app.search.query.pop();
+            app.search.current_match = 0;
+        }
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.search.query.push(c);
+            app.search.current_match = 0;
+        }
+        _ => {}
+    }
+}
+fn jump_search_match(app: &mut App, delta: isize) {
+    let count = app.search.match_rows.len();
+    if count == 0 {
+        return;
+    }
+    let next = (app.search.current_match as isize + delta).rem_euclid(count as isize) as usize;
+    app.search.current_match = next;
+    let row = app.search.match_rows[next];
+    let target = row.saturating_sub(2).min(app.max_scroll);
+    app.scroll_state = ScrollState::Manual(target);
+}
+pub(super) fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<usize> {
+    transcript
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, item)| match item {
+            TranscriptItem::Reasoning { .. } => Some(idx),
+            TranscriptItem::ToolResult {
+                kind,
+                command,
+                output,
+                summary,
+                ..
+            } => {
+                let line_count = output.stdout.lines().count() + output.stderr.lines().count();
+                let is_read_ok = !output.timed_out
+                    && output.exit_code == Some(0)
+                    && crate::ui::is_read_tool_command(*kind, command);
+                (((summary.is_some() || is_read_ok) && line_count > 0) || line_count > 12)
+                    .then_some(idx)
+            }
+            _ => None,
+        })
+}
