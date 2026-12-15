@@ -11,7 +11,7 @@ use crate::goal::GoalOutcome;
 use crate::herdr::{format_approval_message, HerdrReporter, HerdrSnapshot, HerdrState};
 use crate::llm::{LlmClient, Message};
 use crate::osc::{BlockedKind, Osc7501Reporter, OscStatus};
-use crate::session::{Session, SessionStore};
+use crate::session::{build_session_title_prompt, Session, SessionStore};
 use crate::tool::jobs::{JobCommand, DEFAULT_JOB_TIMEOUT_SECS};
 
 #[derive(Default)]
@@ -52,6 +52,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
     };
     osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
 
+    let title_client = Arc::clone(&agent.client);
     let handle = tokio::spawn(async move {
         agent
             .run_goal(
@@ -237,11 +238,12 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::AutoApproveChanged(_)
             | AgentEvent::Message(_)
             | AgentEvent::McpAuthFinished { .. }
-            | AgentEvent::UpgradeAvailable { .. } => {}
+            | AgentEvent::UpgradeAvailable { .. }
+            | AgentEvent::ProgressNudge { .. } => {}
         }
     }
 
-    save_headless_checkpoint(&snapshot, &initial_session, &session_store);
+    maybe_generate_headless_title(&initial_session, &session_store, objective, &title_client).await;
 
     let exit_code = match handle.await {
         Ok(GoalOutcome::Completed(summary)) => {
@@ -262,8 +264,53 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             1
         }
     };
+    save_headless_checkpoint(&snapshot, &initial_session, &session_store);
     herdr.release().await;
     exit_code
+}
+
+/// Ask the model for a short session title after the goal loop; failures are silent.
+async fn maybe_generate_headless_title<C: LlmClient + 'static>(
+    initial_session: &Option<Session>,
+    session_store: &Option<SessionStore>,
+    objective: &str,
+    client: &Arc<C>,
+) {
+    let Some(store) = session_store else {
+        return;
+    };
+    let session_id = match initial_session {
+        Some(s) => s.id.clone(),
+        None => {
+            let mut list = store.list().unwrap_or_default();
+            list.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+            match list.first() {
+                Some(s) => s.id.clone(),
+                None => return,
+            }
+        }
+    };
+    let prompt = build_session_title_prompt(objective);
+    let messages = vec![
+        Message::system("You generate concise session titles. Reply with only the title."),
+        Message::user(prompt),
+    ];
+    let raw = match client.chat_completion(&messages, &[]).await {
+        Ok(resp) => resp
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|c| c.message.content),
+        Err(_) => None,
+    };
+    let Some(raw) = raw else {
+        return;
+    };
+    if let Ok(mut session) = store.load(&session_id) {
+        if session.set_generated_title(&raw).is_some() {
+            let _ = store.save(&mut session);
+        }
+    }
 }
 
 fn save_headless_checkpoint(

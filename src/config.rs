@@ -226,6 +226,14 @@ pub struct Config {
     #[arg(long, default_value_t = 24)]
     pub compact_message_count: usize,
 
+    /// Per-model compaction token thresholds in `model=tokens` form (repeatable; 0 disables token trigger)
+    #[arg(long = "compact-tokens-model", value_name = "MODEL=TOKENS")]
+    pub compact_tokens_models: Vec<String>,
+
+    /// Append progress-update guidance to the system prompt and send bounded silence reminders (default: enabled)
+    #[arg(long, default_value_t = true, env = "HARNESS_PROGRESS_UPDATES", action = clap::ArgAction::Set)]
+    pub progress_updates: bool,
+
     #[arg(long)]
     pub max_tokens: Option<u64>,
 
@@ -418,6 +426,8 @@ mod tests {
             context_window: None,
             compact_tokens: None,
             compact_message_count: 24,
+            compact_tokens_models: Vec::new(),
+            progress_updates: true,
             max_tokens: None,
             continue_session: false,
             resume: None,

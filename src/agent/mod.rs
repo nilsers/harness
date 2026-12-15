@@ -1,5 +1,6 @@
 pub(super) mod compaction;
 mod loop_detector;
+pub mod progress;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -31,10 +32,57 @@ use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolOu
 use compaction::estimate_tools_tokens;
 
 use compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
+use progress::ProgressTracker;
 use turn::TurnOutcome;
 
 const IDLE_GOAL_ROUNDS: usize = 3;
 const GOAL_JOB_WAIT_SECS: u64 = 300;
+
+/// Append progress-update guidance to the system prompt when enabled.
+fn append_progress_section(system_prompt: String, enabled: bool) -> String {
+    if enabled {
+        format!("{system_prompt}\n\n{}", progress::PROMPT_SECTION)
+    } else {
+        system_prompt
+    }
+}
+
+/// Parse repeated `model=tokens` compaction overrides; invalid entries are skipped
+/// (logged to debug) so one bad flag value cannot abort startup.
+fn parse_model_compact_overrides(entries: &[String]) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.trim();
+        let Some((model, tokens)) = entry.split_once('=') else {
+            debug_log::log(
+                "agent.config",
+                &format!("ignoring malformed --compact-tokens-model entry '{entry}'"),
+            );
+            continue;
+        };
+        let model = model.trim();
+        let tokens = tokens.trim();
+        if model.is_empty() {
+            debug_log::log(
+                "agent.config",
+                &format!("ignoring --compact-tokens-model entry with empty model: '{entry}'"),
+            );
+            continue;
+        }
+        match tokens.parse::<u64>() {
+            Ok(n) => out.push((model.to_string(), n)),
+            Err(_) => {
+                debug_log::log(
+                    "agent.config",
+                    &format!(
+                        "ignoring --compact-tokens-model entry with non-numeric tokens: '{entry}'"
+                    ),
+                );
+            }
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSwitchOutcome {
@@ -139,6 +187,10 @@ pub enum AgentEvent {
         context_tokens: u64,
     },
     AutoApproveChanged(bool),
+    ProgressNudge {
+        reminder: progress::Reminder,
+        sent: usize,
+    },
     GoalStarted {
         objective: String,
         max_iterations: Option<NonZeroUsize>,
@@ -185,7 +237,9 @@ pub struct Agent<C: LlmClient> {
     pub(super) prefs_context_windows: BTreeMap<String, u64>,
     pub(super) learned_context_windows: BTreeMap<String, u64>,
     pub(super) explicit_compact_tokens: Option<u64>,
+    pub(super) model_compact_overrides: Vec<(String, u64)>,
     pub(super) explicit_max_output_bytes: Option<usize>,
+    pub(super) progress_updates: bool,
     pub(super) budgets: ModelBudgets,
     pub(super) messages: Vec<Message>,
     pub(super) system_prompt: String,
@@ -206,11 +260,13 @@ pub struct Agent<C: LlmClient> {
     pub(super) mcp: Arc<McpManager>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
     pub(super) warned_tool_schema_budget: bool,
+    pub(super) progress: ProgressTracker,
 }
 
 impl<C: LlmClient> Agent<C> {
     pub fn new(client: Arc<C>, config: &Config, mode: SharedExecutionMode) -> Self {
-        let system_prompt = config.resolved_system_prompt();
+        let system_prompt =
+            append_progress_section(config.resolved_system_prompt(), config.progress_updates);
         let messages = vec![Message::system(system_prompt.clone())];
         let workdir = config.resolved_workdir();
         let components = ComponentRegistry::load(&workdir);
@@ -218,6 +274,7 @@ impl<C: LlmClient> Agent<C> {
             .model_name()
             .or_else(|| config.explicit_model())
             .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string());
+        let model_compact_overrides = parse_model_compact_overrides(&config.compact_tokens_models);
         let budgets = resolve_model_budgets(BudgetInputs {
             model: &model,
             is_mlx: config.mlx,
@@ -227,6 +284,7 @@ impl<C: LlmClient> Agent<C> {
             learned_context_window: None,
             explicit_compact_tokens: config.compact_tokens,
             explicit_max_output_bytes: config.max_output_bytes,
+            model_compact_overrides: &model_compact_overrides,
         });
         Self {
             client,
@@ -236,7 +294,9 @@ impl<C: LlmClient> Agent<C> {
             prefs_context_windows: BTreeMap::new(),
             learned_context_windows: BTreeMap::new(),
             explicit_compact_tokens: config.compact_tokens,
+            model_compact_overrides,
             explicit_max_output_bytes: config.max_output_bytes,
+            progress_updates: config.progress_updates,
             budgets,
             messages,
             system_prompt,
@@ -257,6 +317,7 @@ impl<C: LlmClient> Agent<C> {
             mcp: Arc::new(McpManager::empty()),
             current_tool_definitions: tool_definitions(),
             warned_tool_schema_budget: false,
+            progress: ProgressTracker::new(),
         }
     }
 
@@ -301,6 +362,22 @@ impl<C: LlmClient> Agent<C> {
         defs
     }
 
+    /// Side-channel completion for bookkeeping requests (session titles).
+    pub async fn side_channel_completion(&self, prompt: &str) -> Option<String> {
+        let messages = vec![
+            Message::system("You generate concise session titles. Reply with only the title."),
+            Message::user(prompt),
+        ];
+        self.client
+            .chat_completion(&messages, &[])
+            .await
+            .ok()?
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|c| c.message.content)
+    }
+
     pub fn messages_snapshot(&self) -> Arc<RwLock<Arc<Vec<Message>>>> {
         Arc::clone(&self.snapshot)
     }
@@ -333,6 +410,7 @@ impl<C: LlmClient> Agent<C> {
             learned_context_window: self.learned_context_windows.get(model.trim()).copied(),
             explicit_compact_tokens: self.explicit_compact_tokens,
             explicit_max_output_bytes: self.explicit_max_output_bytes,
+            model_compact_overrides: &self.model_compact_overrides,
         })
     }
 
@@ -426,6 +504,7 @@ impl<C: LlmClient> Agent<C> {
         self.context_tokens = 0;
         self.cumulative_tokens = 0;
         self.last_summary = None;
+        self.progress = ProgressTracker::new();
         self.python.reset();
     }
 

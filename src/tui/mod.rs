@@ -43,7 +43,10 @@ use crate::session::{Session, SessionStore};
 use crate::theme::Theme;
 use crate::ui;
 
-use events::{dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event};
+use events::{
+    dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event,
+    maybe_generate_session_title,
+};
 
 #[cfg(test)]
 pub use clipboard::CopyTarget;
@@ -301,6 +304,7 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                 if turn_finished {
                     let snapshot = agent.lock().await.messages().to_vec();
                     app.persist_session(snapshot);
+                    maybe_generate_session_title(&mut app, &agent);
                     if active_task.is_none() {
                         if let Some(next_prompt) = app.queued_messages.pop_front() {
                             dispatch_user_prompt(
