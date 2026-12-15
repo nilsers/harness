@@ -55,18 +55,12 @@ fn sanitize_single_line_msg(raw: &str, max_bytes: usize) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockedKind {
     Permission,
-    #[allow(dead_code)]
-    Question,
-    #[allow(dead_code)]
-    Auth,
 }
 
 impl BlockedKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::Permission => "permission",
-            Self::Question => "question",
-            Self::Auth => "auth",
         }
     }
 }
