@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `agents_md` flag was ignored when building the default system prompt, so `AGENTS.md` content could be included despite being disabled [#1791f8a]
+
+### Changed
+
+- Deduplicated SHA-256/base64 helpers into a shared `crypto` module and crypto-adjacent logic across `osc.rs` and `upgrade.rs` [#1791f8a]
+- Split large TUI modules into focused submodules: `ui/overlays/`, `tui/events/`, `tui/commands/`, and `tui/state/` (selection and input editing), plus extracted `config/prompt.rs` and `headless.rs` [#1791f8a #19f84b0 #1778396 #bd0e02a]
+- Deduplicated filter key handling across the session, model, and skill pickers [#822e0be]
+
+### Removed
+
+- Unused `BlockedKind::Question` and `BlockedKind::Auth` variants [#013d811]
+- Stale `TODO.md` (its only item was completed) [#1791f8a]
+
 ## [0.9.0] – 2026-12-15
 
 ### Added
