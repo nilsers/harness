@@ -1,0 +1,249 @@
+use crate::config::ReasoningEffort;
+use crate::model_limits::ModelBudgets;
+use crate::session::SessionSummary;
+
+#[derive(Debug, Clone, Default)]
+pub struct FilterState {
+    pub text: String,
+    pub active: bool,
+}
+
+impl FilterState {
+    pub fn is_shown(&self) -> bool {
+        self.active || !self.text.is_empty()
+    }
+
+    pub fn push_char(&mut self, c: char) {
+        self.text.push(c);
+    }
+
+    pub fn pop(&mut self) {
+        self.text.pop();
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+    }
+}
+
+fn clamp_index(selected: &mut usize, scroll: &mut usize, filtered_len: usize) {
+    if filtered_len == 0 {
+        *selected = 0;
+        *scroll = 0;
+    } else if *selected >= filtered_len {
+        *selected = filtered_len - 1;
+    }
+}
+
+pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
+    (None, "default", "Server default (omit reasoning_effort)"),
+    (Some(ReasoningEffort::None), "none", "Disable reasoning"),
+    (
+        Some(ReasoningEffort::Minimal),
+        "minimal",
+        "Lightest reasoning budget",
+    ),
+    (Some(ReasoningEffort::Low), "low", "Fast, brief reasoning"),
+    (
+        Some(ReasoningEffort::Medium),
+        "medium",
+        "Balanced reasoning depth",
+    ),
+    (
+        Some(ReasoningEffort::High),
+        "high",
+        "Deepest reasoning budget",
+    ),
+];
+
+pub struct EffortSelection {
+    pub selected_index: usize,
+    pub current_effort: Option<ReasoningEffort>,
+}
+
+impl EffortSelection {
+    pub fn new(current_effort: Option<ReasoningEffort>) -> Self {
+        let selected_index = EFFORT_OPTIONS
+            .iter()
+            .position(|(opt, _, _)| *opt == current_effort)
+            .unwrap_or(0);
+        Self {
+            selected_index,
+            current_effort,
+        }
+    }
+}
+
+pub struct ModelSelection {
+    pub models: Vec<String>,
+    pub context_windows: std::collections::BTreeMap<String, u64>,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub current_model: String,
+    pub filter: FilterState,
+}
+
+impl ModelSelection {
+    #[cfg(test)]
+    pub fn new(models: Vec<String>, current_model: String) -> Self {
+        use crate::model_limits::resolve_default_budgets;
+        let context_windows = models
+            .iter()
+            .map(|m| {
+                let b = resolve_default_budgets(m, false);
+                (m.clone(), b.context_window)
+            })
+            .collect();
+        Self::build(models, context_windows, current_model)
+    }
+
+    pub fn with_budgets(entries: Vec<(String, ModelBudgets)>, current_model: String) -> Self {
+        let mut models = Vec::with_capacity(entries.len());
+        let mut context_windows = std::collections::BTreeMap::new();
+        for (id, budgets) in entries {
+            context_windows.insert(id.clone(), budgets.context_window);
+            models.push(id);
+        }
+        Self::build(models, context_windows, current_model)
+    }
+
+    fn build(
+        models: Vec<String>,
+        context_windows: std::collections::BTreeMap<String, u64>,
+        current_model: String,
+    ) -> Self {
+        let selected_index = models.iter().position(|m| m == &current_model).unwrap_or(0);
+        Self {
+            models,
+            context_windows,
+            selected_index,
+            scroll_offset: 0,
+            current_model,
+            filter: FilterState::default(),
+        }
+    }
+
+    pub fn context_window_for(&self, model: &str) -> Option<u64> {
+        self.context_windows.get(model).copied()
+    }
+
+    pub fn filtered_models(&self) -> Vec<&str> {
+        let needle = self.filter.text.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.models.iter().map(String::as_str).collect();
+        }
+        self.models
+            .iter()
+            .filter(|m| m.to_ascii_lowercase().contains(&needle))
+            .map(String::as_str)
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_models().len();
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
+    }
+}
+
+pub struct SessionSelection {
+    pub sessions: Vec<SessionSummary>,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub current_session_id: String,
+    pub filter: FilterState,
+    pub confirm_delete: Option<String>,
+}
+
+impl SessionSelection {
+    pub fn new(sessions: Vec<SessionSummary>, current_session_id: String) -> Self {
+        Self {
+            sessions,
+            selected_index: 0,
+            scroll_offset: 0,
+            current_session_id,
+            filter: FilterState::default(),
+            confirm_delete: None,
+        }
+    }
+
+    pub fn filtered_sessions(&self) -> Vec<&SessionSummary> {
+        let needle = self.filter.text.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.sessions.iter().collect();
+        }
+        self.sessions
+            .iter()
+            .filter(|s| {
+                s.title.to_ascii_lowercase().contains(&needle)
+                    || s.id.to_ascii_lowercase().contains(&needle)
+                    || s.model.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_sessions().len();
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
+    }
+}
+
+pub struct UpgradeSelection {
+    pub current_version: String,
+    pub latest_version: String,
+}
+
+impl UpgradeSelection {
+    pub fn new_available(current: &str, latest: &str) -> Self {
+        Self {
+            current_version: current.to_string(),
+            latest_version: latest.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillModalView {
+    List,
+    Detail { scroll: u16 },
+}
+
+pub struct SkillSelection {
+    pub skills: Vec<crate::skills::SkillSpec>,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub filter: FilterState,
+    pub view: SkillModalView,
+}
+
+impl SkillSelection {
+    pub fn new(skills: Vec<crate::skills::SkillSpec>) -> Self {
+        Self {
+            skills,
+            selected_index: 0,
+            scroll_offset: 0,
+            filter: FilterState::default(),
+            view: SkillModalView::List,
+        }
+    }
+
+    pub fn filtered_skills(&self) -> Vec<&crate::skills::SkillSpec> {
+        let needle = self.filter.text.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.skills.iter().collect();
+        }
+        self.skills
+            .iter()
+            .filter(|s| {
+                s.name.to_lowercase().contains(&needle)
+                    || s.description.to_lowercase().contains(&needle)
+                    || s.scope.as_str().contains(&needle)
+                    || s.origin.dir_label().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_skills().len();
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
+    }
+}
