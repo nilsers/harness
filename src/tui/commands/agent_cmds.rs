@@ -116,8 +116,12 @@ pub(super) async fn goal_cmd<C: LlmClient + 'static>(
         app.exit_plan_mode();
     }
     let objective = rest.to_string();
+    let needs_title = app.session.title_source == crate::session::TitleSource::None;
     app.session
         .set_title_from_prompt_if_default(&format!("Goal: {objective}"));
+    if needs_title {
+        app.request_title_generation();
+    }
     app.session_dirty = true;
     app.push_transcript(TranscriptItem::User(format!("/goal {objective}")));
     app.scroll_to_bottom();
@@ -470,8 +474,12 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
     };
 
     app.history.push(original_input.clone());
+    let needs_title = app.session.title_source == crate::session::TitleSource::None;
     app.session
         .set_title_from_prompt_if_default(&format!("Skill: {}", skill.name));
+    if needs_title {
+        app.request_title_generation();
+    }
     app.session_dirty = true;
 
     app.push_transcript(TranscriptItem::User(format!("/skills {}", skill_name)));

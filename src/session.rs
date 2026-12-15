@@ -48,10 +48,22 @@ pub enum TranscriptItem {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleSource {
+    #[default]
+    None,
+    Prompt,
+    Generated,
+    Manual,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub title_source: TitleSource,
     pub created_at: u64,
     pub updated_at: u64,
     pub model: String,
@@ -82,6 +94,7 @@ impl Session {
         Self {
             id: generate_session_id(now),
             title: Self::DEFAULT_TITLE.to_string(),
+            title_source: TitleSource::None,
             created_at: now,
             updated_at: now,
             model,
@@ -102,9 +115,66 @@ impl Session {
                     title.push('…');
                 }
                 self.title = title;
+                self.title_source = TitleSource::Prompt;
             }
         }
     }
+
+    /// Apply an LLM-generated title, replacing only an unset or prompt-derived
+    /// title; manual renames and previously generated titles are kept.
+    /// Returns the new title when it was applied, so callers can persist it.
+    pub fn set_generated_title(&mut self, title: &str) -> Option<&str> {
+        let title = normalize_session_title(title)?;
+        if !matches!(self.title_source, TitleSource::None | TitleSource::Prompt) {
+            return None;
+        }
+        self.title = title;
+        self.title_source = TitleSource::Generated;
+        Some(&self.title)
+    }
+
+    pub fn set_manual_title(&mut self, title: String) {
+        self.title = title;
+        self.title_source = TitleSource::Manual;
+    }
+}
+
+const TITLE_SEED_MAX_CHARS: usize = 2_000;
+
+/// Build the prompt that asks the model for a short session title.
+pub fn build_session_title_prompt(seed: &str) -> String {
+    let trimmed = seed.trim();
+    let mut seed_text: String = trimmed.chars().take(TITLE_SEED_MAX_CHARS).collect();
+    if trimmed.chars().count() > TITLE_SEED_MAX_CHARS {
+        seed_text.push('…');
+    }
+    format!(
+        "Generate a short title (3 to 6 words) for a coding session that begins with this \
+         user message. Use plain words; no quotes, no markdown, no trailing punctuation. \
+         Reply with only the title.\n\n---\n{seed_text}\n---"
+    )
+}
+
+/// Clean a raw model reply into a usable session title; `None` when unusable.
+pub fn normalize_session_title(raw: &str) -> Option<String> {
+    let first_line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let cleaned = first_line
+        .trim()
+        .trim_start_matches('#')
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .trim()
+        .trim_end_matches('.')
+        .trim_end_matches(':')
+        .trim();
+    if cleaned.is_empty() || cleaned.len() > 120 {
+        return None;
+    }
+    let mut title: String = cleaned.chars().take(60).collect();
+    if cleaned.chars().count() > 60 {
+        title.push('…');
+    }
+    Some(title)
 }
 
 #[derive(Debug, Clone)]
@@ -221,7 +291,7 @@ impl SessionStore {
     pub fn rename(&self, id_or_prefix: &str, new_title: &str) -> Result<(), String> {
         match self.load(id_or_prefix) {
             Ok(mut session) => {
-                session.title = new_title.to_string();
+                session.set_manual_title(new_title.to_string());
                 match self.save(&mut session) {
                     Ok(_) => Ok(()),
                     Err(e) => Err(format!("Failed to save session: {e:#}")),
@@ -345,6 +415,49 @@ mod tests {
         assert_eq!(latest_a.id, s1.id);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_title_replaces_prompt_title_but_not_manual() {
+        let mut s = Session::new("m".to_string(), PathBuf::from("/tmp"));
+        s.set_title_from_prompt_if_default("Fix the build");
+        assert_eq!(s.title_source, TitleSource::Prompt);
+        assert!(s.set_generated_title("Build fix session").is_some());
+        assert_eq!(s.title, "Build fix session");
+        assert_eq!(s.title_source, TitleSource::Generated);
+        assert!(s.set_generated_title("Another title").is_none());
+
+        let mut manual = Session::new("m".to_string(), PathBuf::from("/tmp"));
+        manual.set_manual_title("My title".to_string());
+        assert!(manual.set_generated_title("Generated").is_none());
+        assert_eq!(manual.title, "My title");
+        assert_eq!(manual.title_source, TitleSource::Manual);
+    }
+
+    #[test]
+    fn normalizes_raw_title_output() {
+        assert_eq!(
+            normalize_session_title("\"Fix the build\"\n").as_deref(),
+            Some("Fix the build")
+        );
+        assert_eq!(
+            normalize_session_title("  # Refactor parser.  ").as_deref(),
+            Some("Refactor parser")
+        );
+        assert_eq!(normalize_session_title(""), None);
+        assert_eq!(normalize_session_title("   \n  "), None);
+        let long = "x".repeat(100);
+        let normalized = normalize_session_title(&long).unwrap();
+        assert_eq!(normalized.chars().count(), 61);
+        assert!(normalized.ends_with('…'));
+    }
+
+    #[test]
+    fn title_prompt_contains_seed_and_truncates() {
+        let prompt = build_session_title_prompt(&"y".repeat(5_000));
+        assert!(prompt.contains("y".repeat(2_000).as_str()));
+        assert!(!prompt.contains(&"y".repeat(2_001)));
+        assert!(build_session_title_prompt("hello").contains("hello"));
     }
 
     #[test]

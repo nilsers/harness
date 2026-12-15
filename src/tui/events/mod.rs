@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
-use crate::session::TranscriptItem;
+use crate::session::{build_session_title_prompt, TranscriptItem};
 
 use super::clipboard::CopyTarget;
 use super::commands::{apply_model_switch_to_app, handle_slash_command, matching_slash_commands};
@@ -55,7 +55,11 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app.history.push(input.clone());
     app.history_idx = None;
     app.push_transcript(TranscriptItem::User(input.clone()));
+    let needs_title = app.session.title_source == crate::session::TitleSource::None;
     app.session.set_title_from_prompt_if_default(&input);
+    if needs_title {
+        app.request_title_generation();
+    }
     app.session_dirty = true;
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
@@ -687,3 +691,52 @@ fn classify_click(app: &mut App, col: u16, row: u16) -> MouseClick {
 }
 
 const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// After a turn finishes, ask the model for a short session title when the
+/// session is still unset or prompt-derived. The call is fire-and-forget;
+/// failures are silent and the fallback title stays in place.
+pub(crate) fn maybe_generate_session_title<C: LlmClient + 'static>(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent<C>>>,
+) {
+    if !app.title_generating {
+        return;
+    }
+    app.title_generating = false;
+    let seed = app
+        .history
+        .first()
+        .cloned()
+        .unwrap_or_else(|| app.session.title.clone());
+    let prompt = build_session_title_prompt(&seed);
+    let agent_clone = Arc::clone(agent);
+    let store = app.session_store.clone();
+    let session_id = app.session.id.clone();
+    tokio::spawn(async move {
+        let Some(raw) = ({
+            let guard = agent_clone.lock().await;
+            guard.side_channel_completion(&prompt).await
+        }) else {
+            return;
+        };
+        let Some(store) = store else {
+            return;
+        };
+        if let Ok(mut session) = store.load(&session_id) {
+            if let Some(title) = session.set_generated_title(&raw) {
+                let title = title.to_string();
+                if let Err(err) = store.save(&mut session) {
+                    crate::debug_log::log(
+                        "session.title",
+                        &format!("failed to save generated title: {err:#}"),
+                    );
+                } else {
+                    crate::debug_log::log(
+                        "session.title",
+                        &format!("generated title '{title}' for session {session_id}"),
+                    );
+                }
+            }
+        }
+    });
+}
