@@ -476,6 +476,7 @@ impl<C: LlmClient> Agent<C> {
 
         let mut last_assistant_text = String::new();
         let mut loop_detector = LoopDetector::default();
+        self.progress = super::progress::ProgressTracker::new();
         let mut poll_log_lens: std::collections::HashMap<u64, u64> =
             std::collections::HashMap::new();
 
@@ -483,6 +484,31 @@ impl<C: LlmClient> Agent<C> {
         let mut used_tools = false;
         let mut tools_used_this_round = false;
         loop {
+            if self.progress_updates {
+                if let Some(reminder) = self.progress.check(Instant::now()) {
+                    let label = match reminder {
+                        super::progress::Reminder::SilentResponseBurst => "silent-response-burst",
+                        super::progress::Reminder::SilentDuration => "silent-duration",
+                    };
+                    debug_log::log(
+                        "agent.progress",
+                        &format!(
+                            "reminder injected reason={label} sent={}",
+                            self.progress.reminders_sent() + 1
+                        ),
+                    );
+                    self.messages
+                        .push(Message::user(super::progress::REMINDER_TEXT));
+                    self.context_tokens = self.context_tokens.saturating_add(
+                        estimate_message_tokens(&Message::user(super::progress::REMINDER_TEXT)),
+                    );
+                    self.progress.mark_sent();
+                    let _ = events.send(AgentEvent::ProgressNudge {
+                        reminder,
+                        sent: self.progress.reminders_sent(),
+                    });
+                }
+            }
             let active_policy = if compaction_policy.compact_tokens > 0
                 && self.budgets.source == ContextWindowSource::RuntimeLearned
             {
@@ -636,6 +662,9 @@ impl<C: LlmClient> Agent<C> {
 
             if !text_content.trim().is_empty() {
                 last_assistant_text = text_content.clone();
+                self.progress.observe_text();
+            } else {
+                self.progress.note_round_without_text(Instant::now());
             }
 
             if self.stream {

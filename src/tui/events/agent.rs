@@ -162,6 +162,19 @@ pub(crate) fn handle_agent_event(
             app.push_transcript(TranscriptItem::Compacted { before, after });
             app.mark_unread_if_manual();
         }
+        AgentEvent::ProgressNudge { reminder, sent } => {
+            let label = match reminder {
+                crate::agent::progress::Reminder::SilentResponseBurst => {
+                    "silent for several rounds"
+                }
+                crate::agent::progress::Reminder::SilentDuration => "silent for over a minute",
+            };
+            app.push_transcript(TranscriptItem::System(format!(
+                "Progress nudge sent ({label}; {sent}/{}).",
+                crate::agent::progress::MAX_REMINDERS_PER_TURN
+            )));
+            app.mark_unread_if_manual();
+        }
         AgentEvent::GoalVerifying => {
             app.set_status(AgentStatus::Executing(
                 ToolRoute::Builtin(ToolKind::ExecuteCode),
