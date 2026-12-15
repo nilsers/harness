@@ -83,7 +83,8 @@ fn truncates_large_output_preserving_head_and_tail() {
     let truncated = truncate_output(&input, 100);
     assert!(truncated.starts_with("AAAA"));
     assert!(truncated.ends_with("ZZZZ"));
-    assert!(truncated.contains("[truncated 300 bytes]"));
+    assert!(truncated.contains("[truncated 300 bytes;"));
+    assert!(truncated.contains("sed -n"));
 }
 
 #[test]

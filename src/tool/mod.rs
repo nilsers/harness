@@ -180,7 +180,10 @@ pub fn bash_tool_definition() -> ToolDefinition {
                           builds, tests, and managing processes. Returns exit code, stdout, \
                           stderr, and whether execution timed out. For long-running commands set \
                           `background: true` to start a detached job and get its id immediately; \
-                          then inspect it with `harness jobs list|log <id>|wait <id>|kill <id>`."
+                          then inspect it with `harness jobs list|log <id>|wait <id>|kill <id>`. \
+                          Guidelines: prefer `rg` over `grep` for codebase search; use \
+                          `sed -n 'A,Bp'` to page through large files instead of `cat`; prefer \
+                          `git apply` or heredocs for file edits over ad-hoc rewriting."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -216,7 +219,9 @@ pub fn execute_code_tool_definition() -> ToolDefinition {
             name: PYTHON_TOOL_NAME.to_string(),
             description: "Execute Python 3 code in a persistent stateful session (variables and \
                           imports persist across calls until reset or timeout). Use for \
-                          computation, data processing, structured transforms, and programmatic logic."
+                          computation, data processing, structured transforms, and programmatic logic. \
+                          Guidelines: reuse earlier variables and imports instead of recomputing; \
+                          print intermediate results to verify assumptions before building on them."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -263,7 +268,8 @@ pub fn truncate_output(text: &str, max_bytes: usize) -> String {
 
     let omitted = tail_start.saturating_sub(head_end);
     format!(
-        "{}\n... [truncated {} bytes] ...\n{}",
+        "{}\n... [truncated {} bytes; re-run with narrower output to retrieve the rest, \
+e.g. `sed -n 'A,Bp' <file>`, or pipe through `head`/`tail`] ...\n{}",
         &text[..head_end],
         omitted,
         &text[tail_start..]

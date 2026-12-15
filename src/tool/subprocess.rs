@@ -269,7 +269,9 @@ async fn read_bounded_output<R: AsyncRead + Unpin>(
             writer.path.display()
         )
     } else {
-        format!("{head_str}\n... [truncated {omitted} bytes] ...\n{tail_str}")
+        format!(
+            "{head_str}\n... [truncated {omitted} bytes; re-run with narrower output to retrieve the rest, e.g. `sed -n 'A,Bp' <file>`, or pipe through `head`/`tail`] ...\n{tail_str}"
+        )
     }
 }
 
