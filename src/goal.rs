@@ -86,14 +86,6 @@ pub fn build_verification_failed_prompt(output: &ToolOutput) -> String {
     )
 }
 
-pub fn build_compaction_prompt(objective: &str) -> String {
-    format!(
-        "Context is getting long. Summarize your progress toward the goal in three parts:\n\
-         Objective: {objective}\n\n\
-         (1) What we are doing, (2) current status (completed and verified work, relevant files/state), and (3) what to do next. Do NOT call any tools."
-    )
-}
-
 pub fn build_post_compaction_prompt(
     objective: &str,
     summary: &str,
