@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Raised the default per-turn tool round limit from 100 to 1,000 while a goal is active (`--goal` or `/goal`); `--max-turns` still overrides both defaults
+- Raised the default per-turn tool round limit from 100 to 1,000 while a goal is active (`--goal` or `/goal`); `--max-turns` still overrides both defaults [#14f63f4]
 
 ## [0.9.1] – 2026-12-15
 
