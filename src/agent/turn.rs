@@ -14,8 +14,9 @@ use crate::llm::{LlmClient, Message, StreamChunk};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
 use crate::tool::{
-    execute_bash_with_options, jobs, truncate_output, BashArgs, BashExecOptions, ExecuteCodeArgs,
-    ToolKind, ToolOutput, ToolRoute, BASH_TOOL_NAME, MAX_TIMEOUT_SECS, PYTHON_TOOL_NAME,
+    execute_bash_with_options, jobs, sanitize_terminal_output, truncate_output,
+    truncate_output_with_spill, BashArgs, BashExecOptions, ExecuteCodeArgs, ToolKind, ToolOutput,
+    ToolRoute, MAX_TIMEOUT_SECS,
 };
 
 use super::compaction::{
@@ -105,19 +106,24 @@ impl<C: LlmClient> Agent<C> {
         timeout: u64,
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> (String, bool) {
-        let ToolRoute::Mcp { server, tool } = route else {
+        let ToolRoute::Mcp { server, tool, .. } = route else {
             return (
                 "Error: internal routing error for MCP tool call.".to_string(),
                 true,
             );
         };
+        let wire_name = route.display_name();
+        let max_output_bytes = self.budgets.max_output_bytes;
+        let clamped_timeout = timeout.clamp(1, MAX_TIMEOUT_SECS);
         let _ = events.send(AgentEvent::Executing {
             kind: route.clone(),
             command: args_json.to_string(),
         });
         debug_log::log_block(
             "tool.exec",
-            &format!("kind=mcp timeout={timeout}s server={server} tool={tool}"),
+            &format!(
+                "kind=mcp timeout={clamped_timeout}s max_output_bytes={max_output_bytes} server={server} tool={tool}"
+            ),
             args_json,
         );
         let started = Instant::now();
@@ -140,36 +146,47 @@ impl<C: LlmClient> Agent<C> {
             }
         };
         let output = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout.min(MAX_TIMEOUT_SECS)),
-            self.mcp.call(&route.display_name(), parsed_args),
+            std::time::Duration::from_secs(clamped_timeout),
+            self.mcp.call(&wire_name, parsed_args),
         )
         .await;
         match output {
             Ok(Ok(result)) => {
                 let failed = result.is_error;
-                let formatted = if result.text.is_empty() {
+                let sanitized = sanitize_terminal_output(&result.text);
+                let truncated =
+                    truncate_output_with_spill(&sanitized, max_output_bytes, &wire_name);
+                let formatted = if truncated.is_empty() {
                     "(no output)".to_string()
+                } else if failed {
+                    format!("status: mcp_error\n{truncated}")
                 } else {
-                    result.text.clone()
+                    truncated
                 };
                 debug_log::log(
                     "tool.result",
                     &format!(
-                        "kind=mcp elapsed={}ms server={server} tool={tool} is_error={failed} llm_text={}B",
+                        "kind=mcp elapsed={}ms server={server} tool={tool} is_error={failed} raw={}B llm_text={}B",
                         started.elapsed().as_millis(),
+                        result.text.len(),
                         formatted.len()
                     ),
                 );
-                if debug_log::is_enabled() {
-                    debug_log::log_block("tool.raw_stdout", &route.display_name(), &result.text);
+                if debug_log::is_enabled() && !result.text.is_empty() {
+                    debug_log::log_block("tool.raw_stdout", &wire_name, &result.text);
                 }
+                let ui_stdout = if sanitized.len() > max_output_bytes {
+                    truncate_output(&sanitized, max_output_bytes)
+                } else {
+                    sanitized.into_owned()
+                };
                 let _ = events.send(AgentEvent::ToolResult {
                     kind: route.clone(),
                     command: args_json.to_string(),
                     output: ToolOutput {
                         exit_code: Some(if failed { 1 } else { 0 }),
                         timed_out: false,
-                        stdout: result.text.clone(),
+                        stdout: ui_stdout,
                         stderr: String::new(),
                     },
                     summary: None,
@@ -199,9 +216,9 @@ impl<C: LlmClient> Agent<C> {
                 (err_text, true)
             }
             Err(_) => {
+                self.mcp.kill_server_for(&wire_name).await;
                 let err_text = format!(
-                    "Error: MCP tool call '{}' timed out after {timeout}s",
-                    route.display_name()
+                    "Error: MCP tool call '{wire_name}' timed out after {clamped_timeout}s"
                 );
                 debug_log::log("tool.error", &format!("kind=mcp {err_text}"));
                 let _ = events.send(AgentEvent::ToolResult {
@@ -433,13 +450,26 @@ impl<C: LlmClient> Agent<C> {
             ),
             user_input,
         );
-        let tools = self.all_tool_definitions().await;
+        let initial_tools = self.refresh_tool_definitions().await;
+        let tool_tokens = estimate_tools_tokens(&initial_tools);
+        if !self.warned_tool_schema_budget
+            && self.budgets.context_window > 0
+            && tool_tokens > self.budgets.context_window / 5
+        {
+            self.warned_tool_schema_budget = true;
+            let pct = (tool_tokens.saturating_mul(100)) / self.budgets.context_window;
+            let warning = format!(
+                "Tool schemas consume ~{tool_tokens} tokens ({pct}% of {} context window). Consider filtering MCP servers via HARNESS_MCP.",
+                self.budgets.context_window
+            );
+            debug_log::log("mcp.budget", &warning);
+            let _ = events.send(AgentEvent::Message(warning));
+        }
         let user_msg = Message::user(user_input);
         let user_msg_tokens = estimate_message_tokens(&user_msg);
         self.messages.push(user_msg);
         if self.context_tokens == 0 {
-            self.context_tokens =
-                estimate_messages_tokens(&self.messages) + estimate_tools_tokens(&tools);
+            self.context_tokens = estimate_messages_tokens(&self.messages) + tool_tokens;
         } else {
             self.context_tokens = self.context_tokens.saturating_add(user_msg_tokens);
         }
@@ -495,6 +525,7 @@ impl<C: LlmClient> Agent<C> {
                 }
             }
 
+            let tools = self.refresh_tool_definitions().await;
             let mut retried_after_overflow = false;
             let (response, saw_reasoning) = loop {
                 let _ = events.send(AgentEvent::Thinking);
@@ -629,9 +660,14 @@ impl<C: LlmClient> Agent<C> {
                 }
 
                 let Some(route) = self.resolve_tool_route(&call.function.name) else {
+                    let available: Vec<String> = tools
+                        .iter()
+                        .map(|t| format!("'{}'", t.function.name))
+                        .collect();
                     let mut msg = format!(
-                        "Error: Unknown tool '{}'. Available tools: '{}' and '{}'.",
-                        call.function.name, BASH_TOOL_NAME, PYTHON_TOOL_NAME
+                        "Error: Unknown tool '{}'. Available tools: {}.",
+                        call.function.name,
+                        available.join(", ")
                     );
                     apply_loop_action(
                         loop_detector.record(&call.function.name, &call.function.arguments, true),
@@ -645,9 +681,52 @@ impl<C: LlmClient> Agent<C> {
 
                 let Some(kind) = route.builtin_kind() else {
                     let route_name = route.display_name();
+                    let mcp_info = self.resolve_mcp_info(&route);
+                    let is_read_only = mcp_info.as_ref().is_some_and(|i| i.read_only);
+                    let server_requires_approval =
+                        mcp_info.as_ref().is_some_and(|i| i.requires_approval);
+                    let mcp_timeout = self.mcp_call_timeout(&route);
+
                     if self.mode.is_plan() {
+                        if is_read_only {
+                            let (mut formatted, failed) = self
+                                .execute_tool_call(
+                                    route,
+                                    &call.function.arguments,
+                                    mcp_timeout,
+                                    events,
+                                )
+                                .await;
+                            tools_used_this_round = true;
+                            apply_loop_action(
+                                loop_detector.record(&route_name, &call.function.arguments, failed),
+                                &mut formatted,
+                                events,
+                                &mut doom_loop_reason,
+                            );
+                            self.push_tool_message(
+                                call.id,
+                                format!("Plan Mode (read-only):\n{formatted}"),
+                            );
+                            continue;
+                        }
+
+                        let reason =
+                            format!("MCP tool '{route_name}' is not marked read_only in mcp.json");
+                        debug_log::log(
+                            "guardrail.plan_mode",
+                            &format!(
+                                "BLOCKED kind={route_name} reason={reason} cmd={}",
+                                call.function.arguments
+                            ),
+                        );
+                        let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
+                            kind: route.clone(),
+                            command: call.function.arguments.clone(),
+                            reason: reason.clone(),
+                        });
                         let mut msg = format!(
-                            "Blocked in Plan Mode: MCP tool '{route_name}' is not available in read-only Plan Mode."
+                            "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands or read_only MCP servers to inspect context and present your plan."
                         );
                         apply_loop_action(
                             loop_detector.record(&route_name, &call.function.arguments, true),
@@ -659,7 +738,15 @@ impl<C: LlmClient> Agent<C> {
                         continue;
                     }
 
-                    let risk_warning = if !self.mode.is_auto() {
+                    let risk_warning = if server_requires_approval {
+                        let srv = mcp_info
+                            .as_ref()
+                            .map(|i| i.server.as_str())
+                            .unwrap_or("mcp");
+                        Some(format!(
+                            "MCP server '{srv}' requires explicit approval (requires_approval: true)."
+                        ))
+                    } else if !self.mode.is_auto() {
                         Some(format!(
                             "MCP tool '{route_name}' executes external server logic."
                         ))
@@ -675,7 +762,6 @@ impl<C: LlmClient> Agent<C> {
                                 call.function.arguments
                             ),
                         );
-                        let mcp_timeout = self.mcp_call_timeout(&route);
                         match self
                             .request_approval(
                                 route.clone(),
@@ -707,7 +793,6 @@ impl<C: LlmClient> Agent<C> {
                         }
                     }
 
-                    let mcp_timeout = self.mcp_call_timeout(&route);
                     let (mut formatted, failed) = self
                         .execute_tool_call(route, &call.function.arguments, mcp_timeout, events)
                         .await;

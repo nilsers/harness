@@ -10,6 +10,7 @@ An interactive TUI (and headless `--goal`) AI coding agent written in Rust, equi
 - **Safety & Plan Mode**: High-risk command detection, read-only Plan Mode allowlist, sensitive env-var scrubbing, and bounded tool timeouts/output.
 - **Extensible components**: Project-local `.harness/components.json` and `.harness/bin/` commands with output filtering (`harness run`).
 - **Per-user and per-project skills**: Discover `<skill-dir>/SKILL.md` files with YAML frontmatter from `~/.harness/skills/`, `~/.agents/skills/`, `.harness/skills/`, and `.agents/skills/`. Invoke via `/skills` with an interactive modal picker, `/` filtering, `v`/`Space` detail preview, and `<skill>` XML injection into agent turns (zero system-prompt overhead).
+- **MCP (Model Context Protocol) servers**: Connect local `stdio` and remote Streamable `HTTP` MCP servers from `~/.harness/mcp.json` and `.harness/mcp.json`, including OAuth 2.1 PKCE sign-in (`/mcp login <name>`, `harness mcp login <name>`) with `0600` credential storage in `~/.harness/mcp-auth.json`.
 
 ## Installation
 
@@ -108,6 +109,8 @@ harness --continue
 | `HARNESS_DEBUG` | `--debug` | Enable file-backed debug logging |
 | `HARNESS_DEBUG_LOG` | `--debug-log` | Custom debug log file path |
 | `HARNESS_NO_UPDATE_CHECK` | `--no-update-check` | Disable background startup update check |
+| `HARNESS_MCP_CONFIG` | `--mcp-config` | Additional MCP server config file merged on top of `~/.harness/mcp.json` and `.harness/mcp.json` |
+| `HARNESS_MCP` | `--mcp-servers` | Comma-separated list of MCP server names to enable |
 
 Run `harness --help` for the full list of options.
 

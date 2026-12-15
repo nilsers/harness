@@ -1,24 +1,156 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use reqwest::Url;
 use serde::Deserialize;
 
-use crate::guardrails::is_sensitive_env_var;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpAuth {
+    StaticHeader,
+    OAuth,
+}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Origin of a server entry, used to decide trust for automatic process launch.
+/// Project-local and override files may declare arbitrary stdio commands, so
+/// servers from these sources are gated behind explicit user trust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSource {
+    Global,
+    Project,
+    Override,
+}
+
+impl ConfigSource {
+    /// Only `Global` config is trusted by default; it is user-authored at
+    /// `~/.harness/mcp.json`. Other sources require an explicit trust record.
+    pub fn trusted_by_default(self) -> bool {
+        matches!(self, ConfigSource::Global)
+    }
+}
+
+/// Stable fingerprint of a server entry (name, source, transport settings).
+/// Used by the trust store: any change to the entry invalidates trust.
+pub fn server_fingerprint(cfg: &McpServerConfig) -> String {
+    let source = match cfg.source {
+        ConfigSource::Global => "global",
+        ConfigSource::Project => "project",
+        ConfigSource::Override => "override",
+    };
+    let mut material = match &cfg.spec {
+        McpServerSpec::Stdio { command, args, env } => {
+            let args = args.join("\u{1f}");
+            let env = env
+                .iter()
+                .map(|(k, v)| format!("{k}\u{1f}{v}"))
+                .collect::<Vec<_>>()
+                .join("\u{1e}");
+            format!("stdio\u{1f}{command}\u{1f}{args}\u{1f}{env}")
+        }
+        McpServerSpec::Http {
+            url,
+            headers,
+            auth,
+            oauth,
+        } => {
+            let auth = match auth {
+                HttpAuth::StaticHeader => "static-header",
+                HttpAuth::OAuth => "oauth",
+            };
+            let headers = headers
+                .iter()
+                .map(|(k, v)| format!("{k}\u{1f}{v}"))
+                .collect::<Vec<_>>()
+                .join("\u{1e}");
+            format!(
+                "http\u{1f}{url}\u{1f}{auth}\u{1f}{headers}\u{1f}{:?}\u{1f}{:?}",
+                oauth.client_id, oauth.scopes
+            )
+        }
+    };
+    material.push('\n');
+    material.push_str(&format!("name\u{1f}{}\u{1f}source\u{1f}{source}", cfg.name));
+    crate::crypto::sha256_hex(material.as_bytes())
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct OAuthClientOverrides {
+    #[serde(default, alias = "clientId")]
+    pub client_id: Option<String>,
+    #[serde(default, alias = "clientSecret")]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default, alias = "callbackPort")]
+    pub callback_port: Option<u16>,
+}
+
+impl fmt::Debug for OAuthClientOverrides {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthClientOverrides")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("scopes", &self.scopes)
+            .field("callback_port", &self.callback_port)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub enum McpServerSpec {
     Stdio {
         command: String,
         args: Vec<String>,
         env: BTreeMap<String, String>,
     },
+    Http {
+        url: String,
+        headers: BTreeMap<String, String>,
+        auth: HttpAuth,
+        oauth: OAuthClientOverrides,
+    },
+}
+
+impl fmt::Debug for McpServerSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            McpServerSpec::Stdio { command, args, env } => {
+                let redacted_keys: Vec<&String> = env.keys().collect();
+                f.debug_struct("Stdio")
+                    .field("command", command)
+                    .field("args", args)
+                    .field("env_keys", &redacted_keys)
+                    .finish()
+            }
+            McpServerSpec::Http {
+                url,
+                headers,
+                auth,
+                oauth,
+            } => {
+                let redacted_headers: Vec<&String> = headers.keys().collect();
+                f.debug_struct("Http")
+                    .field("url", url)
+                    .field("header_keys", &redacted_headers)
+                    .field("auth", auth)
+                    .field("oauth", oauth)
+                    .finish()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct McpServerConfig {
     pub name: String,
+    pub source: ConfigSource,
     pub spec: McpServerSpec,
+    pub workdir: Option<PathBuf>,
     pub timeout_secs: u64,
     pub requires_approval: bool,
     pub read_only: bool,
@@ -32,11 +164,18 @@ struct McpFile {
 
 #[derive(Debug, Deserialize)]
 struct McpServerEntry {
-    command: String,
+    #[serde(default)]
+    command: Option<String>,
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default, alias = "serverUrl")]
+    url: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    oauth: Option<OAuthClientOverrides>,
     #[serde(default)]
     timeout_secs: Option<u64>,
     #[serde(default, alias = "requiresApproval")]
@@ -52,25 +191,93 @@ pub const PROJECT_MCP_CONFIG: &str = ".harness/mcp.json";
 pub const DEFAULT_MCP_TIMEOUT_SECS: u64 = 30;
 pub const MAX_MCP_TIMEOUT_SECS: u64 = 300;
 
+/// Validates an MCP or OAuth endpoint URL:
+/// - `https://` is accepted for any valid host.
+/// - `http://` is accepted ONLY for loopback hosts (`127.0.0.0/8`, `[::1]`, or exact `localhost`).
+/// - Rejects non-HTTP(S) schemes, missing hosts, and embedded userinfo credentials.
+pub fn validate_mcp_http_url(raw_url: &str, label: &str) -> Result<Url> {
+    let trimmed = raw_url.trim();
+    let parsed =
+        Url::parse(trimmed).with_context(|| format!("invalid URL for {label}: '{trimmed}'"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("URL for {label} must not embed username/password credentials");
+    }
+    let Some(host_str) = parsed.host_str() else {
+        bail!("URL for {label} is missing a host: '{trimmed}'");
+    };
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" => {
+            let is_loopback = if host_str.eq_ignore_ascii_case("localhost") {
+                true
+            } else {
+                let ip_raw = host_str.trim_start_matches('[').trim_end_matches(']');
+                ip_raw
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+            };
+            if is_loopback {
+                Ok(parsed)
+            } else {
+                bail!(
+                    "insecure 'http://' URL rejected for {label} ('{trimmed}'): \
+                     non-loopback endpoints must use 'https://'"
+                )
+            }
+        }
+        other => bail!(
+            "unsupported URL scheme '{other}://' for {label}: expected 'https://' (or 'http://' on loopback)"
+        ),
+    }
+}
+
 pub fn load_mcp_configs(
     workdir: &Path,
     override_path: Option<&Path>,
     env_filter: Option<&str>,
 ) -> Result<Vec<McpServerConfig>> {
+    let global = home_dir().join(GLOBAL_MCP_CONFIG);
+    let project = workdir.join(PROJECT_MCP_CONFIG);
+    load_mcp_configs_from_paths(
+        Some(workdir),
+        Some(global.as_path()),
+        Some(project.as_path()),
+        override_path,
+        env_filter,
+    )
+}
+
+pub fn load_mcp_configs_from_paths(
+    workdir: Option<&Path>,
+    global_path: Option<&Path>,
+    project_path: Option<&Path>,
+    override_path: Option<&Path>,
+    env_filter: Option<&str>,
+) -> Result<Vec<McpServerConfig>> {
     let mut merged: BTreeMap<String, McpServerConfig> = BTreeMap::new();
 
-    if let Some(path) = override_path {
-        load_file_into(path, &mut merged)
-            .with_context(|| format!("failed to load MCP config {}", path.display()))?;
-    } else {
-        let global = home_dir().join(GLOBAL_MCP_CONFIG);
-        let _ = load_file_into(&global, &mut merged);
-        let project = workdir.join(PROJECT_MCP_CONFIG);
-        let _ = load_file_into(&project, &mut merged);
+    if let Some(global) = global_path {
+        if global.is_file() {
+            load_file_into(global, ConfigSource::Global, workdir, false, &mut merged)?;
+        }
+    }
+    if let Some(project) = project_path {
+        if project.is_file() {
+            load_file_into(project, ConfigSource::Project, workdir, false, &mut merged)?;
+        }
+    }
+    if let Some(extra) = override_path {
+        load_file_into(extra, ConfigSource::Override, workdir, true, &mut merged)
+            .with_context(|| format!("failed to load MCP config {}", extra.display()))?;
     }
 
     let only: Option<Vec<String>> = env_filter
-        .map(|f| f.split(',').map(|s| s.trim().to_string()).collect())
+        .map(|f| {
+            f.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .filter(|v: &Vec<String>| !v.is_empty());
 
     let mut configs: Vec<McpServerConfig> = merged.into_values().collect();
@@ -80,8 +287,17 @@ pub fn load_mcp_configs(
     Ok(configs)
 }
 
-fn load_file_into(path: &Path, out: &mut BTreeMap<String, McpServerConfig>) -> Result<()> {
+fn load_file_into(
+    path: &Path,
+    source: ConfigSource,
+    workdir: Option<&Path>,
+    require_exists: bool,
+    out: &mut BTreeMap<String, McpServerConfig>,
+) -> Result<()> {
     if !path.is_file() {
+        if require_exists {
+            bail!("MCP config file does not exist: {}", path.display());
+        }
         return Ok(());
     }
     let raw = std::fs::read_to_string(path)
@@ -91,22 +307,73 @@ fn load_file_into(path: &Path, out: &mut BTreeMap<String, McpServerConfig>) -> R
 
     for (name, entry) in parsed.mcp_servers {
         if entry.disabled {
+            out.remove(&name);
             continue;
         }
-        let env = expand_env_vars(&entry.env);
-        let sanitized = env
-            .into_iter()
-            .filter(|(k, _)| !is_sensitive_env_var(k))
-            .collect();
+        let has_cmd = entry
+            .command
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
+        let has_url = entry.url.as_deref().is_some_and(|u| !u.trim().is_empty());
+
+        let spec = match (has_cmd, has_url) {
+            (true, true) => bail!(
+                "MCP server '{name}' in {} cannot specify both 'command' and 'url'",
+                path.display()
+            ),
+            (false, false) => bail!(
+                "MCP server '{name}' in {} must specify either 'command' (stdio) or 'url' (http)",
+                path.display()
+            ),
+            (true, false) => {
+                let command = entry.command.expect("checked has_cmd");
+                let env = expand_env_vars(&entry.env);
+                McpServerSpec::Stdio {
+                    command,
+                    args: entry.args,
+                    env,
+                }
+            }
+            (false, true) => {
+                let raw_url = expand_vars(entry.url.as_deref().expect("checked has_url"));
+                let validated = validate_mcp_http_url(
+                    &raw_url,
+                    &format!("MCP server '{name}' in {}", path.display()),
+                )?;
+                let headers = expand_env_vars(&entry.headers);
+                let has_auth_header = headers
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("authorization"));
+                let auth = if has_auth_header {
+                    HttpAuth::StaticHeader
+                } else {
+                    HttpAuth::OAuth
+                };
+                let mut oauth = entry.oauth.unwrap_or_default();
+                oauth.client_id = oauth
+                    .client_id
+                    .map(|v| expand_vars(&v))
+                    .filter(|v| !v.trim().is_empty());
+                oauth.client_secret = oauth
+                    .client_secret
+                    .map(|v| expand_vars(&v))
+                    .filter(|v| !v.trim().is_empty());
+                McpServerSpec::Http {
+                    url: validated.to_string(),
+                    headers,
+                    auth,
+                    oauth,
+                }
+            }
+        };
+
         out.insert(
             name.clone(),
             McpServerConfig {
                 name,
-                spec: McpServerSpec::Stdio {
-                    command: entry.command,
-                    args: entry.args,
-                    env: sanitized,
-                },
+                source,
+                spec,
+                workdir: workdir.map(Path::to_path_buf),
                 timeout_secs: entry
                     .timeout_secs
                     .unwrap_or(DEFAULT_MCP_TIMEOUT_SECS)
@@ -127,7 +394,7 @@ fn expand_env_vars(map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     out
 }
 
-fn expand_vars(input: &str) -> String {
+pub(crate) fn expand_vars(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find("${") {
@@ -146,7 +413,7 @@ fn expand_vars(input: &str) -> String {
     out
 }
 
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
@@ -157,7 +424,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_stdio_server_with_options() {
+    fn parses_stdio_server_with_options_and_preserves_sensitive_env() {
+        std::env::set_var("HARNESS_MCP_GH_TEST_TOKEN", "ghp_secret_value");
         let dir = tempfile_dir("mcp_config_parse");
         let path = dir.join("mcp.json");
         std::fs::write(
@@ -167,6 +435,7 @@ mod tests {
     "github": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_TOKEN": "${HARNESS_MCP_GH_TEST_TOKEN}" },
       "timeout_secs": 60,
       "requires_approval": true,
       "read_only": false
@@ -177,12 +446,159 @@ mod tests {
         )
         .unwrap();
         let mut merged = BTreeMap::new();
-        load_file_into(&path, &mut merged).unwrap();
+        load_file_into(&path, ConfigSource::Project, Some(&dir), true, &mut merged).unwrap();
         let cfg = merged.get("github").expect("github server");
         assert_eq!(cfg.timeout_secs, 60);
         assert!(cfg.requires_approval);
         assert!(!cfg.read_only);
+        let McpServerSpec::Stdio { ref env, .. } = cfg.spec else {
+            panic!("expected Stdio spec");
+        };
+        assert_eq!(
+            env.get("GITHUB_TOKEN").map(String::as_str),
+            Some("ghp_secret_value"),
+            "explicitly configured sensitive env vars must reach the MCP server"
+        );
+        assert!(!format!("{:?}", cfg.spec).contains("ghp_secret_value"));
         assert!(!merged.contains_key("skipme"));
+    }
+
+    #[test]
+    fn parses_http_servers_auth_modes_and_enforces_url_security() {
+        std::env::set_var("HARNESS_MCP_BEARER_TEST", "tok_live_123");
+        let dir = tempfile_dir("mcp_config_http");
+        let path = dir.join("mcp.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "mcpServers": {
+    "remote_oauth": {
+      "url": "https://mcp.example.com/v1/mcp",
+      "oauth": { "scopes": ["mcp:tools"] }
+    },
+    "local_http": {
+      "url": "http://127.0.0.1:8787/mcp",
+      "headers": { "authorization": "Bearer ${HARNESS_MCP_BEARER_TEST}" }
+    },
+    "localhost_ipv6": {
+      "url": "http://[::1]:9000/mcp"
+    },
+    "localhost_domain": {
+      "url": "http://localhost:3000/mcp"
+    }
+  }
+}"#,
+        )
+        .unwrap();
+
+        let mut merged = BTreeMap::new();
+        load_file_into(&path, ConfigSource::Project, Some(&dir), true, &mut merged).unwrap();
+
+        let oauth_srv = merged.get("remote_oauth").unwrap();
+        match &oauth_srv.spec {
+            McpServerSpec::Http {
+                url, auth, oauth, ..
+            } => {
+                assert_eq!(url, "https://mcp.example.com/v1/mcp");
+                assert_eq!(*auth, HttpAuth::OAuth);
+                assert_eq!(oauth.scopes, vec!["mcp:tools".to_string()]);
+            }
+            other => panic!("expected Http spec, got {other:?}"),
+        }
+
+        let static_srv = merged.get("local_http").unwrap();
+        match &static_srv.spec {
+            McpServerSpec::Http {
+                url, headers, auth, ..
+            } => {
+                assert_eq!(url, "http://127.0.0.1:8787/mcp");
+                assert_eq!(*auth, HttpAuth::StaticHeader);
+                assert_eq!(
+                    headers.get("authorization").map(String::as_str),
+                    Some("Bearer tok_live_123")
+                );
+                assert!(!format!("{:?}", static_srv.spec).contains("tok_live_123"));
+            }
+            other => panic!("expected Http spec, got {other:?}"),
+        }
+
+        assert!(merged.contains_key("localhost_ipv6"));
+        assert!(merged.contains_key("localhost_domain"));
+
+        // Non-loopback http:// must be rejected (downgrade protection).
+        assert!(validate_mcp_http_url("http://mcp.example.com/mcp", "remote").is_err());
+        assert!(validate_mcp_http_url("http://localhost.evil.com/mcp", "spoof").is_err());
+        assert!(validate_mcp_http_url("ftp://mcp.example.com/mcp", "ftp").is_err());
+        assert!(validate_mcp_http_url("https://user:pass@mcp.example.com/mcp", "creds").is_err());
+    }
+
+    #[test]
+    fn rejects_server_with_both_or_neither_command_and_url() {
+        let dir = tempfile_dir("mcp_config_invalid");
+        let both = dir.join("both.json");
+        std::fs::write(
+            &both,
+            r#"{"mcpServers": {"bad": {"command": "npx", "url": "https://example.com/mcp"}}}"#,
+        )
+        .unwrap();
+        let mut merged = BTreeMap::new();
+        let err =
+            load_file_into(&both, ConfigSource::Project, None, true, &mut merged).unwrap_err();
+        assert!(err.to_string().contains("cannot specify both"));
+
+        let neither = dir.join("neither.json");
+        std::fs::write(&neither, r#"{"mcpServers": {"bad": {"timeout_secs": 10}}}"#).unwrap();
+        let err2 =
+            load_file_into(&neither, ConfigSource::Project, None, true, &mut merged).unwrap_err();
+        assert!(err2.to_string().contains("must specify either"));
+    }
+
+    #[test]
+    fn project_and_override_merge_and_can_disable_global_server() {
+        let dir = tempfile_dir("mcp_config_merge");
+        let global = dir.join("global.json");
+        let project = dir.join("project.json");
+        let extra = dir.join("extra.json");
+        std::fs::write(
+            &global,
+            r#"{"mcpServers": {
+                "alpha": {"command": "alpha-global", "timeout_secs": 10},
+                "beta": {"command": "beta-global"}
+            }}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &project,
+            r#"{"mcpServers": {
+                "alpha": {"disabled": true},
+                "beta": {"command": "beta-project", "read_only": true}
+            }}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &extra,
+            r#"{"mcpServers": {
+                "gamma": {"command": "gamma-extra", "requires_approval": true}
+            }}"#,
+        )
+        .unwrap();
+
+        let configs = load_mcp_configs_from_paths(
+            Some(&dir),
+            Some(&global),
+            Some(&project),
+            Some(&extra),
+            None,
+        )
+        .unwrap();
+        let names: Vec<&str> = configs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["beta", "gamma"]);
+        let beta = configs.iter().find(|c| c.name == "beta").unwrap();
+        assert!(beta.read_only);
+        let McpServerSpec::Stdio { ref command, .. } = beta.spec else {
+            panic!("expected Stdio spec");
+        };
+        assert_eq!(command, "beta-project");
     }
 
     #[test]
@@ -204,7 +620,7 @@ mod tests {
         )
         .unwrap();
         let mut merged = BTreeMap::new();
-        load_file_into(&path, &mut merged).unwrap();
+        load_file_into(&path, ConfigSource::Project, None, true, &mut merged).unwrap();
         assert!(merged.contains_key("srv"));
     }
 

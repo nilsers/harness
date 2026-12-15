@@ -355,4 +355,42 @@ mod tests {
         assert!(s.title.ends_with('…'));
         assert_eq!(s.title.chars().count(), 61);
     }
+
+    #[test]
+    fn deserializes_legacy_tool_kind_and_mcp_tool_route_in_transcript() {
+        use crate::tool::ToolKind;
+
+        let legacy_json = r#"{
+            "ToolResult": {
+                "kind": "Bash",
+                "command": "ls",
+                "output": { "exit_code": 0, "timed_out": false, "stdout": "ok\n", "stderr": "" }
+            }
+        }"#;
+        let item: TranscriptItem =
+            serde_json::from_str(legacy_json).expect("legacy ToolKind string must deserialize");
+        assert!(matches!(
+            item,
+            TranscriptItem::ToolResult {
+                kind: ToolRoute::Builtin(ToolKind::Bash),
+                ..
+            }
+        ));
+
+        let v011_mcp_json = r#"{
+            "ToolDeclined": {
+                "kind": { "Mcp": { "server": "github", "tool": "create_issue" } },
+                "command": "{}"
+            }
+        }"#;
+        let mcp_item: TranscriptItem =
+            serde_json::from_str(v011_mcp_json).expect("v0.11 ToolRoute::Mcp must deserialize");
+        match mcp_item {
+            TranscriptItem::ToolDeclined { kind, .. } => {
+                assert_eq!(kind.display_name(), "mcp_github_create_issue");
+                assert_eq!(kind.human_label(), "github · create_issue");
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
 }

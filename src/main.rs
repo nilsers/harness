@@ -103,6 +103,23 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(SubCommand::Mcp(ref mcp_args)) = config.command {
+        let workdir = config.resolved_workdir();
+        let cred_store = crate::mcp::oauth::CredentialStore::global();
+        let exit_code = headless::run_mcp_subcommand(
+            mcp_args,
+            &workdir,
+            config.mcp_config.as_deref(),
+            config.mcp_servers.as_deref(),
+            cred_store,
+        )
+        .await;
+        if exit_code != 0 {
+            std::process::exit(exit_code);
+        }
+        return Ok(());
+    }
+
     if let Some(SubCommand::Run(ref run_args)) = config.command {
         let workdir = config.resolved_workdir();
         let registry = ComponentRegistry::load(&workdir);
@@ -242,10 +259,12 @@ async fn main() -> Result<()> {
     if !discovered_entries.is_empty() {
         client.seed_reported_context_windows(&discovered_entries);
     }
-    let mcp_manager = match crate::mcp::McpManager::from_config(
+    let cred_store = crate::mcp::oauth::CredentialStore::global();
+    let mcp_manager = match crate::mcp::McpManager::from_config_with_store(
         &workdir,
         config.mcp_config.as_deref(),
         config.mcp_servers.as_deref(),
+        cred_store,
     )
     .await
     {

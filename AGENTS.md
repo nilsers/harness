@@ -9,6 +9,7 @@
 - `src/debug_log.rs` — File-backed debug logger (`--debug`, `--debug-log`, `/debug`).
 - `src/components/` — User-extendable software components (`.harness/components.json`, `.harness/bin/`), output filters (`filters.rs`), and runner (`runner.rs`).
 - `src/llm/` — OpenAI-compatible HTTP/SSE client (`client.rs`), wire types (`types.rs`), streaming accumulator (`sse.rs`), and `LlmClient` trait (`mod.rs`).
+- `src/mcp/` — Optional stdio & Streamable HTTP MCP (Model Context Protocol) client (`client.rs`, `http.rs`), config loader (`config.rs`), OAuth 2.1 PKCE/DCR flow & `0600` credential store (`oauth/`), and `McpManager` (`mod.rs`) exposing user-configured MCP server tools (`~/.harness/mcp.json`, `.harness/mcp.json`, `~/.harness/mcp-auth.json`).
 - `src/model_limits.rs` — Multi-tier model context window resolution, proportional compaction/tool-output budget scaling, and provider 400-error limit parsing.
 - `src/tool/` — `bash` and stateful `execute_code` schemas & truncation (`mod.rs`), bounded subprocess runner (`subprocess.rs`), and persistent Python 3 REPL worker (`python.rs`).
 - `src/guardrails/` — High-risk command detection (`risk.rs`), read-only Plan Mode bash allowlist (`plan_mode.rs`), and sensitive env-var scrubbing (`mod.rs`).
@@ -115,7 +116,7 @@ After the script finishes, the workflow builds the macOS aarch64 binary and publ
 
 ## Design & Coding Rules
 
-- **Two-tool design:** Keep `bash` (files/processes) and `execute_code` (stateful Python 3 REPL) as the two LLM tools unless explicitly asked to introduce another tool.
+- **Two-tool design:** Keep `bash` (files/processes) and `execute_code` (stateful Python 3 REPL) as the two builtin LLM tools (alongside optional user-configured MCP server tools) unless explicitly asked to introduce another builtin tool.
 - **TUI hygiene:** Never print directly to `stdout`/`stderr` from library/agent/tool code—the TUI owns the terminal. Always restore raw mode and the alternate screen on exit or error.
 - **Safety & protocol invariants:**
   - Slice strings only on valid UTF-8 char boundaries (input cursor movement, `truncate_output`, markdown/tag parsing).

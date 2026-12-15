@@ -543,3 +543,68 @@ fn resolves_and_copies_path_for_tool_result_cell() {
         .push(TranscriptItem::Assistant("no path here".to_string()));
     assert!(app.resolve_cell_path(1).is_none());
 }
+
+#[tokio::test]
+async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_history() {
+    use super::events::{dispatch_user_prompt, handle_agent_event};
+    use super::state::PendingMcpAuth;
+    use tokio::sync::{mpsc, oneshot, Mutex};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (paste_tx, paste_rx) = oneshot::channel::<String>();
+    let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
+    app.pending_mcp_auth = Some(PendingMcpAuth {
+        server_name: "remote".to_string(),
+        paste_tx: Some(paste_tx),
+        cancel_tx: Some(cancel_tx),
+    });
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Arc::new(Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    let callback_url = "http://127.0.0.1:51234/callback?code=super_secret_code&state=st_123";
+    dispatch_user_prompt(
+        &mut app,
+        callback_url.to_string(),
+        &agent,
+        &event_tx,
+        &mut active_task,
+    );
+
+    assert!(
+        active_task.is_none(),
+        "pasted OAuth callback must not trigger an LLM turn"
+    );
+    assert!(
+        app.history.is_empty(),
+        "secret authorization code must not enter input history"
+    );
+    assert_eq!(paste_rx.await.unwrap(), callback_url);
+
+    handle_agent_event(
+        &mut app,
+        crate::agent::AgentEvent::McpAuthFinished {
+            name: "remote".to_string(),
+            result: Ok(3),
+        },
+        &mut active_task,
+    );
+    assert!(app.pending_mcp_auth.is_none());
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::System(s) if s.contains("Signed in to MCP server 'remote' (3 tools available)")
+    )));
+}

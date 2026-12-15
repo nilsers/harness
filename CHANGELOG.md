@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Streamable HTTP MCP client transport (`url` in `mcp.json`) supporting `Mcp-Session-Id`, `application/json` and `text/event-stream` SSE responses, transparent HTTP `404` session re-initialization, `DELETE` session cleanup, static `Authorization` headers, and HTTPS/loopback-only URL downgrade protection
+- OAuth 2.1 support for remote HTTP MCP servers: RFC 9728 Protected Resource Metadata & RFC 8414 Authorization Server discovery, issuer/resource validation, Dynamic Client Registration (plus optional static `oauth.client_id`), PKCE `S256`, loopback callback server, browser launch, SSH paste-redirect-URL fallback, proactive expiry refresh + reactive `401` refresh/retry, and atomic `0600` credential storage in `~/.harness/mcp-auth.json`
+- `/mcp login <name>`, `/mcp logout <name>`, `/mcp callback <url>`, and `/mcp cancel` TUI commands (with automatic interception of pasted localhost redirect URLs and live tool-index reload), plus `harness mcp list|login|logout` CLI subcommands
+- Welcome screen MCP status summary showing connected server/tool counts, servers needing sign-in, and startup failures
+- One-time context budget warning when active tool schemas exceed 20% of the model's context window
+- `tools/list` cursor pagination (`nextCursor`) and `stderr` tail diagnostics for failed or crashed MCP servers
+
+### Changed
+
+- Transcript tool bands now display MCP calls as `<server> · <tool>` with a summarized `key=value` argument preview
+- MCP servers now start concurrently at boot, sanitize and deduplicate tool names to OpenAI's `[a-zA-Z0-9_-]{1,64}` limit, and merge `--mcp-config` on top of global/project `mcp.json` files
+
+### Fixed
+
+- Sensitive environment variables configured in `mcp.json` (e.g. `GITHUB_TOKEN`) are now passed to the MCP server while unrelated sensitive variables from the parent shell are scrubbed
+- Resuming pre-`0.11.0` saved sessions no longer fails deserializing legacy `ToolKind` strings into `ToolRoute`
+- MCP child servers now spawn in their own Unix process group so timeout/shutdown `kill -KILL -<pgid>` terminates the full server process tree, and JSON-RPC application errors no longer kill healthy MCP servers
+- MCP tool outputs are now sanitized, truncated to `max_output_bytes`, and spilled to disk logs; `read_only` and `requires_approval` server flags are enforced in Plan and Auto modes; and MCP schemas are included in post-compaction token estimates
+- Project `.harness/mcp.json` and `--mcp-config` server entries now require explicit trust before launch: they start in an `AwaitingTrust` state (no process spawn) and can be approved with `/mcp trust <name>` / `harness mcp trust <name>`; trust records in `~/.harness/mcp-trust.json` are fingerprinted (SHA-256 over the server entry), so any config edit invalidates approval; `/mcp untrust` / `harness mcp untrust` revoke it
+- MCP wire-name allocation now searches an unbounded suffix space, so tool-name collisions can no longer silently shadow tools or emit duplicate names to the model API
+
 ## [0.13.0] – 2026-12-15
 
 ### Added

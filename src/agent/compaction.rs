@@ -9,7 +9,7 @@ use crate::model_limits::{
     fallback_msg_max_bytes, fallback_trim_target_tokens, shrink_tool_max_bytes,
     summary_input_target_tokens,
 };
-use crate::tool::{next_spill_log_path, tool_definitions, MAX_SPILL_BYTES};
+use crate::tool::{next_spill_log_path, MAX_SPILL_BYTES};
 
 use super::{Agent, AgentEvent};
 
@@ -537,7 +537,7 @@ impl<C: LlmClient> Agent<C> {
                 ],
             };
             self.context_tokens = estimate_messages_tokens(&self.messages)
-                + estimate_tools_tokens(&tool_definitions());
+                + estimate_tools_tokens(&self.current_tool_definitions);
             let after = self.messages.len();
             let _ = events.send(AgentEvent::ContextCompacted { before, after });
             let _ = events.send(AgentEvent::ContextUpdated {
@@ -562,7 +562,7 @@ impl<C: LlmClient> Agent<C> {
                     }
                 }
                 self.context_tokens = estimate_messages_tokens(&self.messages)
-                    + estimate_tools_tokens(&tool_definitions());
+                    + estimate_tools_tokens(&self.current_tool_definitions);
                 let after = self.messages.len();
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
                 let _ = events.send(AgentEvent::ContextUpdated {

@@ -68,6 +68,8 @@ pub enum SubCommand {
     /// Check for and install the latest harness release from GitHub
     #[command(visible_alias = "update")]
     Upgrade(UpgradeArgs),
+    /// Manage MCP servers and OAuth credentials (`list`, `login`, `logout`)
+    Mcp(McpArgs),
 }
 
 #[derive(Debug, Clone, Args)]
@@ -114,6 +116,44 @@ pub struct RunArgs {
 
     #[arg(last = true)]
     pub extra_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub command: Option<McpCommands>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum McpCommands {
+    /// List configured MCP servers and their status
+    List,
+    /// Sign in to an HTTP OAuth MCP server
+    Login {
+        /// Server name defined in mcp.json
+        name: String,
+        /// Print authorization URL without launching a browser automatically
+        #[arg(long, default_value_t = false)]
+        no_browser: bool,
+        /// Maximum seconds to wait for the OAuth callback
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
+    /// Remove stored OAuth credentials for an MCP server
+    Logout {
+        /// Server name defined in mcp.json
+        name: String,
+    },
+    /// Trust a project-scope or override MCP server so its process may launch
+    Trust {
+        /// Server name defined in mcp.json
+        name: String,
+    },
+    /// Remove the stored trust record for an MCP server
+    Untrust {
+        /// Server name defined in mcp.json
+        name: String,
+    },
 }
 
 pub mod prompt;
@@ -217,7 +257,7 @@ pub struct Config {
     #[arg(long, env = "HARNESS_NO_UPDATE_CHECK", default_value_t = false)]
     pub no_update_check: bool,
 
-    /// Path to an MCP server config file (overrides ~/.harness/mcp.json and .harness/mcp.json)
+    /// Path to an additional MCP server config file (merged on top of ~/.harness/mcp.json and .harness/mcp.json)
     #[arg(long, env = "HARNESS_MCP_CONFIG")]
     pub mcp_config: Option<PathBuf>,
 
@@ -477,6 +517,67 @@ mod tests {
                 assert!(args.force);
             }
             other => panic!("Expected Upgrade subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_mcp_login_and_logout_subcommands() {
+        let login_cfg = Config::parse_from([
+            "harness",
+            "mcp",
+            "login",
+            "github",
+            "--no-browser",
+            "--timeout",
+            "45",
+        ]);
+        match login_cfg.command {
+            Some(SubCommand::Mcp(McpArgs {
+                command:
+                    Some(McpCommands::Login {
+                        name,
+                        no_browser,
+                        timeout,
+                    }),
+            })) => {
+                assert_eq!(name, "github");
+                assert!(no_browser);
+                assert_eq!(timeout, 45);
+            }
+            other => panic!("Expected Mcp Login subcommand, got {other:?}"),
+        }
+
+        let logout_cfg = Config::parse_from(["harness", "mcp", "logout", "github"]);
+        match logout_cfg.command {
+            Some(SubCommand::Mcp(McpArgs {
+                command: Some(McpCommands::Logout { name }),
+            })) => {
+                assert_eq!(name, "github");
+            }
+            other => panic!("Expected Mcp Logout subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_mcp_trust_and_untrust_subcommands() {
+        let trust_cfg = Config::parse_from(["harness", "mcp", "trust", "github"]);
+        match trust_cfg.command {
+            Some(SubCommand::Mcp(McpArgs {
+                command: Some(McpCommands::Trust { name }),
+            })) => {
+                assert_eq!(name, "github");
+            }
+            other => panic!("Expected Mcp Trust subcommand, got {other:?}"),
+        }
+
+        let untrust_cfg = Config::parse_from(["harness", "mcp", "untrust", "github"]);
+        match untrust_cfg.command {
+            Some(SubCommand::Mcp(McpArgs {
+                command: Some(McpCommands::Untrust { name }),
+            })) => {
+                assert_eq!(name, "github");
+            }
+            other => panic!("Expected Mcp Untrust subcommand, got {other:?}"),
         }
     }
 }

@@ -1,5 +1,6 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 use crate::markdown::{highlight_diff_line, render_markdown, IconMode};
@@ -324,7 +325,7 @@ pub(super) fn append_transcript_item(
         TranscriptItem::ToolDeclined { kind, command } => {
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{} ", kind.display_name()),
+                    format!("{} ", kind.human_label()),
                     Style::default()
                         .fg(palette.yellow)
                         .add_modifier(Modifier::BOLD),
@@ -332,8 +333,9 @@ pub(super) fn append_transcript_item(
                 Span::styled(" DECLINED ", badge_style(palette.yellow)),
             ]));
             let prefix = match kind.builtin_kind() {
-                Some(ToolKind::Bash) | None => "  $ ",
+                Some(ToolKind::Bash) => "  $ ",
                 Some(ToolKind::ExecuteCode) => "  >>> ",
+                None => "  ",
             };
             lines.push(Line::from(Span::styled(
                 format!("{prefix}{command}"),
@@ -348,7 +350,7 @@ pub(super) fn append_transcript_item(
         } => {
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{} ", kind.display_name()),
+                    format!("{} ", kind.human_label()),
                     Style::default()
                         .fg(palette.yellow)
                         .add_modifier(Modifier::BOLD),
@@ -356,8 +358,9 @@ pub(super) fn append_transcript_item(
                 Span::styled(" BLOCKED (PLAN) ", badge_style(palette.blue)),
             ]));
             let prefix = match kind.builtin_kind() {
-                Some(ToolKind::Bash) | None => "  $ ",
+                Some(ToolKind::Bash) => "  $ ",
                 Some(ToolKind::ExecuteCode) => "  >>> ",
+                None => "  ",
             };
             lines.push(Line::from(Span::styled(
                 format!("{prefix}{command}"),
@@ -430,7 +433,7 @@ pub(super) fn append_transcript_item(
 }
 
 pub(super) struct ToolHeadline {
-    pub verb: &'static str,
+    pub verb: Cow<'static, str>,
     pub target: String,
     pub range: Option<String>,
     pub is_read: bool,
@@ -457,7 +460,7 @@ pub fn parse_tool_path(kind: &ToolRoute, command: &str) -> Option<ToolPath> {
         return None;
     }
     let headline = parse_tool_headline(kind.clone(), command);
-    match headline.verb {
+    match headline.verb.as_ref() {
         "read" => raw_target_path(&headline.target).map(|raw| ToolPath { raw, is_dir: false }),
         "list" => {
             let raw = list_target(&headline.target)?;
@@ -572,10 +575,10 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 
 pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadline {
     let trimmed = command.trim();
-    if let ToolRoute::Mcp { .. } = &kind {
+    if let ToolRoute::Mcp { server, tool, .. } = &kind {
         return ToolHeadline {
-            verb: "mcp",
-            target: trimmed.lines().next().unwrap_or("").to_string(),
+            verb: Cow::Owned(format!("{server} · {tool}")),
+            target: summarize_mcp_args(trimmed),
             range: None,
             is_read: false,
         };
@@ -587,7 +590,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             .unwrap_or("")
             .trim();
         return ToolHeadline {
-            verb: "execute_code",
+            verb: Cow::Borrowed("execute_code"),
             target: first.to_string(),
             range: None,
             is_read: false,
@@ -615,7 +618,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
                             .all(|c| c.is_ascii_digit() || c == '-' || c == '$')
                     {
                         return ToolHeadline {
-                            verb: "read",
+                            verb: Cow::Borrowed("read"),
                             target: shorten_home(tokens[3].trim_matches(['\'', '"'])),
                             range: Some(range),
                             is_read: true,
@@ -626,7 +629,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             if first == "head" && tokens.len() == 4 && tokens[1] == "-n" {
                 if let Ok(n) = tokens[2].parse::<u64>() {
                     return ToolHeadline {
-                        verb: "read",
+                        verb: Cow::Borrowed("read"),
                         target: shorten_home(tokens[3].trim_matches(['\'', '"'])),
                         range: Some(format!("1-{n}")),
                         is_read: true,
@@ -635,7 +638,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             }
             if first == "cat" && tokens.len() == 2 && !tokens[1].starts_with('-') {
                 return ToolHeadline {
-                    verb: "read",
+                    verb: Cow::Borrowed("read"),
                     target: shorten_home(tokens[1].trim_matches(['\'', '"'])),
                     range: None,
                     is_read: true,
@@ -643,7 +646,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             }
             if first == "nl" && tokens.len() == 3 && tokens[1].starts_with('-') {
                 return ToolHeadline {
-                    verb: "read",
+                    verb: Cow::Borrowed("read"),
                     target: shorten_home(tokens[2].trim_matches(['\'', '"'])),
                     range: None,
                     is_read: true,
@@ -651,7 +654,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             }
             if matches!(first, "rg" | "grep" | "egrep" | "fgrep") && tokens.len() >= 2 {
                 return ToolHeadline {
-                    verb: "search",
+                    verb: Cow::Borrowed("search"),
                     target: tokens[1..].join(" "),
                     range: None,
                     is_read: false,
@@ -659,7 +662,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             }
             if matches!(first, "ls" | "fd" | "tree") {
                 return ToolHeadline {
-                    verb: "list",
+                    verb: Cow::Borrowed("list"),
                     target: if tokens.len() > 1 {
                         shorten_home(&tokens[1..].join(" "))
                     } else {
@@ -674,7 +677,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
                 && tokens.len() >= 3
             {
                 return ToolHeadline {
-                    verb: "run",
+                    verb: Cow::Borrowed("run"),
                     target: tokens[2..].join(" "),
                     range: None,
                     is_read: false,
@@ -682,7 +685,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             }
             if first == "git" && tokens.len() >= 2 {
                 return ToolHeadline {
-                    verb: "git",
+                    verb: Cow::Borrowed("git"),
                     target: tokens[1..].join(" "),
                     range: None,
                     is_read: false,
@@ -690,7 +693,7 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
             }
             if first == "cargo" && tokens.len() >= 2 {
                 return ToolHeadline {
-                    verb: "cargo",
+                    verb: Cow::Borrowed("cargo"),
                     target: tokens[1..].join(" "),
                     range: None,
                     is_read: false,
@@ -701,11 +704,38 @@ pub(super) fn parse_tool_headline(kind: ToolRoute, command: &str) -> ToolHeadlin
 
     let first_line = effective.lines().next().unwrap_or("").trim();
     ToolHeadline {
-        verb: "bash",
+        verb: Cow::Borrowed("bash"),
         target: first_line.to_string(),
         range: None,
         is_read: false,
     }
+}
+
+fn summarize_mcp_args(raw_json: &str) -> String {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw_json)
+    else {
+        return raw_json.lines().next().unwrap_or("").trim().to_string();
+    };
+    if map.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        let rendered = match v {
+            serde_json::Value::String(s) => {
+                let single_line = s.lines().next().unwrap_or("");
+                let clipped = truncate_preview(single_line, 32);
+                format!("{k}=\"{clipped}\"")
+            }
+            serde_json::Value::Null => format!("{k}=null"),
+            serde_json::Value::Bool(b) => format!("{k}={b}"),
+            serde_json::Value::Number(n) => format!("{k}={n}"),
+            serde_json::Value::Array(arr) => format!("{k}=[{}]", arr.len()),
+            serde_json::Value::Object(obj) => format!("{k}={{{}}}", obj.len()),
+        };
+        parts.push(rendered);
+    }
+    parts.join(", ")
 }
 
 fn strip_leading_cd(cmd: &str) -> &str {

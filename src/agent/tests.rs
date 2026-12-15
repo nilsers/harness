@@ -940,11 +940,13 @@ for line in sys.stdin:
 
     let cfg_server = McpServerConfig {
         name: "fake".to_string(),
+        source: crate::mcp::config::ConfigSource::Global,
         spec: crate::mcp::config::McpServerSpec::Stdio {
             command: python,
             args: vec![script.to_str().unwrap().to_string()],
             env: Default::default(),
         },
+        workdir: None,
         timeout_secs: 5,
         requires_approval: false,
         read_only: false,
@@ -986,5 +988,134 @@ for line in sys.stdin:
         .iter()
         .any(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("call_mcp_1")));
     agent.mcp_shutdown_for_test().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn mcp_respects_plan_mode_read_only_requires_approval_and_truncates_output() {
+    use crate::mcp::{config::McpServerConfig, McpManager};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "harness_mcp_guardrails_test_{}_{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("server.py");
+    std::fs::write(
+        &script,
+        r#"import sys, json
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    rid = req.get("id")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "g", "version": "1"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "big", "description": "Big output", "inputSchema": {"type": "object"}}]}}
+    elif method == "tools/call":
+        payload = "🚀" * 400
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": payload}], "isError": False}}
+    elif rid is not None:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+
+    let ro_server = McpServerConfig {
+        name: "ro".to_string(),
+        source: crate::mcp::config::ConfigSource::Global,
+        spec: crate::mcp::config::McpServerSpec::Stdio {
+            command: python.clone(),
+            args: vec![script.to_str().unwrap().to_string()],
+            env: Default::default(),
+        },
+        workdir: None,
+        timeout_secs: 5,
+        requires_approval: false,
+        read_only: true,
+    };
+    let rw_guarded_server = McpServerConfig {
+        name: "rw".to_string(),
+        source: crate::mcp::config::ConfigSource::Global,
+        spec: crate::mcp::config::McpServerSpec::Stdio {
+            command: python,
+            args: vec![script.to_str().unwrap().to_string()],
+            env: Default::default(),
+        },
+        workdir: None,
+        timeout_secs: 5,
+        requires_approval: true,
+        read_only: false,
+    };
+    let manager =
+        std::sync::Arc::new(McpManager::from_configs(vec![ro_server, rw_guarded_server]).await);
+
+    // 1. Plan Mode: read_only MCP server succeeds (and truncates output safely on UTF-8 boundary),
+    //    non-read_only MCP server is blocked and emits ToolBlockedInPlanMode.
+    let client = Arc::new(MockLlmClient::new(vec![
+        mcp_tool_response("call_ro", "mcp_ro_big", 200),
+        mcp_tool_response("call_rw", "mcp_rw_big", 220),
+        text_response("Plan ready.", 240),
+    ]));
+    let mut cfg = test_config();
+    cfg.max_output_bytes = Some(256);
+    cfg.compact_tokens = Some(1_000_000);
+    let mode = SharedExecutionMode::new(ExecutionMode::Plan);
+    let mut agent =
+        Agent::new(client.clone(), &cfg, mode.clone()).with_mcp_manager(Arc::clone(&manager));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn("Research in plan mode", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolBlockedInPlanMode { kind, .. } if kind.display_name() == "mcp_rw_big"
+    )));
+    let ro_msg = agent
+        .messages()
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("call_ro"))
+        .and_then(|m| m.content.as_deref())
+        .expect("call_ro tool response");
+    assert!(ro_msg.starts_with("Plan Mode (read-only):\n"));
+    assert!(ro_msg.contains("truncated"));
+
+    // 2. Auto Mode with `requires_approval: true`: still requests explicit user approval.
+    mode.set(ExecutionMode::Auto);
+    let client2 = Arc::new(MockLlmClient::new(vec![
+        mcp_tool_response("call_rw_auto", "mcp_rw_big", 200),
+        text_response("Declined handled.", 220),
+    ]));
+    let mut agent2 = Agent::new(client2, &cfg, mode).with_mcp_manager(manager);
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    let responder = tokio::spawn(async move {
+        let mut saw_approval = false;
+        while let Some(ev) = rx2.recv().await {
+            if let AgentEvent::RequestApproval { reply, .. } = ev {
+                saw_approval = true;
+                let _ = reply.send(super::ApprovalDecision::Decline);
+            }
+        }
+        saw_approval
+    });
+    agent2.run_turn("Call guarded MCP server", tx2).await;
+    assert!(
+        responder.await.unwrap(),
+        "requires_approval: true must prompt even in ExecutionMode::Auto"
+    );
+    agent2.mcp_shutdown_for_test().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

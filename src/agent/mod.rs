@@ -170,6 +170,10 @@ pub enum AgentEvent {
         exit_code: Option<i32>,
         command: String,
     },
+    McpAuthFinished {
+        name: String,
+        result: std::result::Result<usize, String>,
+    },
     Error(String),
 }
 
@@ -201,6 +205,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) jobs: JobRegistry,
     pub(super) mcp: Arc<McpManager>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
+    pub(super) warned_tool_schema_budget: bool,
 }
 
 impl<C: LlmClient> Agent<C> {
@@ -251,6 +256,7 @@ impl<C: LlmClient> Agent<C> {
             jobs: JobRegistry::new(),
             mcp: Arc::new(McpManager::empty()),
             current_tool_definitions: tool_definitions(),
+            warned_tool_schema_budget: false,
         }
     }
 
@@ -276,15 +282,22 @@ impl<C: LlmClient> Agent<C> {
             return Some(ToolRoute::Builtin(kind));
         }
         let info = self.mcp.resolve(name)?;
-        Some(ToolRoute::Mcp {
-            server: info.server,
-            tool: info.tool,
-        })
+        Some(ToolRoute::mcp(info.wire_name, info.server, info.tool))
+    }
+
+    pub(super) fn resolve_mcp_info(&self, route: &ToolRoute) -> Option<crate::mcp::McpToolInfo> {
+        self.mcp.resolve(&route.display_name())
     }
 
     pub async fn all_tool_definitions(&self) -> Vec<crate::llm::ToolDefinition> {
         let mut defs = tool_definitions();
         defs.extend(self.mcp.tool_definitions().await);
+        defs
+    }
+
+    pub(super) async fn refresh_tool_definitions(&mut self) -> Vec<crate::llm::ToolDefinition> {
+        let defs = self.all_tool_definitions().await;
+        self.current_tool_definitions = defs.clone();
         defs
     }
 

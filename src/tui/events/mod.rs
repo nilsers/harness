@@ -37,6 +37,21 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<JoinHandle<()>>,
 ) {
+    if let Some(ref mut pending) = app.pending_mcp_auth {
+        let trimmed = input.trim();
+        if looks_like_oauth_callback_paste(trimmed) {
+            if let Some(tx) = pending.paste_tx.take() {
+                let name = pending.server_name.clone();
+                let _ = tx.send(trimmed.to_string());
+                app.push_transcript(TranscriptItem::System(format!(
+                    "Submitted pasted OAuth redirect URL for '{name}'…"
+                )));
+                app.scroll_to_bottom();
+                return;
+            }
+        }
+    }
+
     app.history.push(input.clone());
     app.history_idx = None;
     app.push_transcript(TranscriptItem::User(input.clone()));
@@ -52,6 +67,18 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
         guard.run_turn(&input, tx_clone).await;
     });
     *active_task = Some(handle);
+}
+
+fn looks_like_oauth_callback_paste(trimmed: &str) -> bool {
+    if trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    let is_loopback_http = trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost")
+        || trimmed.starts_with("http://[::1]");
+    let has_oauth_params =
+        trimmed.contains("code=") || trimmed.contains("error=") || trimmed.contains("/callback?");
+    is_loopback_http && has_oauth_params
 }
 pub(super) fn is_complete_slash_command(input: &str) -> bool {
     let mut parts = input.splitn(2, ' ');

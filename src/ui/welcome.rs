@@ -54,6 +54,97 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
             Span::styled("execute_code", Style::default().fg(palette.yellow)),
             Span::styled(" (stateful Python 3 REPL)", muted_style()),
         ]),
+    ];
+
+    if let Some(mcp) = app.mcp.as_ref() {
+        let summary = mcp.summary_sync();
+        if summary.total_servers > 0 {
+            let mut spans = vec![Span::styled("  MCP       ", muted_style())];
+            if summary.down_servers == 0 && summary.needs_sign_in_servers.is_empty() {
+                let srv_word = if summary.up_servers == 1 {
+                    "server"
+                } else {
+                    "servers"
+                };
+                let tool_word = if summary.total_tools == 1 {
+                    "tool"
+                } else {
+                    "tools"
+                };
+                spans.push(Span::styled(
+                    format!("{} {srv_word} up", summary.up_servers),
+                    Style::default().fg(palette.green),
+                ));
+                spans.push(Span::styled(
+                    format!(" · {} {tool_word} (/mcp)", summary.total_tools),
+                    muted_style(),
+                ));
+            } else {
+                let mut need_sep = false;
+                if summary.up_servers > 0 {
+                    spans.push(Span::styled(
+                        format!("{} up", summary.up_servers),
+                        Style::default().fg(palette.green),
+                    ));
+                    need_sep = true;
+                }
+                if !summary.needs_sign_in_servers.is_empty() {
+                    if need_sep {
+                        spans.push(Span::styled(" · ", muted_style()));
+                    }
+                    let hint = if summary.needs_sign_in_servers.len() == 1 {
+                        format!(
+                            "1 needs sign-in (/mcp login {})",
+                            summary.needs_sign_in_servers[0]
+                        )
+                    } else {
+                        format!(
+                            "{} need sign-in (/mcp)",
+                            summary.needs_sign_in_servers.len()
+                        )
+                    };
+                    spans.push(Span::styled(hint, Style::default().fg(palette.yellow)));
+                    need_sep = true;
+                }
+                if !summary.needs_trust_servers.is_empty() {
+                    if need_sep {
+                        spans.push(Span::styled(" · ", muted_style()));
+                    }
+                    let hint = if summary.needs_trust_servers.len() == 1 {
+                        format!(
+                            "1 awaits trust (/mcp trust {})",
+                            summary.needs_trust_servers[0]
+                        )
+                    } else {
+                        format!("{} await trust (/mcp)", summary.needs_trust_servers.len())
+                    };
+                    spans.push(Span::styled(hint, Style::default().fg(palette.yellow)));
+                    need_sep = true;
+                }
+                if summary.down_servers > 0 {
+                    if need_sep {
+                        spans.push(Span::styled(" · ", muted_style()));
+                    }
+                    let failed_names: Vec<&str> = summary
+                        .failed_servers
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .collect();
+                    spans.push(Span::styled(
+                        format!(
+                            "{} failed ({})",
+                            summary.down_servers,
+                            truncate_preview(&failed_names.join(", "), 28)
+                        ),
+                        Style::default().fg(palette.red),
+                    ));
+                }
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+
+    lines.extend([
         Line::raw(""),
         Line::from(Span::styled(
             "  Quick Shortcuts",
@@ -109,7 +200,7 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
             ),
             Span::styled("System Prompt", muted_style()),
         ]),
-    ];
+    ]);
 
     if !app.recent_sessions.is_empty() {
         lines.push(Line::raw(""));

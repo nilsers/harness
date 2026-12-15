@@ -1,49 +1,111 @@
 pub mod client;
 pub mod config;
+pub mod http;
+pub mod oauth;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
+use futures_util::future::join_all;
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::tool::{BASH_TOOL_NAME, PYTHON_TOOL_NAME};
 use client::{McpServer, McpServerStatus};
 use config::{load_mcp_configs, McpServerConfig};
-use serde_json::Value;
+use oauth::{CredentialStore, TrustStore};
 
 pub use client::McpToolCallResult as ToolCallResult;
 
+pub const MAX_OPENAI_TOOL_NAME_LEN: usize = 64;
+
 #[derive(Debug, Clone)]
 pub struct McpToolInfo {
+    pub wire_name: String,
     pub server: String,
     pub tool: String,
+    pub requires_approval: bool,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpSummary {
+    pub total_servers: usize,
+    pub up_servers: usize,
+    pub needs_sign_in_servers: Vec<String>,
+    pub needs_trust_servers: Vec<String>,
+    pub down_servers: usize,
+    pub total_tools: usize,
+    pub failed_servers: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct ToolIndex {
+    by_wire: HashMap<String, McpToolInfo>,
+    server_wire_tools: HashMap<(String, String), String>,
 }
 
 pub struct McpManager {
     servers: Vec<Arc<McpServer>>,
-    tool_index: HashMap<String, McpToolInfo>,
+    index: RwLock<ToolIndex>,
 }
 
 impl McpManager {
-    pub async fn from_config(
+    pub async fn from_config_with_store(
         workdir: &std::path::Path,
         override_path: Option<&std::path::Path>,
         env_filter: Option<&str>,
+        cred_store: Arc<CredentialStore>,
     ) -> Result<Self> {
-        let configs = load_mcp_configs(workdir, override_path, env_filter)?;
-        Ok(Self::from_configs(configs).await)
+        Self::from_config_with_trust(
+            workdir,
+            override_path,
+            env_filter,
+            cred_store,
+            TrustStore::global(),
+        )
+        .await
     }
 
+    pub async fn from_config_with_trust(
+        workdir: &std::path::Path,
+        override_path: Option<&std::path::Path>,
+        env_filter: Option<&str>,
+        cred_store: Arc<CredentialStore>,
+        trust_store: Arc<TrustStore>,
+    ) -> Result<Self> {
+        let configs = load_mcp_configs(workdir, override_path, env_filter)?;
+        Ok(Self::from_configs_with_stores(configs, cred_store, trust_store).await)
+    }
+
+    #[cfg(test)]
     pub async fn from_configs(configs: Vec<McpServerConfig>) -> Self {
-        let mut servers = Vec::new();
-        for cfg in configs {
-            let server = McpServer::start(cfg).await;
-            servers.push(server);
-        }
-        let mut manager = Self {
+        Self::from_configs_with_stores(configs, CredentialStore::global(), TrustStore::global())
+            .await
+    }
+
+    pub async fn from_configs_with_stores(
+        configs: Vec<McpServerConfig>,
+        cred_store: Arc<CredentialStore>,
+        trust_store: Arc<TrustStore>,
+    ) -> Self {
+        let mut servers = join_all(configs.into_iter().map(|cfg| {
+            McpServer::start_with_trust(cfg, Arc::clone(&cred_store), Arc::clone(&trust_store))
+        }))
+        .await;
+        servers.sort_by(|a, b| a.name().cmp(b.name()));
+        Self::from_started_servers(servers).await
+    }
+
+    pub async fn from_started_servers(mut servers: Vec<Arc<McpServer>>) -> Self {
+        servers.sort_by(|a, b| a.name().cmp(b.name()));
+        let manager = Self {
             servers,
-            tool_index: HashMap::new(),
+            index: RwLock::new(ToolIndex::default()),
         };
         manager.rebuild_index().await;
         manager
@@ -52,82 +114,236 @@ impl McpManager {
     pub fn empty() -> Self {
         Self {
             servers: Vec::new(),
-            tool_index: HashMap::new(),
+            index: RwLock::new(ToolIndex::default()),
         }
     }
 
-    async fn rebuild_index(&mut self) {
-        self.tool_index.clear();
+    pub async fn rebuild_index(&self) {
+        let mut by_wire = HashMap::new();
+        let mut server_wire_tools = HashMap::new();
+        let mut used: HashSet<String> =
+            HashSet::from([BASH_TOOL_NAME.to_string(), PYTHON_TOOL_NAME.to_string()]);
         for server in &self.servers {
             for tool in server.tools().await {
-                let prefixed = format!("mcp_{}_{}", server.name(), tool.name);
-                self.tool_index.insert(
-                    prefixed,
+                let wire_name = sanitize_mcp_tool_name(server.name(), &tool.name, &used);
+                used.insert(wire_name.clone());
+                server_wire_tools.insert(
+                    (server.name().to_string(), tool.name.clone()),
+                    wire_name.clone(),
+                );
+                by_wire.insert(
+                    wire_name.clone(),
                     McpToolInfo {
+                        wire_name,
                         server: server.name().to_string(),
                         tool: tool.name.clone(),
+                        requires_approval: server.requires_approval(),
+                        read_only: server.read_only(),
                     },
                 );
             }
         }
+        if let Ok(mut guard) = self.index.write() {
+            *guard = ToolIndex {
+                by_wire,
+                server_wire_tools,
+            };
+        }
+    }
+
+    pub async fn login_server(
+        &self,
+        server_name: &str,
+        open_browser: bool,
+        callback_timeout: Duration,
+        progress_tx: Option<mpsc::UnboundedSender<String>>,
+        paste_rx: Option<oneshot::Receiver<String>>,
+        cancel_rx: Option<oneshot::Receiver<()>>,
+    ) -> Result<usize> {
+        let server = self.find_server(server_name)?;
+        let count = server
+            .sign_in(
+                open_browser,
+                callback_timeout,
+                progress_tx,
+                paste_rx,
+                cancel_rx,
+            )
+            .await?;
+        self.rebuild_index().await;
+        Ok(count)
+    }
+
+    pub async fn logout_server(&self, server_name: &str) -> Result<bool> {
+        let server = self.find_server(server_name)?;
+        let removed = server.sign_out().await?;
+        self.rebuild_index().await;
+        Ok(removed)
+    }
+
+    /// Explicitly trust a server entry so its process may launch, then start
+    /// it if it was waiting for trust.
+    pub async fn trust_server(&self, server_name: &str) -> Result<usize> {
+        let server = self.find_server(server_name)?;
+        server.trust()?;
+        let count = server.reconnect().await?;
+        self.rebuild_index().await;
+        Ok(count)
+    }
+
+    /// Remove the stored trust record for a server entry.
+    pub fn untrust_server(&self, server_name: &str) -> Result<bool> {
+        let server = self.find_server(server_name)?;
+        server.untrust()
+    }
+
+    fn find_server(&self, server_name: &str) -> Result<&Arc<McpServer>> {
+        let needle = server_name.trim();
+        self.servers.iter().find(|s| s.name() == needle).ok_or_else(|| {
+            let known: Vec<&str> = self.servers.iter().map(|s| s.name()).collect();
+            if known.is_empty() {
+                anyhow!(
+                    "MCP server '{needle}' not found (no MCP servers configured in ~/.harness/mcp.json or .harness/mcp.json)"
+                )
+            } else {
+                anyhow!(
+                    "MCP server '{needle}' not found. Configured servers: {}",
+                    known.join(", ")
+                )
+            }
+        })
     }
 
     pub async fn tool_definitions(&self) -> Vec<crate::llm::ToolDefinition> {
-        let mut servers: Vec<_> = self
-            .servers
-            .iter()
-            .filter(|s| matches!(s.status(), McpServerStatus::Up { .. }))
-            .collect();
-        servers.sort_by(|a, b| a.name().cmp(b.name()));
         let mut defs = Vec::new();
-        for server in servers {
+        for server in &self.servers {
+            if !server.is_up() {
+                continue;
+            }
             for tool in server.tools().await {
-                let prefixed = format!("mcp_{}_{}", server.name(), tool.name);
-                defs.push(tool.to_tool_definition(&prefixed));
+                let wire_opt = self.index.read().ok().and_then(|g| {
+                    g.server_wire_tools
+                        .get(&(server.name().to_string(), tool.name.clone()))
+                        .cloned()
+                });
+                if let Some(wire_name) = wire_opt {
+                    defs.push(tool.to_tool_definition(&wire_name));
+                }
             }
         }
         defs
     }
 
     pub fn resolve(&self, name: &str) -> Option<McpToolInfo> {
-        self.tool_index.get(name).cloned()
+        self.index
+            .read()
+            .ok()
+            .and_then(|g| g.by_wire.get(name).cloned())
     }
 
-    pub fn server_timeout_for(&self, prefixed_name: &str) -> Option<u64> {
-        let info = self.resolve(prefixed_name)?;
+    pub fn server_timeout_for(&self, wire_name: &str) -> Option<u64> {
+        let info = self.resolve(wire_name)?;
         self.servers
             .iter()
             .find(|s| s.name() == info.server)
             .map(|s| s.timeout_secs())
     }
 
-    pub async fn call(&self, prefixed_name: &str, args: Value) -> Result<ToolCallResult> {
+    pub async fn call(&self, wire_name: &str, args: Value) -> Result<ToolCallResult> {
         let info = self
-            .resolve(prefixed_name)
-            .ok_or_else(|| anyhow::anyhow!("unknown MCP tool '{prefixed_name}'"))?;
+            .resolve(wire_name)
+            .ok_or_else(|| anyhow::anyhow!("unknown MCP tool '{wire_name}'"))?;
         let server = self
             .servers
             .iter()
             .find(|s| s.name() == info.server)
             .ok_or_else(|| anyhow::anyhow!("MCP server '{}' not found", info.server))?;
-        server.call(&info.tool, args).await
+        let res = server.call(&info.tool, args).await;
+        if server.needs_sign_in()
+            || matches!(server.status(), McpServerStatus::AwaitingTrust { .. })
+        {
+            self.rebuild_index().await;
+        }
+        res
+    }
+
+    pub async fn kill_server_for(&self, wire_name: &str) {
+        let Some(info) = self.resolve(wire_name) else {
+            return;
+        };
+        if let Some(server) = self.servers.iter().find(|s| s.name() == info.server) {
+            server.kill().await;
+        }
+    }
+
+    pub fn summary_sync(&self) -> McpSummary {
+        let mut up_servers = 0usize;
+        let mut needs_sign_in_servers = Vec::new();
+        let mut needs_trust_servers = Vec::new();
+        let mut down_servers = 0usize;
+        let mut total_tools = 0usize;
+        let mut failed_servers = Vec::new();
+        for server in &self.servers {
+            match server.status() {
+                McpServerStatus::Up { tools } => {
+                    up_servers += 1;
+                    total_tools += tools;
+                }
+                McpServerStatus::NeedsSignIn { .. } => {
+                    needs_sign_in_servers.push(server.name().to_string());
+                }
+                McpServerStatus::AwaitingTrust { .. } => {
+                    needs_trust_servers.push(server.name().to_string());
+                }
+                McpServerStatus::Down { error } => {
+                    down_servers += 1;
+                    failed_servers.push((server.name().to_string(), error));
+                }
+            }
+        }
+        McpSummary {
+            total_servers: self.servers.len(),
+            up_servers,
+            needs_sign_in_servers,
+            needs_trust_servers,
+            down_servers,
+            total_tools,
+            failed_servers,
+        }
     }
 
     pub async fn server_details(&self) -> Vec<McpServerReport> {
         let mut out = Vec::new();
         for server in &self.servers {
             let tools = server.tools().await;
-            let status = match server.status_async().await {
+            let raw_status = server.status_async().await;
+            let needs_sign_in = matches!(raw_status, McpServerStatus::NeedsSignIn { .. });
+            let awaiting_trust = matches!(raw_status, McpServerStatus::AwaitingTrust { .. });
+            let status = match raw_status {
                 McpServerStatus::Up { tools: n } => format!("up ({n} tools)"),
+                McpServerStatus::NeedsSignIn { .. } => {
+                    format!("needs sign-in — run /mcp login {}", server.name())
+                }
+                McpServerStatus::AwaitingTrust { .. } => {
+                    format!("awaiting trust — run /mcp trust {}", server.name())
+                }
                 McpServerStatus::Down { error } => format!("down ({error})"),
             };
             let tool_names: Vec<String> = tools
                 .iter()
-                .map(|t| format!("mcp_{}_{}", server.name(), t.name))
+                .filter_map(|t| {
+                    self.index.read().ok().and_then(|g| {
+                        g.server_wire_tools
+                            .get(&(server.name().to_string(), t.name.clone()))
+                            .cloned()
+                    })
+                })
                 .collect();
             out.push(McpServerReport {
                 name: server.name().to_string(),
                 status,
+                needs_sign_in,
+                awaiting_trust,
                 requires_approval: server.requires_approval(),
                 read_only: server.read_only(),
                 tools: tool_names,
@@ -137,16 +353,54 @@ impl McpManager {
     }
 
     pub async fn shutdown(&self) {
-        for server in &self.servers {
-            server.kill().await;
-        }
+        join_all(self.servers.iter().map(|s| s.kill())).await;
     }
 }
 
 pub struct McpServerReport {
     pub name: String,
     pub status: String,
+    pub needs_sign_in: bool,
+    pub awaiting_trust: bool,
     pub requires_approval: bool,
     pub read_only: bool,
     pub tools: Vec<String>,
+}
+
+pub fn sanitize_mcp_tool_name(server: &str, tool: &str, used: &HashSet<String>) -> String {
+    let clean_server = sanitize_identifier_segment(server);
+    let clean_tool = sanitize_identifier_segment(tool);
+    let raw = format!("mcp_{clean_server}_{clean_tool}");
+
+    let base: String = raw.chars().take(MAX_OPENAI_TOOL_NAME_LEN).collect();
+    if !used.contains(&base) {
+        return base;
+    }
+
+    let mut idx = 2usize;
+    loop {
+        let suffix = format!("_{idx}");
+        let prefix_budget = MAX_OPENAI_TOOL_NAME_LEN.saturating_sub(suffix.len());
+        let prefix: String = raw.chars().take(prefix_budget).collect();
+        let candidate = format!("{prefix}{suffix}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+fn sanitize_identifier_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len().max(1));
+    for ch in segment.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
 }

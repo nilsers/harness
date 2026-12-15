@@ -11,7 +11,7 @@ use crate::session::TranscriptItem;
 use crate::tool::ToolKind;
 use crate::tool::ToolRoute;
 
-use super::super::state::{ActiveGoal, AgentStatus, App, PendingApproval};
+use super::super::state::{ActiveGoal, AgentStatus, App, PendingApproval, ToastLevel};
 use crate::agent::ExecutionMode;
 
 pub(crate) fn handle_agent_event(
@@ -216,6 +216,35 @@ Press Enter or 'u' in the popup to upgrade.",
                 "[job {id}] finished (exit {code}): {}",
                 command.lines().next().unwrap_or("")
             )));
+            app.mark_unread_if_manual();
+        }
+        AgentEvent::McpAuthFinished { name, result } => {
+            if app
+                .pending_mcp_auth
+                .as_ref()
+                .is_some_and(|p| p.server_name == name)
+            {
+                app.pending_mcp_auth = None;
+            }
+            match result {
+                Ok(tool_count) => {
+                    let tool_word = if tool_count == 1 { "tool" } else { "tools" };
+                    let msg = format!(
+                        "Signed in to MCP server '{name}' ({tool_count} {tool_word} available)."
+                    );
+                    app.push_transcript(TranscriptItem::System(msg));
+                    app.show_toast(
+                        format!("MCP '{name}': signed in ({tool_count} {tool_word})"),
+                        ToastLevel::Success,
+                    );
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(format!(
+                        "MCP sign-in failed for '{name}': {err}"
+                    )));
+                    app.show_toast(format!("MCP '{name}' sign-in failed"), ToastLevel::Warning);
+                }
+            }
             app.mark_unread_if_manual();
         }
         AgentEvent::TurnFinished => {

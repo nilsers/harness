@@ -1,8 +1,10 @@
-//! Dependency-free SHA-256 (FIPS 180-4) and RFC 4648 base64 helpers.
+//! Dependency-free SHA-256 (FIPS 180-4), RFC 4648 base64/base64url, and PKCE S256 helpers.
 
-/// Pure-Rust SHA-256 (FIPS 180-4) returning a lowercase 64-char hex digest.
-/// Pure-Rust SHA-256 (FIPS 180-4) returning a lowercase 64-char hex digest.
-pub fn sha256_hex(input: &[u8]) -> String {
+use anyhow::{Context, Result};
+use std::io::Read;
+
+/// Pure-Rust SHA-256 (FIPS 180-4) returning the raw 32-byte digest.
+pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -79,18 +81,37 @@ pub fn sha256_hex(input: &[u8]) -> String {
         h[7] = h[7].wrapping_add(hh);
     }
 
+    let mut digest = [0u8; 32];
+    for (idx, word) in h.into_iter().enumerate() {
+        digest[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+/// Pure-Rust SHA-256 (FIPS 180-4) returning a lowercase 64-char hex digest.
+pub fn sha256_hex(input: &[u8]) -> String {
+    let digest = sha256_bytes(input);
     let mut out = String::with_capacity(64);
-    for word in h {
+    for byte in digest {
         use std::fmt::Write as _;
-        let _ = write!(&mut out, "{word:08x}");
+        let _ = write!(&mut out, "{byte:02x}");
     }
     out
 }
 
-/// Standard RFC 4648 base64 encoder with `=` padding.
-/// Standard RFC 4648 base64 encoder with `=` padding.
+/// Standard RFC 4648 §4 base64 encoder with `=` padding.
 pub fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    encode_base64_with(input, TABLE, true)
+}
+
+/// URL-safe RFC 4648 §5 base64url encoder without `=` padding (used for OAuth PKCE S256).
+pub fn base64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    encode_base64_with(input, TABLE, false)
+}
+
+fn encode_base64_with(input: &[u8], table: &[u8; 64], pad: bool) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -98,20 +119,48 @@ pub fn base64_encode(input: &[u8]) -> String {
         let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
         let n = (b0 << 16) | (b1 << 8) | b2;
 
-        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(table[((n >> 18) & 0x3F) as usize] as char);
+        out.push(table[((n >> 12) & 0x3F) as usize] as char);
         if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-        } else {
+            out.push(table[((n >> 6) & 0x3F) as usize] as char);
+        } else if pad {
             out.push('=');
         }
         if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3F) as usize] as char);
-        } else {
+            out.push(table[(n & 0x3F) as usize] as char);
+        } else if pad {
             out.push('=');
         }
     }
     out
+}
+
+/// Computes RFC 7636 PKCE `S256` `code_challenge = BASE64URL-ENCODE(SHA256(ASCII(code_verifier)))`.
+pub fn pkce_s256_challenge(verifier: &str) -> String {
+    base64url_encode(&sha256_bytes(verifier.as_bytes()))
+}
+
+/// Fills `buf` from the operating system CSPRNG.
+pub fn fill_random_bytes(buf: &mut [u8]) -> Result<()> {
+    let mut file =
+        std::fs::File::open("/dev/urandom").context("failed to open /dev/urandom for CSPRNG")?;
+    file.read_exact(buf)
+        .context("failed to read random bytes from /dev/urandom")?;
+    Ok(())
+}
+
+/// Generates a 43-character (256-bit) RFC 7636 PKCE `code_verifier`.
+pub fn generate_pkce_verifier() -> Result<String> {
+    let mut buf = [0u8; 32];
+    fill_random_bytes(&mut buf)?;
+    Ok(base64url_encode(&buf))
+}
+
+/// Generates a 22-character (128-bit) OAuth `state` nonce.
+pub fn generate_oauth_state() -> Result<String> {
+    let mut buf = [0u8; 16];
+    fill_random_bytes(&mut buf)?;
+    Ok(base64url_encode(&buf))
 }
 
 #[cfg(test)]
@@ -146,5 +195,27 @@ mod tests {
             base64_encode(b"Apply 3 to add, 1 to change, 0 to destroy?"),
             "QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/"
         );
+    }
+
+    #[test]
+    fn pkce_s256_matches_rfc7636_appendix_b_vector() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            pkce_s256_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn random_pkce_verifier_and_state_are_unique_and_valid_length() {
+        let v1 = generate_pkce_verifier().unwrap();
+        let v2 = generate_pkce_verifier().unwrap();
+        assert_eq!(v1.len(), 43);
+        assert_ne!(v1, v2);
+
+        let s1 = generate_oauth_state().unwrap();
+        let s2 = generate_oauth_state().unwrap();
+        assert_eq!(s1.len(), 22);
+        assert_ne!(s1, s2);
     }
 }

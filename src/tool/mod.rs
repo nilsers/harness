@@ -59,10 +59,54 @@ pub enum ToolKind {
     ExecuteCode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ToolRoute {
     Builtin(ToolKind),
-    Mcp { server: String, tool: String },
+    Mcp {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        wire_name: String,
+        server: String,
+        tool: String,
+    },
+}
+
+#[derive(Deserialize)]
+enum ToolRouteTagged {
+    Builtin(ToolKind),
+    Mcp {
+        #[serde(default)]
+        wire_name: String,
+        server: String,
+        tool: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolRouteCompat {
+    Legacy(ToolKind),
+    Tagged(ToolRouteTagged),
+}
+
+impl<'de> Deserialize<'de> for ToolRoute {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match ToolRouteCompat::deserialize(deserializer)? {
+            ToolRouteCompat::Legacy(kind) => Ok(ToolRoute::Builtin(kind)),
+            ToolRouteCompat::Tagged(ToolRouteTagged::Builtin(kind)) => Ok(ToolRoute::Builtin(kind)),
+            ToolRouteCompat::Tagged(ToolRouteTagged::Mcp {
+                wire_name,
+                server,
+                tool,
+            }) => Ok(ToolRoute::Mcp {
+                wire_name,
+                server,
+                tool,
+            }),
+        }
+    }
 }
 
 impl Default for ToolRoute {
@@ -72,10 +116,39 @@ impl Default for ToolRoute {
 }
 
 impl ToolRoute {
+    pub fn mcp(
+        wire_name: impl Into<String>,
+        server: impl Into<String>,
+        tool: impl Into<String>,
+    ) -> Self {
+        ToolRoute::Mcp {
+            wire_name: wire_name.into(),
+            server: server.into(),
+            tool: tool.into(),
+        }
+    }
+
     pub fn display_name(&self) -> String {
         match self {
             ToolRoute::Builtin(kind) => kind.name().to_string(),
-            ToolRoute::Mcp { server, tool } => format!("mcp_{server}_{tool}"),
+            ToolRoute::Mcp {
+                wire_name,
+                server,
+                tool,
+            } => {
+                if wire_name.is_empty() {
+                    format!("mcp_{server}_{tool}")
+                } else {
+                    wire_name.clone()
+                }
+            }
+        }
+    }
+
+    pub fn human_label(&self) -> String {
+        match self {
+            ToolRoute::Builtin(kind) => kind.name().to_string(),
+            ToolRoute::Mcp { server, tool, .. } => format!("{server} · {tool}"),
         }
     }
 
@@ -274,6 +347,51 @@ e.g. `sed -n 'A,Bp' <file>`, or pipe through `head`/`tail`] ...\n{}",
         omitted,
         &text[tail_start..]
     )
+}
+
+pub fn truncate_output_with_spill(text: &str, max_bytes: usize, label: &str) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let spill_path = next_spill_log_path(label).and_then(|path| {
+        let cap_end = {
+            let mut idx = text.len().min(MAX_SPILL_BYTES);
+            while idx > 0 && !text.is_char_boundary(idx) {
+                idx -= 1;
+            }
+            idx
+        };
+        std::fs::write(&path, &text[..cap_end]).ok().map(|()| path)
+    });
+    if max_bytes < 64 {
+        return truncate_output(text, max_bytes);
+    }
+
+    let head_budget = max_bytes / 2;
+    let tail_budget = max_bytes - head_budget;
+
+    let mut head_end = head_budget.min(text.len());
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+
+    let mut tail_start = text.len().saturating_sub(tail_budget);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+
+    let omitted = tail_start.saturating_sub(head_end);
+    if let Some(path) = spill_path {
+        format!(
+            "{}\n... [truncated {} bytes; full output: {}] ...\n{}",
+            &text[..head_end],
+            omitted,
+            path.display(),
+            &text[tail_start..]
+        )
+    } else {
+        truncate_output(text, max_bytes)
+    }
 }
 
 /// Strips ANSI escape sequences (CSI, OSC, and simple ESC codes) and collapses

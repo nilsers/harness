@@ -80,6 +80,13 @@ pub struct PendingApproval {
     pub reply: oneshot::Sender<ApprovalDecision>,
 }
 
+#[derive(Debug)]
+pub struct PendingMcpAuth {
+    pub server_name: String,
+    pub paste_tx: Option<oneshot::Sender<String>>,
+    pub cancel_tx: Option<oneshot::Sender<()>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastLevel {
     Info,
@@ -219,6 +226,7 @@ pub struct App {
     pub queued_messages: VecDeque<String>,
     pub jobs_dir: Option<PathBuf>,
     pub mcp: Option<Arc<crate::mcp::McpManager>>,
+    pub pending_mcp_auth: Option<PendingMcpAuth>,
     pub active_jobs: usize,
     pub slash_selected: usize,
     pub status: AgentStatus,
@@ -327,6 +335,7 @@ impl App {
             queued_messages: VecDeque::new(),
             jobs_dir: None,
             mcp: None,
+            pending_mcp_auth: None,
             active_jobs: 0,
             slash_selected: 0,
             status: AgentStatus::Idle,
