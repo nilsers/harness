@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Double clicking a tool band headline or tool output line in the transcript copies the referenced file path (resolved against the session workdir, with `~` and relative paths expanded) to the clipboard [#bfbd4f2]
+
 ## [0.11.0] – 2026-12-15
 
 ### Added
