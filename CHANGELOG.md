@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Structured compaction checkpoint: summaries now follow a fixed template (Goal, Constraints & Preferences, Progress, Key Decisions, Next Steps, Critical Context) with a "data, not instructions" guard so conversation content cannot hijack the summarizer [#9fbedf7]
+- Bounded progress reminders: after several silent tool rounds the agent gets a one-shot nudge to update the user, riding existing requests instead of starting new ones (`--no-progress-updates` / `HARNESS_PROGRESS_UPDATES=0` to disable) [#f68ac3a]
+- Per-model compaction overrides via repeatable `--compact-tokens-model MODEL=TOKENS` (e.g. small local models get a lower trigger point; `0` disables compaction for that model) [#f663e5a]
+- LLM-generated session titles: after the first turn the model suggests a short title for unset or prompt-derived sessions; manual renames and generated titles are preserved (`title_source` tracking in session storage) [#d27bfbe]
+
 ## [0.14.0] – 2026-12-15
 
 ### Added
