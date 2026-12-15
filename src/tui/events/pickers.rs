@@ -27,6 +27,42 @@ pub(super) enum SessionPickerAction {
     Rename { id: String, current_title: String },
     Delete(String),
 }
+
+pub(super) fn handle_filter_keys(
+    sel: &mut super::super::state::FilterState,
+    selected_index: &mut usize,
+    scroll_offset: &mut usize,
+    key: &KeyEvent,
+    filtered_len: usize,
+) {
+    match key.code {
+        KeyCode::Esc => {
+            sel.active = false;
+            sel.clear();
+        }
+        KeyCode::Enter => {
+            sel.active = false;
+        }
+        KeyCode::Backspace => {
+            sel.pop();
+        }
+        KeyCode::Up => {
+            *selected_index = selected_index.saturating_sub(1);
+        }
+        KeyCode::Down => {
+            if *selected_index + 1 < filtered_len {
+                *selected_index += 1;
+            }
+        }
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            sel.push_char(c);
+            *selected_index = 0;
+            *scroll_offset = 0;
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn handle_session_picker_key(
     picker: &mut Option<super::super::state::SessionSelection>,
     key: KeyEvent,
@@ -49,35 +85,15 @@ pub(super) fn handle_session_picker_key(
     }
 
     if sel.filter.active {
-        match key.code {
-            KeyCode::Esc => {
-                sel.filter.active = false;
-                sel.filter.clear();
-                sel.clamp_selection();
-            }
-            KeyCode::Enter => {
-                sel.filter.active = false;
-            }
-            KeyCode::Backspace => {
-                sel.filter.pop();
-                sel.clamp_selection();
-            }
-            KeyCode::Up => {
-                sel.selected_index = sel.selected_index.saturating_sub(1);
-            }
-            KeyCode::Down => {
-                let len = sel.filtered_sessions().len();
-                if sel.selected_index + 1 < len {
-                    sel.selected_index += 1;
-                }
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                sel.filter.push_char(c);
-                sel.selected_index = 0;
-                sel.scroll_offset = 0;
-            }
-            _ => {}
-        }
+        let len = sel.filtered_sessions().len();
+        handle_filter_keys(
+            &mut sel.filter,
+            &mut sel.selected_index,
+            &mut sel.scroll_offset,
+            &key,
+            len,
+        );
+        sel.clamp_selection();
         return SessionPickerAction::None;
     }
 
@@ -240,35 +256,15 @@ pub(super) fn handle_model_picker_key(
     let sel = picker.as_mut()?;
 
     if sel.filter.active {
-        match key.code {
-            KeyCode::Esc => {
-                sel.filter.active = false;
-                sel.filter.clear();
-                sel.clamp_selection();
-            }
-            KeyCode::Enter => {
-                sel.filter.active = false;
-            }
-            KeyCode::Backspace => {
-                sel.filter.pop();
-                sel.clamp_selection();
-            }
-            KeyCode::Up => {
-                sel.selected_index = sel.selected_index.saturating_sub(1);
-            }
-            KeyCode::Down => {
-                let len = sel.filtered_models().len();
-                if sel.selected_index + 1 < len {
-                    sel.selected_index += 1;
-                }
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                sel.filter.push_char(c);
-                sel.selected_index = 0;
-                sel.scroll_offset = 0;
-            }
-            _ => {}
-        }
+        let len = sel.filtered_models().len();
+        handle_filter_keys(
+            &mut sel.filter,
+            &mut sel.selected_index,
+            &mut sel.scroll_offset,
+            &key,
+            len,
+        );
+        sel.clamp_selection();
         return None;
     }
 
@@ -318,35 +314,15 @@ pub(super) fn handle_skill_picker_key(
     };
 
     if sel.filter.active {
-        match key.code {
-            KeyCode::Esc => {
-                sel.filter.active = false;
-                sel.filter.clear();
-                sel.clamp_selection();
-            }
-            KeyCode::Enter => {
-                sel.filter.active = false;
-            }
-            KeyCode::Backspace => {
-                sel.filter.pop();
-                sel.clamp_selection();
-            }
-            KeyCode::Up => {
-                sel.selected_index = sel.selected_index.saturating_sub(1);
-            }
-            KeyCode::Down => {
-                let len = sel.filtered_skills().len();
-                if sel.selected_index + 1 < len {
-                    sel.selected_index += 1;
-                }
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                sel.filter.push_char(c);
-                sel.selected_index = 0;
-                sel.scroll_offset = 0;
-            }
-            _ => {}
-        }
+        let len = sel.filtered_skills().len();
+        handle_filter_keys(
+            &mut sel.filter,
+            &mut sel.selected_index,
+            &mut sel.scroll_offset,
+            &key,
+            len,
+        );
+        sel.clamp_selection();
         return SkillPickerAction::None;
     }
 
