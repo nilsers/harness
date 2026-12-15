@@ -55,6 +55,7 @@ pub struct BudgetInputs<'a> {
     pub learned_context_window: Option<u64>,
     pub explicit_compact_tokens: Option<u64>,
     pub explicit_max_output_bytes: Option<usize>,
+    pub model_compact_overrides: &'a [(String, u64)],
 }
 
 pub fn resolve_model_budgets(inputs: BudgetInputs<'_>) -> ModelBudgets {
@@ -94,16 +95,23 @@ pub fn resolve_model_budgets(inputs: BudgetInputs<'_>) -> ModelBudgets {
         }
     }
 
-    let compact_tokens = match inputs.explicit_compact_tokens {
+    let derived = derive_compact_tokens(context_window);
+    let requested = inputs
+        .model_compact_overrides
+        .iter()
+        .find(|(model, _)| model.trim() == inputs.model.trim())
+        .map(|(_, tokens)| *tokens)
+        .or(inputs.explicit_compact_tokens);
+    let compact_tokens = match requested {
         Some(0) => 0,
         Some(explicit) => {
             if source == ContextWindowSource::RuntimeLearned {
-                explicit.min(derive_compact_tokens(context_window))
+                explicit.min(derived)
             } else {
                 explicit
             }
         }
-        None => derive_compact_tokens(context_window),
+        None => derived,
     };
 
     let max_output_bytes = inputs
@@ -456,6 +464,56 @@ fn is_plausible_limit(n: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_compact_overrides_take_precedence_over_global_flag() {
+        let overrides = vec![("gpt-4o".to_string(), 50_000u64)];
+        let budgets = resolve_model_budgets(BudgetInputs {
+            model: "gpt-4o",
+            explicit_compact_tokens: Some(90_000),
+            model_compact_overrides: &overrides,
+            ..BudgetInputs::default()
+        });
+        assert_eq!(budgets.compact_tokens, 50_000);
+
+        let budgets = resolve_model_budgets(BudgetInputs {
+            model: "claude-sonnet-4",
+            explicit_compact_tokens: Some(90_000),
+            model_compact_overrides: &overrides,
+            ..BudgetInputs::default()
+        });
+        assert_eq!(budgets.compact_tokens, 90_000);
+
+        let budgets = resolve_model_budgets(BudgetInputs {
+            model: "gpt-4o",
+            model_compact_overrides: &overrides,
+            ..BudgetInputs::default()
+        });
+        assert_eq!(budgets.compact_tokens, 50_000);
+    }
+
+    #[test]
+    fn zero_override_disables_token_trigger() {
+        let overrides = vec![("qwen3-coder".to_string(), 0u64)];
+        let budgets = resolve_model_budgets(BudgetInputs {
+            model: "qwen3-coder",
+            model_compact_overrides: &overrides,
+            ..BudgetInputs::default()
+        });
+        assert_eq!(budgets.compact_tokens, 0);
+    }
+
+    #[test]
+    fn override_is_capped_for_runtime_learned_windows() {
+        let overrides = vec![("small-model".to_string(), 100_000u64)];
+        let budgets = resolve_model_budgets(BudgetInputs {
+            model: "small-model",
+            learned_context_window: Some(8_192),
+            model_compact_overrides: &overrides,
+            ..BudgetInputs::default()
+        });
+        assert_eq!(budgets.compact_tokens, derive_compact_tokens(8_192));
+    }
 
     #[test]
     fn resolves_known_model_families_and_explicit_tags() {

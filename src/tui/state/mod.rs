@@ -17,7 +17,9 @@ use crate::llm::{Message, Usage};
 use crate::markdown::IconMode;
 use crate::model_limits::{resolve_default_budgets, ContextWindowSource, ModelBudgets};
 use crate::prefs::PrefsStore;
-use crate::session::{unix_now, Session, SessionStore, SessionSummary, TranscriptItem};
+use crate::session::{
+    unix_now, Session, SessionStore, SessionSummary, TitleSource, TranscriptItem,
+};
 use crate::theme::{Palette, Theme};
 use crate::tool::ToolRoute;
 use std::num::NonZeroUsize;
@@ -202,6 +204,7 @@ pub struct App {
     pub base_url: String,
     pub session_dirty: bool,
     pub session_persisted: bool,
+    pub title_generating: bool,
     pub transcript: Vec<TranscriptItem>,
     pub transcript_timestamps: Vec<u64>,
     pub streaming_content: String,
@@ -311,6 +314,7 @@ impl App {
             base_url: String::new(),
             session_dirty: false,
             session_persisted: false,
+            title_generating: false,
             transcript: Vec::new(),
             transcript_timestamps: Vec::new(),
             streaming_content: String::new(),
@@ -628,6 +632,18 @@ impl App {
         let mut prefs = store.load().unwrap_or_default();
         prefs.set_context_window(model, tokens);
         let _ = store.save(&prefs);
+    }
+
+    /// Mark the session as awaiting an LLM-generated title (only for unset or
+    /// prompt-derived titles; manual and generated titles are kept).
+    pub(super) fn request_title_generation(&mut self) {
+        if !matches!(
+            self.session.title_source,
+            TitleSource::None | TitleSource::Prompt
+        ) {
+            return;
+        }
+        self.title_generating = true;
     }
 
     pub(super) fn persist_session(&mut self, messages: Vec<Message>) {

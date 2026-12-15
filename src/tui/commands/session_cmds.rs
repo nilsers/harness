@@ -121,7 +121,7 @@ pub(super) async fn rename_cmd<C: LlmClient + 'static>(
         app.scroll_to_bottom();
         return;
     }
-    app.session.title = rest.to_string();
+    app.session.set_manual_title(rest.to_string());
     app.session_dirty = true;
     if active_task.is_none() {
         let snapshot = agent.lock().await.messages().to_vec();
