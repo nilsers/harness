@@ -2,10 +2,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
-use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::agent::ExecutionMode;
@@ -310,8 +310,7 @@ impl SeqGenerator {
 struct SharedWorkerState {
     env: HerdrEnv,
     seq: SeqGenerator,
-    pending: Mutex<Option<HerdrSnapshot>>,
-    notify: Notify,
+    pending_tx: watch::Sender<Option<HerdrSnapshot>>,
     report_timeout: Duration,
     release_timeout: Duration,
 }
@@ -339,17 +338,17 @@ impl HerdrReporter {
     }
 
     pub fn with_env(env: HerdrEnv, report_timeout: Duration, release_timeout: Duration) -> Self {
+        let (pending_tx, pending_rx) = watch::channel(None);
         let shared = Arc::new(SharedWorkerState {
             env,
             seq: SeqGenerator::new(),
-            pending: Mutex::new(None),
-            notify: Notify::new(),
+            pending_tx,
             report_timeout,
             release_timeout,
         });
         let worker_shared = Arc::clone(&shared);
         let worker = tokio::spawn(async move {
-            run_worker(worker_shared).await;
+            run_worker(worker_shared, pending_rx).await;
         });
         Self {
             active: Some(ActiveReporter {
@@ -368,19 +367,14 @@ impl HerdrReporter {
             return;
         }
         active.last_submitted = Some(snapshot.clone());
-        if let Ok(mut slot) = active.shared.pending.lock() {
-            *slot = Some(snapshot);
-        }
-        active.shared.notify.notify_one();
+        let _ = active.shared.pending_tx.send(Some(snapshot));
     }
 
     pub async fn release(mut self) {
         let Some(active) = self.active.take() else {
             return;
         };
-        if let Ok(mut slot) = active.shared.pending.lock() {
-            *slot = None;
-        }
+        let _ = active.shared.pending_tx.send(None);
         active.worker.abort();
         let _ = active.worker.await;
 
@@ -398,11 +392,15 @@ impl Drop for HerdrReporter {
     }
 }
 
-async fn run_worker(shared: Arc<SharedWorkerState>) {
+async fn run_worker(
+    shared: Arc<SharedWorkerState>,
+    mut pending_rx: watch::Receiver<Option<HerdrSnapshot>>,
+) {
     loop {
-        let next = { shared.pending.lock().ok().and_then(|mut slot| slot.take()) };
-        let Some(snapshot) = next else {
-            shared.notify.notified().await;
+        if pending_rx.changed().await.is_err() {
+            return;
+        }
+        let Some(snapshot) = pending_rx.borrow_and_update().clone() else {
             continue;
         };
         let seq = shared.seq.next();
