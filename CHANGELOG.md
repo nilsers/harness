@@ -9,17 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Library target (`src/lib.rs`) split from the binary; `cargo semver-checks` now runs against the public API
-- Property-based tests (proptest) for output truncation, ANSI sanitization, SSE stream reassembly, malformed chunks, and UTF-8 boundaries
-- `cargo deny` stage (`./scripts/check.sh --stage deny`) checking advisories, licenses, bans, and sources
-- MSRV enforcement: `rust-version = "1.90"` with a pinned `rust-toolchain.toml` and a CI job that builds on the MSRV
-- Unwrap/expect count ratchet in `scripts/check-rules.sh` (budget 481, ratchets down only)
+- Library target (`src/lib.rs`) split from the binary; `cargo semver-checks` now runs against the public API [#7d301f0]
+- Property-based tests (proptest) for output truncation, ANSI sanitization, SSE stream reassembly, malformed chunks, and UTF-8 boundaries [#7d301f0]
+- `cargo deny` stage (`./scripts/check.sh --stage deny`) checking advisories, licenses, bans, and sources [#7d301f0]
+- MSRV enforcement: `rust-version = "1.90"` with a pinned `rust-toolchain.toml` and a CI job that builds on the MSRV [#7d301f0]
+- Unwrap/expect count ratchet in `scripts/check-rules.sh` (budget 481, ratchets down only) [#7d301f0]
 
 ### Changed
 
-- Stricter clippy lints denied workspace-wide: `unwrap_used`, `expect_used`, `todo`, `unimplemented` (test modules and proptests allow `unwrap`/`expect`)
-- `#![forbid(unsafe_code)]` enforced at the library crate root
-- CI installs `cargo-deny` and `cargo-semver-checks` and runs the new deny/MSRV jobs
+- Stricter clippy lints denied workspace-wide: `unwrap_used`, `expect_used`, `todo`, `unimplemented` (test modules and proptests allow `unwrap`/`expect`) [#7d301f0]
+- `#![forbid(unsafe_code)]` enforced at the library crate root [#7d301f0]
+- CI installs `cargo-deny` and `cargo-semver-checks` and runs the new deny/MSRV jobs [#7d301f0]
 
 ## [0.25.0] – 2026-12-16
 
