@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- File references with `@`: typing `@` in the input opens a path autocomplete (prefix, subpath, and fuzzy matches, skipping `.git`, `target`, and other build dirs); Tab or Enter inserts the selected path, directories get a trailing slash, and email-like tokens are ignored
+- File references with `@`: typing `@` in the input opens a path autocomplete (prefix, subpath, and fuzzy matches, skipping `.git`, `target`, and other build dirs); Tab or Enter inserts the selected path, directories get a trailing slash, and email-like tokens are ignored [#d09a016]
 
 ## [0.22.0] – 2026-12-16
 
