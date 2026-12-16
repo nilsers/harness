@@ -309,6 +309,7 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                 }
                 if turn_finished {
                     let snapshot = agent.lock().await.messages().to_vec();
+                    app.session_cost = agent.lock().await.session_cost().0;
                     app.persist_session(snapshot);
                     maybe_generate_session_title(&mut app, &agent);
                     if active_task.is_none() {

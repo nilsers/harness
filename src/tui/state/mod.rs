@@ -266,6 +266,7 @@ pub struct App {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    pub session_cost: f64,
     pub system_prompt_tokens: u64,
     pub system_prompt_text: String,
     pub show_system_prompt_modal: bool,
@@ -380,6 +381,7 @@ impl App {
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0,
+            session_cost: 0.0,
             system_prompt_tokens: 0,
             system_prompt_text: String::new(),
             show_system_prompt_modal: false,
@@ -550,6 +552,7 @@ impl App {
         self.prompt_tokens = session.usage.prompt_tokens;
         self.completion_tokens = session.usage.completion_tokens;
         self.total_tokens = session.usage.total_tokens;
+        self.session_cost = session.session_cost;
         self.context_tokens = 0;
         self.transcript = session.transcript.clone();
         self.transcript_timestamps = session.transcript_timestamps.clone();
@@ -680,6 +683,7 @@ impl App {
             total_tokens: self.total_tokens,
             completion_tokens_details: None,
         };
+        self.session.session_cost = self.session_cost;
         if let Err(err) = store.save(&mut self.session) {
             self.push_transcript(TranscriptItem::Error(format!(
                 "Failed to save session: {err:#}"

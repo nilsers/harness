@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Session cost tracking: a USD price table (`src/pricing.rs`) estimates per-model cost from token usage and accumulates it for the session; the footer shows the running estimate next to token counts. Models without a known price are counted but not priced [#9ce641b]
+
 ## [0.19.0] – 2026-12-16
 
 ### Added

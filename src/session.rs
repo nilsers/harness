@@ -73,6 +73,8 @@ pub struct Session {
     #[serde(default)]
     pub transcript_timestamps: Vec<u64>,
     pub usage: Usage,
+    #[serde(default)]
+    pub session_cost: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +105,7 @@ impl Session {
             transcript: Vec::new(),
             transcript_timestamps: Vec::new(),
             usage: Usage::default(),
+            session_cost: 0.0,
         }
     }
 

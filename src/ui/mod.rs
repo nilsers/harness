@@ -666,6 +666,12 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
                 muted_style(),
             ));
         }
+        if app.session_cost > 0.0 {
+            left_spans.push(Span::styled(
+                format!("{} ", crate::pricing::format_cost(app.session_cost)),
+                muted_style(),
+            ));
+        }
         let window_limit = if app.context_window > 0 {
             app.context_window
         } else {

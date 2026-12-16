@@ -681,6 +681,14 @@ impl<C: LlmClient> Agent<C> {
                     usage.total_tokens
                 };
                 self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
+                if let Some(cost) = crate::pricing::estimate_cost(
+                    &self.model,
+                    usage.prompt_tokens,
+                    usage.completion_tokens,
+                ) {
+                    self.session_cost += cost;
+                    self.cost_known = true;
+                }
                 let _ = events.send(AgentEvent::UsageUpdated(usage));
                 let _ = events.send(AgentEvent::ContextUpdated {
                     budgets: self.budgets,

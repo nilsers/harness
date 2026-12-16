@@ -15,6 +15,7 @@ mod model_limits;
 mod osc;
 mod plan;
 mod prefs;
+mod pricing;
 mod session;
 mod skills;
 mod snapshots;

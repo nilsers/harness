@@ -263,9 +263,15 @@ pub struct Agent<C: LlmClient> {
     pub(super) warned_tool_schema_budget: bool,
     pub(super) progress: ProgressTracker,
     pub(super) hooks: HookRegistry,
+    pub(super) session_cost: f64,
+    pub(super) cost_known: bool,
 }
 
 impl<C: LlmClient> Agent<C> {
+    pub fn session_cost(&self) -> (f64, bool) {
+        (self.session_cost, self.cost_known)
+    }
+
     pub fn new(client: Arc<C>, config: &Config, mode: SharedExecutionMode) -> Self {
         let system_prompt =
             append_progress_section(config.resolved_system_prompt(), config.progress_updates);
@@ -305,6 +311,8 @@ impl<C: LlmClient> Agent<C> {
             python: PythonSession::new(workdir.clone()),
             workdir,
             hooks: HookRegistry::load(),
+            session_cost: 0.0,
+            cost_known: false,
             components,
             default_timeout: config.timeout,
             max_turns: config.max_turns,
