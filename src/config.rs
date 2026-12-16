@@ -508,7 +508,7 @@ mod tests {
         assert!(prompt
             .contains("Never remove or override uncommitted work; stop and ask the user first."));
         assert!(prompt.contains("Do not add comments to code unless the user requests them."));
-        assert!(prompt.contains("Always use `rg` (ripgrep) for codebase search; never use `grep`."));
+        assert!(prompt.contains("Always prefer `rg` (ripgrep) for codebase search; use `grep` only when `rg` is unavailable."));
     }
 
     #[test]
