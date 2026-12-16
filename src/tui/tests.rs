@@ -11,7 +11,7 @@ use crate::tool::{ToolKind, ToolOutput, ToolRoute};
 use super::events::{handle_agent_event, is_complete_slash_command};
 use super::{App, CopyTarget, MouseSelection, ScrollState, TranscriptItem};
 
-struct MockLlmClient;
+pub(crate) struct MockLlmClient;
 
 #[async_trait::async_trait]
 impl crate::llm::LlmClient for MockLlmClient {

@@ -1661,3 +1661,35 @@ fn transcript_row_map_attributes_visible_rows_to_tool_items() {
         .is_some());
     assert!(app.resolve_cell_path(1).is_some());
 }
+
+#[test]
+fn renders_mention_autocomplete_popup() {
+    let mode = ExecutionMode::Auto;
+    let dir = std::env::temp_dir().join(format!("harness-ui-mention-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        dir.to_string_lossy().to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.input = "@src/ma".to_string();
+    app.cursor = app.input.chars().count();
+    app.mention_cache = Some(("src/ma".to_string(), vec![dir.join("src").join("main.rs")]));
+    app.mention_selected = 0;
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Files (Tab to complete)"));
+    assert!(rendered.contains("src/main.rs"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

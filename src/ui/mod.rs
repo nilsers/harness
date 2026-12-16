@@ -23,9 +23,10 @@ use crate::tui::{matching_slash_commands, AgentStatus, App, ToastLevel};
 
 pub use cache::TranscriptRow;
 use overlays::{
-    render_approval_modal, render_effort_selection, render_model_selection,
-    render_session_selection, render_session_sidebar, render_skill_selection,
-    render_slash_autocomplete, render_system_prompt_modal, render_upgrade_selection,
+    render_approval_modal, render_effort_selection, render_mention_autocomplete,
+    render_model_selection, render_session_selection, render_session_sidebar,
+    render_skill_selection, render_slash_autocomplete, render_system_prompt_modal,
+    render_upgrade_selection,
 };
 use transcript::render_transcript;
 pub use transcript_item::{is_read_tool_command, parse_tool_path, ToolPath};
@@ -96,6 +97,23 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
                 chunks[4]
             };
             render_slash_autocomplete(frame, anchor, &matches, app.slash_selected, palette);
+        } else if let Some((_, candidates)) = &app.mention_cache {
+            let mention = crate::tui::find_mention(&app.input, app.cursor);
+            if mention.is_some() && !candidates.is_empty() {
+                let anchor = if queue_height > 0 {
+                    chunks[3]
+                } else {
+                    chunks[4]
+                };
+                render_mention_autocomplete(
+                    frame,
+                    anchor,
+                    &app.workdir,
+                    candidates,
+                    app.mention_selected,
+                    palette,
+                );
+            }
         }
     }
 

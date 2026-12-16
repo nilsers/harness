@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- File references with `@`: typing `@` in the input opens a path autocomplete (prefix, subpath, and fuzzy matches, skipping `.git`, `target`, and other build dirs); Tab or Enter inserts the selected path, directories get a trailing slash, and email-like tokens are ignored
+
 ## [0.22.0] – 2026-12-16
 
 ### Added

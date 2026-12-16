@@ -1,7 +1,12 @@
 mod input;
+#[cfg(test)]
+mod mention_tests;
 mod selection;
 
 pub use selection::*;
+
+#[cfg(test)]
+pub use super::mention::{candidates_for, find_mention};
 
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -239,6 +244,8 @@ pub struct App {
     pub pending_mcp_auth: Option<PendingMcpAuth>,
     pub active_jobs: usize,
     pub slash_selected: usize,
+    pub mention_selected: usize,
+    pub mention_cache: Option<(String, Vec<PathBuf>)>,
     pub status: AgentStatus,
     pub status_started_at: Option<Instant>,
     pub reasoning_started_at: Option<Instant>,
@@ -356,6 +363,8 @@ impl App {
             pending_mcp_auth: None,
             active_jobs: 0,
             slash_selected: 0,
+            mention_selected: 0,
+            mention_cache: None,
             status: AgentStatus::Idle,
             status_started_at: None,
             reasoning_started_at: None,

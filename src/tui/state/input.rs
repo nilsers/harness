@@ -37,6 +37,7 @@ impl App {
         self.input.insert(byte_idx, c);
         self.cursor += 1;
         self.slash_selected = 0;
+        self.mention_selected = 0;
     }
 
     pub(crate) fn insert_str(&mut self, s: &str) {
@@ -53,6 +54,7 @@ impl App {
         self.input.insert_str(byte_idx, &text);
         self.cursor += text.chars().count();
         self.slash_selected = 0;
+        self.mention_selected = 0;
     }
 
     pub(crate) fn backspace(&mut self) {
@@ -62,6 +64,7 @@ impl App {
             self.input.replace_range(start..end, "");
             self.cursor -= 1;
             self.slash_selected = 0;
+            self.mention_selected = 0;
         }
     }
 
@@ -72,6 +75,7 @@ impl App {
             let end = self.char_to_byte_index(self.cursor + 1);
             self.input.replace_range(start..end, "");
             self.slash_selected = 0;
+            self.mention_selected = 0;
         }
     }
 
@@ -92,6 +96,7 @@ impl App {
         self.input.replace_range(start..end, "");
         self.cursor = new_cursor;
         self.slash_selected = 0;
+        self.mention_selected = 0;
     }
 
     pub(crate) fn kill_to_start(&mut self) {
@@ -102,6 +107,7 @@ impl App {
         self.input.replace_range(0..end, "");
         self.cursor = 0;
         self.slash_selected = 0;
+        self.mention_selected = 0;
     }
 
     pub(crate) fn kill_to_end(&mut self) {
@@ -109,6 +115,7 @@ impl App {
         if start < self.input.len() {
             self.input.truncate(start);
             self.slash_selected = 0;
+            self.mention_selected = 0;
         }
     }
 
@@ -177,6 +184,7 @@ impl App {
             self.cursor = 0;
         }
         self.slash_selected = 0;
+        self.mention_selected = 0;
     }
 
     fn char_to_byte_index(&self, char_idx: usize) -> usize {

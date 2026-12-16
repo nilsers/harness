@@ -1,7 +1,9 @@
 mod clipboard;
 mod commands;
 mod events;
+mod mention;
 mod state;
+
 #[cfg(test)]
 mod tests;
 use std::num::NonZeroUsize;
@@ -51,6 +53,7 @@ use events::{
 #[cfg(test)]
 pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
+pub use mention::find_mention;
 pub use state::{
     AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection,
     SkillModalView, SkillSelection, ToastLevel, TranscriptCache, UpgradeSelection, VimMode,

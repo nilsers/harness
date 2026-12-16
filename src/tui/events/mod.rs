@@ -11,6 +11,7 @@ use crate::session::{build_session_title_prompt, TranscriptItem};
 
 use super::clipboard::CopyTarget;
 use super::commands::{apply_model_switch_to_app, handle_slash_command, matching_slash_commands};
+use super::mention::{candidates_for, find_mention, MentionMatches};
 use super::state::{
     AgentStatus, App, MouseClick, MouseSelection, ScrollState, SkillModalView, ToastLevel, VimMode,
 };
@@ -109,6 +110,80 @@ pub(super) fn is_complete_slash_command(input: &str) -> bool {
         }
     })
 }
+#[cfg(test)]
+pub(super) fn refresh_mention_for_test(app: &mut App) -> Option<MentionMatches> {
+    refresh_mention(app)
+}
+
+#[cfg(test)]
+pub(super) async fn handle_key_event_for_test(
+    app: &mut App,
+    key: crossterm::event::KeyEvent,
+    agent: &Arc<Mutex<crate::agent::Agent<crate::tui::tests::MockLlmClient>>>,
+    tx: &mpsc::UnboundedSender<AgentEvent>,
+    active_task: &mut Option<JoinHandle<()>>,
+) {
+    handle_key_event(app, key, agent, tx, active_task).await;
+}
+
+pub(super) fn refresh_mention(app: &mut App) -> Option<MentionMatches> {
+    let mention = find_mention(&app.input, app.cursor);
+    let mention = mention?;
+    let matches = app
+        .mention_cache
+        .as_ref()
+        .filter(|(cached, _)| *cached == mention.query)
+        .map(|(_, candidates)| MentionMatches {
+            token_start: mention.token_start,
+            query: mention.query.clone(),
+            candidates: candidates.clone(),
+        });
+    if let Some(matches) = matches {
+        app.mention_selected = 0;
+        return Some(matches);
+    }
+    let candidates = candidates_for(&app.workdir, &mention.query);
+    app.mention_cache = Some((mention.query.clone(), candidates.clone()));
+    app.mention_selected = 0;
+    if candidates.is_empty() {
+        return None;
+    }
+    Some(MentionMatches {
+        token_start: mention.token_start,
+        query: mention.query,
+        candidates,
+    })
+}
+
+fn apply_mention_completion(app: &mut App, mention: &MentionMatches, candidate: &std::path::Path) {
+    let rel = candidate
+        .strip_prefix(&app.workdir)
+        .unwrap_or(candidate)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let is_dir = std::fs::metadata(candidate)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    let mut inserted = rel;
+    if is_dir {
+        inserted.push('/');
+    } else {
+        inserted.push(' ');
+    }
+    let token_end = mention.token_start + 1 + mention.query.chars().count();
+    let chars: Vec<char> = app.input.chars().collect();
+    let start_byte = char_byte_index(&chars, mention.token_start);
+    let end_byte = char_byte_index(&chars, token_end);
+    app.input.replace_range(start_byte..end_byte, &inserted);
+    app.cursor = mention.token_start + inserted.chars().count();
+    app.mention_selected = 0;
+    app.mention_cache = None;
+}
+
+fn char_byte_index(chars: &[char], idx: usize) -> usize {
+    chars[..idx].iter().map(|c| c.len_utf8()).sum()
+}
+
 pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     app: &mut App,
     key: KeyEvent,
@@ -324,6 +399,46 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     } else {
         Vec::new()
     };
+    let mention_active = slash_matches.is_empty()
+        && app.rename_mode.is_none()
+        && find_mention(&app.input, app.cursor).is_some();
+    if mention_active {
+        match key.code {
+            KeyCode::Up | KeyCode::Down => {
+                app.mention_cache = None;
+                if let Some(mention) = refresh_mention(app) {
+                    let count = mention.candidates.len();
+                    if key.code == KeyCode::Up {
+                        app.mention_selected = if app.mention_selected == 0 {
+                            count - 1
+                        } else {
+                            app.mention_selected - 1
+                        };
+                    } else {
+                        app.mention_selected = (app.mention_selected + 1) % count;
+                    }
+                }
+                return;
+            }
+            KeyCode::Tab | KeyCode::Char(' ') => {
+                if let Some(mention) = refresh_mention(app) {
+                    let clamped = app.mention_selected.min(mention.candidates.len() - 1);
+                    let candidate = mention.candidates[clamped].clone();
+                    apply_mention_completion(app, &mention, &candidate);
+                }
+                return;
+            }
+            KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                if let Some(mention) = refresh_mention(app) {
+                    let clamped = app.mention_selected.min(mention.candidates.len() - 1);
+                    let candidate = mention.candidates[clamped].clone();
+                    apply_mention_completion(app, &mention, &candidate);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
     if !slash_matches.is_empty() {
         let clamped_idx = app.slash_selected.min(slash_matches.len() - 1);
         app.slash_selected = clamped_idx;
