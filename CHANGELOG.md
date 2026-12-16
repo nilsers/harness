@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- User-configurable lifecycle hooks (`~/.harness/hooks.json`, never loaded from the working directory): `pre_bash` hooks can block a command with a non-zero exit (stderr/stdout becomes the refusal reason), `post_bash` and `post_turn` hooks are observational; each hook receives a JSON event on stdin with a 1–120 s timeout clamp [#6ff0f5e]
+
 ## [0.18.0] – 2026-12-16
 
 ### Added

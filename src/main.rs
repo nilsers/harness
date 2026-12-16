@@ -7,6 +7,7 @@ mod goal;
 mod guardrails;
 mod headless;
 mod herdr;
+mod hooks;
 mod llm;
 mod markdown;
 mod mcp;

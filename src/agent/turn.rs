@@ -10,6 +10,7 @@ use crate::debug_log;
 use crate::guardrails::{
     classify_command_risk, classify_plan_mode_command, CommandRisk, PlanModeDecision,
 };
+use crate::hooks::HookEvent;
 use crate::llm::{LlmClient, Message, StreamChunk};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
@@ -249,6 +250,29 @@ impl<C: LlmClient> Agent<C> {
             kind: route.clone(),
             command: payload.to_string(),
         });
+        if kind == ToolKind::Bash {
+            if let Some(reason) = self
+                .hooks
+                .run_event(
+                    &HookEvent::PreBash {
+                        command: payload.to_string(),
+                    },
+                    &self.workdir,
+                )
+                .await
+            {
+                debug_log::log(
+                    "hook.pre_bash",
+                    &format!("BLOCKED reason={reason} cmd={payload}"),
+                );
+                let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
+                    kind: route.clone(),
+                    command: payload.to_string(),
+                    reason: reason.clone(),
+                });
+                return (format!("Blocked by a user hook (pre_bash): {reason}"), true);
+            }
+        }
         let started = Instant::now();
         let max_output_bytes = self.budgets.max_output_bytes;
         let has_filter = kind == ToolKind::Bash && self.components.has_filter_for_command(payload);
@@ -347,12 +371,27 @@ impl<C: LlmClient> Agent<C> {
                 } else {
                     tool_output
                 };
+                let ui_exit_code = ui_output.exit_code;
                 let _ = events.send(AgentEvent::ToolResult {
                     kind: ToolRoute::Builtin(kind),
                     command: payload.to_string(),
                     output: ui_output,
                     summary,
                 });
+                if kind == ToolKind::Bash {
+                    let _ = self
+                        .hooks
+                        .run_event(
+                            &HookEvent::PostBash {
+                                command: payload.to_string(),
+                                exit_code: ui_exit_code,
+                                duration_ms: started.elapsed().as_millis() as u64,
+                                failed,
+                            },
+                            &self.workdir,
+                        )
+                        .await;
+                }
                 (formatted, failed)
             }
             Err(err) => {
@@ -675,6 +714,17 @@ impl<C: LlmClient> Agent<C> {
 
             if tool_calls.is_empty() {
                 self.notify_finished_jobs(events);
+                if !last_assistant_text.trim().is_empty() {
+                    let _ = self
+                        .hooks
+                        .run_event(
+                            &HookEvent::PostTurn {
+                                text: last_assistant_text.clone(),
+                            },
+                            &self.workdir,
+                        )
+                        .await;
+                }
                 return TurnOutcome::Completed(TurnResult {
                     text: last_assistant_text.clone(),
                     used_tools: used_tools || tools_used_this_round,

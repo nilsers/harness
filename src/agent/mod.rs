@@ -22,6 +22,7 @@ use crate::goal::{
     build_goal_initial_prompt, build_goal_nudge_prompt, build_post_compaction_prompt,
     build_verification_failed_prompt, parse_goal_signal, GoalOutcome, GoalSignal,
 };
+use crate::hooks::HookRegistry;
 use crate::llm::{LlmClient, Message, Usage};
 use crate::mcp::McpManager;
 use crate::model_limits::{
@@ -261,6 +262,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
     pub(super) warned_tool_schema_budget: bool,
     pub(super) progress: ProgressTracker,
+    pub(super) hooks: HookRegistry,
 }
 
 impl<C: LlmClient> Agent<C> {
@@ -302,6 +304,7 @@ impl<C: LlmClient> Agent<C> {
             system_prompt,
             python: PythonSession::new(workdir.clone()),
             workdir,
+            hooks: HookRegistry::load(),
             components,
             default_timeout: config.timeout,
             max_turns: config.max_turns,
