@@ -521,7 +521,7 @@ impl<C: LlmClient> Agent<C> {
 
         let mut turn_idx = 0usize;
         let mut used_tools = false;
-        let mut tools_used_this_round = false;
+        let tools_used_this_round = false;
         loop {
             if self.progress_updates {
                 if let Some(reminder) = self.progress.check(Instant::now()) {
@@ -590,120 +590,11 @@ impl<C: LlmClient> Agent<C> {
                 }
             }
 
-            let tools = self.refresh_tool_definitions().await;
-            let mut retried_after_overflow = false;
-            let (response, saw_reasoning) = loop {
-                let _ = events.send(AgentEvent::Thinking);
-                let llm_messages = self.build_messages_for_llm();
-                let saw_reasoning_flag = Arc::new(AtomicBool::new(false));
-
-                let res = if self.stream {
-                    let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
-                    let events_fwd = events.clone();
-                    let reasoning_flag_clone = Arc::clone(&saw_reasoning_flag);
-                    let forwarder = tokio::spawn(async move {
-                        while let Some(chunk) = chunk_rx.recv().await {
-                            match chunk {
-                                StreamChunk::TextDelta(s) => {
-                                    let _ = events_fwd.send(AgentEvent::AssistantDelta(s));
-                                }
-                                StreamChunk::ReasoningDelta(s) => {
-                                    reasoning_flag_clone.store(true, Ordering::Relaxed);
-                                    let _ = events_fwd.send(AgentEvent::ReasoningDelta(s));
-                                }
-                            }
-                        }
-                    });
-
-                    let res = self
-                        .client
-                        .chat_completion_stream(&llm_messages, &tools, chunk_tx)
-                        .await;
-                    let _ = forwarder.await;
-                    res
-                } else {
-                    self.client.chat_completion(&llm_messages, &tools).await
+            let (assistant_msg, text_content, tool_calls) =
+                match self.run_llm_round(mid_turn_mode, events).await {
+                    Ok(v) => v,
+                    Err(outcome) => return outcome,
                 };
-                drop(llm_messages);
-
-                match res {
-                    Ok(resp) => {
-                        break (resp, saw_reasoning_flag.load(Ordering::Relaxed));
-                    }
-                    Err(err) if !retried_after_overflow && is_context_length_error(&err) => {
-                        retried_after_overflow = true;
-                        let pre_overflow_tokens = self.context_tokens;
-                        // Learn immediately if the error body explicitly names the token limit.
-                        self.learn_context_limit_from_error(&err, None, events);
-                        let outcome = self.compact_with_mode(mid_turn_mode, true, events).await;
-                        // If the error had no explicit number, ratchet heuristically from measured context.
-                        self.learn_context_limit_from_error(
-                            &err,
-                            Some(pre_overflow_tokens),
-                            events,
-                        );
-                        if outcome.did_compact() {
-                            continue;
-                        }
-                        let reason = format!("{err:#}");
-                        let _ = events.send(AgentEvent::AssistantMessageDone);
-                        let _ = events.send(AgentEvent::Error(reason.clone()));
-                        return TurnOutcome::Aborted(reason);
-                    }
-                    Err(err) => {
-                        let reason = format!("{err:#}");
-                        let _ = events.send(AgentEvent::AssistantMessageDone);
-                        let _ = events.send(AgentEvent::Error(reason.clone()));
-                        return TurnOutcome::Aborted(reason);
-                    }
-                }
-            };
-
-            let usage_opt = response.usage;
-            let Some(choice) = response.choices.into_iter().next() else {
-                let _ = events.send(AgentEvent::AssistantMessageDone);
-                let reason = "Model returned no choices in response.".to_string();
-                let _ = events.send(AgentEvent::Error(reason.clone()));
-                return TurnOutcome::Aborted(reason);
-            };
-
-            let assistant_msg = choice.message;
-            let assistant_est = estimate_message_tokens(&assistant_msg);
-            if let Some(usage) = usage_opt {
-                let explicit_reasoning = usage.reasoning_tokens();
-                self.context_tokens = if explicit_reasoning > 0 {
-                    usage.total_tokens.saturating_sub(explicit_reasoning)
-                } else if saw_reasoning
-                    && usage.completion_tokens > assistant_est.saturating_add(64)
-                {
-                    usage.prompt_tokens.saturating_add(assistant_est)
-                } else {
-                    usage.total_tokens
-                };
-                self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
-                if let Some(cost) = crate::pricing::estimate_cost(
-                    &self.model,
-                    usage.prompt_tokens,
-                    usage.completion_tokens,
-                ) {
-                    self.session_cost += cost;
-                    self.cost_known = true;
-                }
-                let _ = events.send(AgentEvent::UsageUpdated(usage));
-                let _ = events.send(AgentEvent::ContextUpdated {
-                    budgets: self.budgets,
-                    context_tokens: self.context_tokens,
-                });
-            } else {
-                self.context_tokens = self.context_tokens.saturating_add(assistant_est);
-                let _ = events.send(AgentEvent::ContextUpdated {
-                    budgets: self.budgets,
-                    context_tokens: self.context_tokens,
-                });
-            }
-
-            let text_content = assistant_msg.content.clone().unwrap_or_default();
-            let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
 
             self.messages.push(assistant_msg);
 
@@ -739,371 +630,290 @@ impl<C: LlmClient> Agent<C> {
                 });
             }
 
+            let tools = self.refresh_tool_definitions().await;
             let mut doom_loop_reason: Option<String> = None;
-            for call in tool_calls {
-                if doom_loop_reason.is_some() {
-                    self.push_tool_message(call.id, "Skipped due to doom-loop guardrail.");
-                    continue;
-                }
+            let tools_used_this_round = match self
+                .run_tool_calls(
+                    tool_calls,
+                    &tools,
+                    events,
+                    &mut loop_detector,
+                    &mut doom_loop_reason,
+                    &mut poll_log_lens,
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
 
-                let Some(route) = self.resolve_tool_route(&call.function.name) else {
-                    let available: Vec<String> = tools
-                        .iter()
-                        .map(|t| format!("'{}'", t.function.name))
-                        .collect();
-                    let mut msg = format!(
-                        "Error: Unknown tool '{}'. Available tools: {}.",
-                        call.function.name,
-                        available.join(", ")
+            if let Some(reason) = doom_loop_reason {
+                return TurnOutcome::DoomLoop(reason);
+            }
+
+            if tools_used_this_round {
+                used_tools = true;
+            }
+
+            if (turn_idx + 1).is_multiple_of(CHECKPOINT_EVERY_ROUNDS) {
+                let _ = events.send(AgentEvent::Checkpoint {
+                    turn_idx: turn_idx + 1,
+                    context_tokens: self.context_tokens,
+                });
+                self.refresh_snapshot();
+            }
+
+            match max_turns {
+                Some(limit) if turn_idx + 1 >= limit.get() => {
+                    break TurnOutcome::Aborted(format!("Max turns reached ({limit})."));
+                }
+                _ => turn_idx += 1,
+            }
+        }
+    }
+
+    async fn run_llm_round(
+        &mut self,
+        mid_turn_mode: CompactionMode<'_>,
+        events: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> Result<(Message, String, Vec<crate::llm::ToolCall>), TurnOutcome> {
+        let tools = self.refresh_tool_definitions().await;
+        let mut retried_after_overflow = false;
+        let (response, saw_reasoning) = loop {
+            let _ = events.send(AgentEvent::Thinking);
+            let llm_messages = self.build_messages_for_llm();
+            let saw_reasoning_flag = Arc::new(AtomicBool::new(false));
+
+            let res = if self.stream {
+                let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
+                let events_fwd = events.clone();
+                let reasoning_flag_clone = Arc::clone(&saw_reasoning_flag);
+                let forwarder = tokio::spawn(async move {
+                    while let Some(chunk) = chunk_rx.recv().await {
+                        match chunk {
+                            StreamChunk::TextDelta(s) => {
+                                let _ = events_fwd.send(AgentEvent::AssistantDelta(s));
+                            }
+                            StreamChunk::ReasoningDelta(s) => {
+                                reasoning_flag_clone.store(true, Ordering::Relaxed);
+                                let _ = events_fwd.send(AgentEvent::ReasoningDelta(s));
+                            }
+                        }
+                    }
+                });
+
+                let res = self
+                    .client
+                    .chat_completion_stream(&llm_messages, &tools, chunk_tx)
+                    .await;
+                let _ = forwarder.await;
+                res
+            } else {
+                self.client.chat_completion(&llm_messages, &tools).await
+            };
+            drop(llm_messages);
+
+            match res {
+                Ok(resp) => {
+                    break (resp, saw_reasoning_flag.load(Ordering::Relaxed));
+                }
+                Err(err) if !retried_after_overflow && is_context_length_error(&err) => {
+                    retried_after_overflow = true;
+                    let pre_overflow_tokens = self.context_tokens;
+                    // Learn immediately if the error body explicitly names the token limit.
+                    self.learn_context_limit_from_error(&err, None, events);
+                    let outcome = self.compact_with_mode(mid_turn_mode, true, events).await;
+                    // If the error had no explicit number, ratchet heuristically from measured context.
+                    self.learn_context_limit_from_error(&err, Some(pre_overflow_tokens), events);
+                    if outcome.did_compact() {
+                        continue;
+                    }
+                    let reason = format!("{err:#}");
+                    let _ = events.send(AgentEvent::AssistantMessageDone);
+                    let _ = events.send(AgentEvent::Error(reason.clone()));
+                    return Err(TurnOutcome::Aborted(reason));
+                }
+                Err(err) => {
+                    let reason = format!("{err:#}");
+                    let _ = events.send(AgentEvent::AssistantMessageDone);
+                    let _ = events.send(AgentEvent::Error(reason.clone()));
+                    return Err(TurnOutcome::Aborted(reason));
+                }
+            }
+        };
+
+        let usage_opt = response.usage;
+        let Some(choice) = response.choices.into_iter().next() else {
+            let _ = events.send(AgentEvent::AssistantMessageDone);
+            let reason = "Model returned no choices in response.".to_string();
+            let _ = events.send(AgentEvent::Error(reason.clone()));
+            return Err(TurnOutcome::Aborted(reason));
+        };
+
+        let assistant_msg = choice.message;
+        let assistant_est = estimate_message_tokens(&assistant_msg);
+        if let Some(usage) = usage_opt {
+            let explicit_reasoning = usage.reasoning_tokens();
+            self.context_tokens = if explicit_reasoning > 0 {
+                usage.total_tokens.saturating_sub(explicit_reasoning)
+            } else if saw_reasoning && usage.completion_tokens > assistant_est.saturating_add(64) {
+                usage.prompt_tokens.saturating_add(assistant_est)
+            } else {
+                usage.total_tokens
+            };
+            self.cumulative_tokens = self.cumulative_tokens.saturating_add(usage.total_tokens);
+            if let Some(cost) = crate::pricing::estimate_cost(
+                &self.model,
+                usage.prompt_tokens,
+                usage.completion_tokens,
+            ) {
+                self.session_cost += cost;
+                self.cost_known = true;
+            }
+            let _ = events.send(AgentEvent::UsageUpdated(usage));
+            let _ = events.send(AgentEvent::ContextUpdated {
+                budgets: self.budgets,
+                context_tokens: self.context_tokens,
+            });
+        } else {
+            self.context_tokens = self.context_tokens.saturating_add(assistant_est);
+            let _ = events.send(AgentEvent::ContextUpdated {
+                budgets: self.budgets,
+                context_tokens: self.context_tokens,
+            });
+        }
+
+        let text_content = assistant_msg.content.clone().unwrap_or_default();
+        let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
+        Ok((assistant_msg, text_content, tool_calls))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_tool_calls(
+        &mut self,
+        tool_calls: Vec<crate::llm::ToolCall>,
+        tools: &[crate::llm::ToolDefinition],
+        events: &mpsc::UnboundedSender<AgentEvent>,
+        loop_detector: &mut LoopDetector,
+        doom_loop_reason: &mut Option<String>,
+        poll_log_lens: &mut std::collections::HashMap<u64, u64>,
+    ) -> Result<bool, TurnOutcome> {
+        let mut tools_used_this_round = false;
+        for call in tool_calls {
+            if doom_loop_reason.is_some() {
+                self.push_tool_message(call.id, "Skipped due to doom-loop guardrail.");
+                continue;
+            }
+
+            let Some(route) = self.resolve_tool_route(&call.function.name) else {
+                let available: Vec<String> = tools
+                    .iter()
+                    .map(|t| format!("'{}'", t.function.name))
+                    .collect();
+                let mut msg = format!(
+                    "Error: Unknown tool '{}'. Available tools: {}.",
+                    call.function.name,
+                    available.join(", ")
+                );
+                apply_loop_action(
+                    loop_detector.record(&call.function.name, &call.function.arguments, true),
+                    &mut msg,
+                    events,
+                    &mut *doom_loop_reason,
+                );
+                self.push_tool_message(call.id, msg);
+                continue;
+            };
+
+            let Some(kind) = route.builtin_kind() else {
+                let route_name = route.display_name();
+                let mcp_info = self.resolve_mcp_info(&route);
+                let is_read_only = mcp_info.as_ref().is_some_and(|i| i.read_only);
+                let server_requires_approval =
+                    mcp_info.as_ref().is_some_and(|i| i.requires_approval);
+                let mcp_timeout = self.mcp_call_timeout(&route);
+
+                if self.mode.is_plan() {
+                    if is_read_only {
+                        let (mut formatted, failed) = self
+                            .execute_tool_call(route, &call.function.arguments, mcp_timeout, events)
+                            .await;
+                        tools_used_this_round = true;
+                        apply_loop_action(
+                            loop_detector.record(&route_name, &call.function.arguments, failed),
+                            &mut formatted,
+                            events,
+                            &mut *doom_loop_reason,
+                        );
+                        self.push_tool_message(
+                            call.id,
+                            format!("Plan Mode (read-only):\n{formatted}"),
+                        );
+                        continue;
+                    }
+
+                    let reason =
+                        format!("MCP tool '{route_name}' is not marked read_only in mcp.json");
+                    debug_log::log(
+                        "guardrail.plan_mode",
+                        &format!(
+                            "BLOCKED kind={route_name} reason={reason} cmd={}",
+                            call.function.arguments
+                        ),
                     );
+                    let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
+                        kind: route.clone(),
+                        command: call.function.arguments.clone(),
+                        reason: reason.clone(),
+                    });
+                    let mut msg = format!(
+                    "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands or read_only MCP servers to inspect context and present your plan."
+                );
                     apply_loop_action(
-                        loop_detector.record(&call.function.name, &call.function.arguments, true),
+                        loop_detector.record(&route_name, &call.function.arguments, true),
                         &mut msg,
                         events,
-                        &mut doom_loop_reason,
+                        &mut *doom_loop_reason,
                     );
                     self.push_tool_message(call.id, msg);
                     continue;
-                };
+                }
 
-                let Some(kind) = route.builtin_kind() else {
-                    let route_name = route.display_name();
-                    let mcp_info = self.resolve_mcp_info(&route);
-                    let is_read_only = mcp_info.as_ref().is_some_and(|i| i.read_only);
-                    let server_requires_approval =
-                        mcp_info.as_ref().is_some_and(|i| i.requires_approval);
-                    let mcp_timeout = self.mcp_call_timeout(&route);
-
-                    if self.mode.is_plan() {
-                        if is_read_only {
-                            let (mut formatted, failed) = self
-                                .execute_tool_call(
-                                    route,
-                                    &call.function.arguments,
-                                    mcp_timeout,
-                                    events,
-                                )
-                                .await;
-                            tools_used_this_round = true;
-                            apply_loop_action(
-                                loop_detector.record(&route_name, &call.function.arguments, failed),
-                                &mut formatted,
-                                events,
-                                &mut doom_loop_reason,
-                            );
-                            self.push_tool_message(
-                                call.id,
-                                format!("Plan Mode (read-only):\n{formatted}"),
-                            );
-                            continue;
-                        }
-
-                        let reason =
-                            format!("MCP tool '{route_name}' is not marked read_only in mcp.json");
-                        debug_log::log(
-                            "guardrail.plan_mode",
-                            &format!(
-                                "BLOCKED kind={route_name} reason={reason} cmd={}",
-                                call.function.arguments
-                            ),
-                        );
-                        let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
-                            kind: route.clone(),
-                            command: call.function.arguments.clone(),
-                            reason: reason.clone(),
-                        });
-                        let mut msg = format!(
-                            "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands or read_only MCP servers to inspect context and present your plan."
-                        );
-                        apply_loop_action(
-                            loop_detector.record(&route_name, &call.function.arguments, true),
-                            &mut msg,
-                            events,
-                            &mut doom_loop_reason,
-                        );
-                        self.push_tool_message(call.id, msg);
-                        continue;
-                    }
-
-                    let risk_warning = if server_requires_approval {
-                        let srv = mcp_info
-                            .as_ref()
-                            .map(|i| i.server.as_str())
-                            .unwrap_or("mcp");
-                        Some(format!(
-                            "MCP server '{srv}' requires explicit approval (requires_approval: true)."
-                        ))
-                    } else if self.mode.is_yolo() {
-                        debug_log::log(
-                            "guardrail.approval",
-                            &format!("decision=yolo-skip kind={route_name}"),
-                        );
-                        None
-                    } else if !self.mode.is_auto() {
-                        Some(format!(
-                            "MCP tool '{route_name}' executes external server logic."
-                        ))
-                    } else {
-                        None
-                    };
-                    let needs_approval = risk_warning.is_some();
-                    if needs_approval {
-                        debug_log::log(
-                            "guardrail.approval",
-                            &format!(
-                                "requesting approval kind={route_name} risk={risk_warning:?} cmd={}",
-                                call.function.arguments
-                            ),
-                        );
-                        match self
-                            .request_approval(
-                                route.clone(),
-                                &call.function.arguments,
-                                mcp_timeout,
-                                risk_warning,
-                                None,
-                                events,
-                            )
-                            .await
-                        {
-                            ApprovalOutcome::Proceed => {
-                                debug_log::log("guardrail.approval", "decision=approve");
-                            }
-                            ApprovalOutcome::Declined => {
-                                debug_log::log("guardrail.approval", "decision=decline");
-                                self.push_tool_message(
-                                    call.id,
-                                    "Execution declined by user.".to_string(),
-                                );
-                                continue;
-                            }
-                            ApprovalOutcome::Aborted => {
-                                debug_log::log("guardrail.approval", "decision=abort");
-                                return TurnOutcome::Aborted(
-                                    "Execution cancelled by user.".to_string(),
-                                );
-                            }
-                        }
-                    }
-
-                    let (mut formatted, failed) = self
-                        .execute_tool_call(route, &call.function.arguments, mcp_timeout, events)
-                        .await;
-                    tools_used_this_round = true;
-                    apply_loop_action(
-                        loop_detector.record(&route_name, &call.function.arguments, failed),
-                        &mut formatted,
-                        events,
-                        &mut doom_loop_reason,
+                let risk_warning = if server_requires_approval {
+                    let srv = mcp_info
+                        .as_ref()
+                        .map(|i| i.server.as_str())
+                        .unwrap_or("mcp");
+                    Some(format!(
+                        "MCP server '{srv}' requires explicit approval (requires_approval: true)."
+                    ))
+                } else if self.mode.is_yolo() {
+                    debug_log::log(
+                        "guardrail.approval",
+                        &format!("decision=yolo-skip kind={route_name}"),
                     );
-                    self.push_tool_message(call.id, formatted);
-                    continue;
-                };
-
-                let parsed = match kind {
-                    ToolKind::Bash => serde_json::from_str::<BashArgs>(&call.function.arguments)
-                        .map(|a| (a.command, a.timeout_secs, a.background, a.job_timeout_secs))
-                        .map_err(|e| format!("Failed to parse bash arguments: {e}")),
-                    ToolKind::ExecuteCode => {
-                        serde_json::from_str::<ExecuteCodeArgs>(&call.function.arguments)
-                            .map(|a| (a.code, a.timeout_secs, false, None))
-                            .map_err(|e| format!("Failed to parse execute_code arguments: {e}"))
-                    }
-                };
-
-                let (payload, timeout_opt, background, job_timeout_opt) = match parsed {
-                    Ok(v) => v,
-                    Err(mut msg) => {
-                        apply_loop_action(
-                            loop_detector.record(kind.name(), &call.function.arguments, true),
-                            &mut msg,
-                            events,
-                            &mut doom_loop_reason,
-                        );
-                        self.push_tool_message(call.id, msg);
-                        continue;
-                    }
-                };
-
-                let timeout = timeout_opt.unwrap_or(self.default_timeout);
-
-                if background && kind == ToolKind::Bash {
-                    if self.mode.is_plan() {
-                        let mut msg = "Blocked in Plan Mode: background jobs mutate state and cannot be started. Use read-only commands to inspect the codebase and present your plan.".to_string();
-                        apply_loop_action(
-                            loop_detector.record(kind.name(), &payload, true),
-                            &mut msg,
-                            events,
-                            &mut doom_loop_reason,
-                        );
-                        self.push_tool_message(call.id, msg);
-                        continue;
-                    }
-                    let job_timeout = job_timeout_opt.unwrap_or(jobs::DEFAULT_JOB_TIMEOUT_SECS);
-                    let job_timeout = job_timeout.clamp(1, jobs::MAX_JOB_TIMEOUT_SECS);
-
-                    let risk_warning = if self.mode.is_yolo() {
-                        None
-                    } else {
-                        match classify_command_risk(kind, &payload, &self.workdir) {
-                            CommandRisk::HighRisk { reason } => Some(reason.to_string()),
-                            CommandRisk::Safe => None,
-                        }
-                    };
-                    let needs_approval =
-                        !self.mode.is_yolo() && (risk_warning.is_some() || !self.mode.is_auto());
-                    if needs_approval {
-                        debug_log::log(
-                            "guardrail.approval",
-                            &format!(
-                                "requesting approval kind={} background=true risk={risk_warning:?} cmd={payload}",
-                                kind.name()
-                            ),
-                        );
-                        match self
-                            .request_approval(
-                                ToolRoute::Builtin(kind),
-                                &payload,
-                                job_timeout,
-                                risk_warning,
-                                Some(job_timeout),
-                                events,
-                            )
-                            .await
-                        {
-                            ApprovalOutcome::Proceed => {
-                                debug_log::log("guardrail.approval", "decision=approve");
-                            }
-                            ApprovalOutcome::Declined => {
-                                debug_log::log("guardrail.approval", "decision=decline");
-                                self.push_tool_message(
-                                    call.id,
-                                    "Background job declined by user.".to_string(),
-                                );
-                                continue;
-                            }
-                            ApprovalOutcome::Aborted => {
-                                debug_log::log("guardrail.approval", "decision=abort");
-                                return TurnOutcome::Aborted(
-                                    "Execution cancelled by user.".to_string(),
-                                );
-                            }
-                        }
-                    }
-
-                    match self.jobs.spawn(&payload, &self.workdir, job_timeout).await {
-                        Ok(spawned) => {
-                            tools_used_this_round = true;
-                            let out = format!(
-                                "job={} pid={} started, output -> {}\nInspect with: harness jobs log {} | harness jobs wait {} --timeout <secs>",
-                                spawned.id,
-                                spawned.pid,
-                                spawned.log_path.display(),
-                                spawned.id,
-                                spawned.id
-                            );
-                            let _ = events.send(AgentEvent::Executing {
-                                kind: ToolRoute::Builtin(kind),
-                                command: format!("[background] {payload}"),
-                            });
-                            self.push_tool_message(call.id, out);
-                        }
-                        Err(err) => {
-                            let mut msg = format!("Error: failed to start background job: {err:#}");
-                            apply_loop_action(
-                                loop_detector.record(kind.name(), &payload, true),
-                                &mut msg,
-                                events,
-                                &mut doom_loop_reason,
-                            );
-                            self.push_tool_message(call.id, msg);
-                        }
-                    }
-                    continue;
-                }
-
-                if self.mode.is_plan() {
-                    let decision = if kind == ToolKind::Bash
-                        && parse_simple_harness_run_component(&payload)
-                            .is_some_and(|name| self.components.is_read_only_component(name))
-                    {
-                        PlanModeDecision::AllowReadOnly
-                    } else {
-                        classify_plan_mode_command(kind, &payload)
-                    };
-                    match decision {
-                        PlanModeDecision::AllowReadOnly => {
-                            let (mut formatted, failed) = self
-                                .execute_tool_call(
-                                    ToolRoute::Builtin(kind),
-                                    &payload,
-                                    timeout,
-                                    events,
-                                )
-                                .await;
-                            apply_loop_action(
-                                loop_detector.record(kind.name(), &payload, failed),
-                                &mut formatted,
-                                events,
-                                &mut doom_loop_reason,
-                            );
-                            self.push_tool_message(
-                                call.id,
-                                format!("Plan Mode (read-only):\n{formatted}"),
-                            );
-                        }
-                        PlanModeDecision::BlockMutation { reason } => {
-                            debug_log::log(
-                                "guardrail.plan_mode",
-                                &format!(
-                                    "BLOCKED kind={} reason={reason} cmd={payload}",
-                                    kind.name()
-                                ),
-                            );
-                            let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
-                                kind: ToolRoute::Builtin(kind),
-                                command: payload.clone(),
-                                reason: reason.clone(),
-                            });
-                            let mut msg = format!(
-                                "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands to inspect the codebase and present your plan."
-                            );
-                            apply_loop_action(
-                                loop_detector.record(&call.function.name, &payload, true),
-                                &mut msg,
-                                events,
-                                &mut doom_loop_reason,
-                            );
-                            self.push_tool_message(call.id, msg);
-                        }
-                    }
-                    continue;
-                }
-
-                let risk_warning = if self.mode.is_yolo() {
                     None
+                } else if !self.mode.is_auto() {
+                    Some(format!(
+                        "MCP tool '{route_name}' executes external server logic."
+                    ))
                 } else {
-                    match classify_command_risk(kind, &payload, &self.workdir) {
-                        CommandRisk::HighRisk { reason } => Some(reason.to_string()),
-                        CommandRisk::Safe => None,
-                    }
+                    None
                 };
-                let needs_approval =
-                    !self.mode.is_yolo() && (risk_warning.is_some() || !self.mode.is_auto());
-
+                let needs_approval = risk_warning.is_some();
                 if needs_approval {
                     debug_log::log(
                         "guardrail.approval",
                         &format!(
-                            "requesting approval kind={} risk={risk_warning:?} cmd={payload}",
-                            kind.name()
+                            "requesting approval kind={route_name} risk={risk_warning:?} cmd={}",
+                            call.function.arguments
                         ),
                     );
                     match self
                         .request_approval(
-                            ToolRoute::Builtin(kind),
-                            &payload,
-                            timeout,
+                            route.clone(),
+                            &call.function.arguments,
+                            mcp_timeout,
                             risk_warning,
                             None,
                             events,
@@ -1123,68 +933,277 @@ impl<C: LlmClient> Agent<C> {
                         }
                         ApprovalOutcome::Aborted => {
                             debug_log::log("guardrail.approval", "decision=abort");
-                            return TurnOutcome::Aborted(
+                            return Err(TurnOutcome::Aborted(
                                 "Execution cancelled by user.".to_string(),
-                            );
+                            ));
                         }
                     }
                 }
 
                 let (mut formatted, failed) = self
-                    .execute_tool_call(ToolRoute::Builtin(kind), &payload, timeout, events)
+                    .execute_tool_call(route, &call.function.arguments, mcp_timeout, events)
                     .await;
                 tools_used_this_round = true;
-                let record = if kind == ToolKind::Bash {
-                    match crate::tool::jobs::poll_job_log(&payload) {
-                        Some(id) => {
-                            let now = crate::tool::jobs::job_log_len(id).unwrap_or(0);
-                            let prev = poll_log_lens.insert(id, now);
-                            prev.is_none_or(|prev| now <= prev)
+                apply_loop_action(
+                    loop_detector.record(&route_name, &call.function.arguments, failed),
+                    &mut formatted,
+                    events,
+                    &mut *doom_loop_reason,
+                );
+                self.push_tool_message(call.id, formatted);
+                continue;
+            };
+
+            let parsed = match kind {
+                ToolKind::Bash => serde_json::from_str::<BashArgs>(&call.function.arguments)
+                    .map(|a| (a.command, a.timeout_secs, a.background, a.job_timeout_secs))
+                    .map_err(|e| format!("Failed to parse bash arguments: {e}")),
+                ToolKind::ExecuteCode => {
+                    serde_json::from_str::<ExecuteCodeArgs>(&call.function.arguments)
+                        .map(|a| (a.code, a.timeout_secs, false, None))
+                        .map_err(|e| format!("Failed to parse execute_code arguments: {e}"))
+                }
+            };
+
+            let (payload, timeout_opt, background, job_timeout_opt) = match parsed {
+                Ok(v) => v,
+                Err(mut msg) => {
+                    apply_loop_action(
+                        loop_detector.record(kind.name(), &call.function.arguments, true),
+                        &mut msg,
+                        events,
+                        &mut *doom_loop_reason,
+                    );
+                    self.push_tool_message(call.id, msg);
+                    continue;
+                }
+            };
+
+            let timeout = timeout_opt.unwrap_or(self.default_timeout);
+
+            if background && kind == ToolKind::Bash {
+                if self.mode.is_plan() {
+                    let mut msg = "Blocked in Plan Mode: background jobs mutate state and cannot be started. Use read-only commands to inspect the codebase and present your plan.".to_string();
+                    apply_loop_action(
+                        loop_detector.record(kind.name(), &payload, true),
+                        &mut msg,
+                        events,
+                        &mut *doom_loop_reason,
+                    );
+                    self.push_tool_message(call.id, msg);
+                    continue;
+                }
+                let job_timeout = job_timeout_opt.unwrap_or(jobs::DEFAULT_JOB_TIMEOUT_SECS);
+                let job_timeout = job_timeout.clamp(1, jobs::MAX_JOB_TIMEOUT_SECS);
+
+                let risk_warning = if self.mode.is_yolo() {
+                    None
+                } else {
+                    match classify_command_risk(kind, &payload, &self.workdir) {
+                        CommandRisk::HighRisk { reason } => Some(reason.to_string()),
+                        CommandRisk::Safe => None,
+                    }
+                };
+                let needs_approval =
+                    !self.mode.is_yolo() && (risk_warning.is_some() || !self.mode.is_auto());
+                if needs_approval {
+                    debug_log::log(
+                    "guardrail.approval",
+                    &format!(
+                        "requesting approval kind={} background=true risk={risk_warning:?} cmd={payload}",
+                        kind.name()
+                    ),
+                );
+                    match self
+                        .request_approval(
+                            ToolRoute::Builtin(kind),
+                            &payload,
+                            job_timeout,
+                            risk_warning,
+                            Some(job_timeout),
+                            events,
+                        )
+                        .await
+                    {
+                        ApprovalOutcome::Proceed => {
+                            debug_log::log("guardrail.approval", "decision=approve");
                         }
-                        None => {
-                            poll_log_lens.clear();
-                            true
+                        ApprovalOutcome::Declined => {
+                            debug_log::log("guardrail.approval", "decision=decline");
+                            self.push_tool_message(
+                                call.id,
+                                "Background job declined by user.".to_string(),
+                            );
+                            continue;
+                        }
+                        ApprovalOutcome::Aborted => {
+                            debug_log::log("guardrail.approval", "decision=abort");
+                            return Err(TurnOutcome::Aborted(
+                                "Execution cancelled by user.".to_string(),
+                            ));
                         }
                     }
-                } else {
-                    poll_log_lens.clear();
-                    true
-                };
-                if record {
-                    apply_loop_action(
-                        loop_detector.record(kind.name(), &payload, failed),
-                        &mut formatted,
-                        events,
-                        &mut doom_loop_reason,
+                }
+
+                match self.jobs.spawn(&payload, &self.workdir, job_timeout).await {
+                    Ok(spawned) => {
+                        tools_used_this_round = true;
+                        let out = format!(
+                        "job={} pid={} started, output -> {}\nInspect with: harness jobs log {} | harness jobs wait {} --timeout <secs>",
+                        spawned.id,
+                        spawned.pid,
+                        spawned.log_path.display(),
+                        spawned.id,
+                        spawned.id
                     );
+                        let _ = events.send(AgentEvent::Executing {
+                            kind: ToolRoute::Builtin(kind),
+                            command: format!("[background] {payload}"),
+                        });
+                        self.push_tool_message(call.id, out);
+                    }
+                    Err(err) => {
+                        let mut msg = format!("Error: failed to start background job: {err:#}");
+                        apply_loop_action(
+                            loop_detector.record(kind.name(), &payload, true),
+                            &mut msg,
+                            events,
+                            &mut *doom_loop_reason,
+                        );
+                        self.push_tool_message(call.id, msg);
+                    }
                 }
-                self.push_tool_message(call.id, formatted);
+                continue;
             }
 
-            if let Some(reason) = doom_loop_reason {
-                return TurnOutcome::DoomLoop(reason);
-            }
-
-            if tools_used_this_round {
-                used_tools = true;
-            }
-            tools_used_this_round = false;
-
-            if (turn_idx + 1).is_multiple_of(CHECKPOINT_EVERY_ROUNDS) {
-                let _ = events.send(AgentEvent::Checkpoint {
-                    turn_idx: turn_idx + 1,
-                    context_tokens: self.context_tokens,
-                });
-                self.refresh_snapshot();
-            }
-
-            match max_turns {
-                Some(limit) if turn_idx + 1 >= limit.get() => {
-                    break TurnOutcome::Aborted(format!("Max turns reached ({limit})."));
+            if self.mode.is_plan() {
+                let decision = if kind == ToolKind::Bash
+                    && parse_simple_harness_run_component(&payload)
+                        .is_some_and(|name| self.components.is_read_only_component(name))
+                {
+                    PlanModeDecision::AllowReadOnly
+                } else {
+                    classify_plan_mode_command(kind, &payload)
+                };
+                match decision {
+                    PlanModeDecision::AllowReadOnly => {
+                        let (mut formatted, failed) = self
+                            .execute_tool_call(ToolRoute::Builtin(kind), &payload, timeout, events)
+                            .await;
+                        apply_loop_action(
+                            loop_detector.record(kind.name(), &payload, failed),
+                            &mut formatted,
+                            events,
+                            &mut *doom_loop_reason,
+                        );
+                        self.push_tool_message(
+                            call.id,
+                            format!("Plan Mode (read-only):\n{formatted}"),
+                        );
+                    }
+                    PlanModeDecision::BlockMutation { reason } => {
+                        debug_log::log(
+                            "guardrail.plan_mode",
+                            &format!("BLOCKED kind={} reason={reason} cmd={payload}", kind.name()),
+                        );
+                        let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
+                            kind: ToolRoute::Builtin(kind),
+                            command: payload.clone(),
+                            reason: reason.clone(),
+                        });
+                        let mut msg = format!(
+                        "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands to inspect the codebase and present your plan."
+                    );
+                        apply_loop_action(
+                            loop_detector.record(&call.function.name, &payload, true),
+                            &mut msg,
+                            events,
+                            &mut *doom_loop_reason,
+                        );
+                        self.push_tool_message(call.id, msg);
+                    }
                 }
-                _ => turn_idx += 1,
+                continue;
             }
+
+            let risk_warning = if self.mode.is_yolo() {
+                None
+            } else {
+                match classify_command_risk(kind, &payload, &self.workdir) {
+                    CommandRisk::HighRisk { reason } => Some(reason.to_string()),
+                    CommandRisk::Safe => None,
+                }
+            };
+            let needs_approval =
+                !self.mode.is_yolo() && (risk_warning.is_some() || !self.mode.is_auto());
+
+            if needs_approval {
+                debug_log::log(
+                    "guardrail.approval",
+                    &format!(
+                        "requesting approval kind={} risk={risk_warning:?} cmd={payload}",
+                        kind.name()
+                    ),
+                );
+                match self
+                    .request_approval(
+                        ToolRoute::Builtin(kind),
+                        &payload,
+                        timeout,
+                        risk_warning,
+                        None,
+                        events,
+                    )
+                    .await
+                {
+                    ApprovalOutcome::Proceed => {
+                        debug_log::log("guardrail.approval", "decision=approve");
+                    }
+                    ApprovalOutcome::Declined => {
+                        debug_log::log("guardrail.approval", "decision=decline");
+                        self.push_tool_message(call.id, "Execution declined by user.".to_string());
+                        continue;
+                    }
+                    ApprovalOutcome::Aborted => {
+                        debug_log::log("guardrail.approval", "decision=abort");
+                        return Err(TurnOutcome::Aborted(
+                            "Execution cancelled by user.".to_string(),
+                        ));
+                    }
+                }
+            }
+
+            let (mut formatted, failed) = self
+                .execute_tool_call(ToolRoute::Builtin(kind), &payload, timeout, events)
+                .await;
+            tools_used_this_round = true;
+            let record = if kind == ToolKind::Bash {
+                match crate::tool::jobs::poll_job_log(&payload) {
+                    Some(id) => {
+                        let now = crate::tool::jobs::job_log_len(id).unwrap_or(0);
+                        let prev = poll_log_lens.insert(id, now);
+                        prev.is_none_or(|prev| now <= prev)
+                    }
+                    None => {
+                        poll_log_lens.clear();
+                        true
+                    }
+                }
+            } else {
+                poll_log_lens.clear();
+                true
+            };
+            if record {
+                apply_loop_action(
+                    loop_detector.record(kind.name(), &payload, failed),
+                    &mut formatted,
+                    events,
+                    &mut *doom_loop_reason,
+                );
+            }
+            self.push_tool_message(call.id, formatted);
         }
+        Ok(tools_used_this_round)
     }
 }
 

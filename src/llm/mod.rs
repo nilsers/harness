@@ -15,11 +15,11 @@ pub use client::OpenAiClient;
 pub use sse::SseAccumulator;
 #[cfg(test)]
 pub use types::{
-    ChatCompletionRequest, Choice, CompletionTokensDetails, FunctionCall, ModelsResponse, ToolCall,
+    ChatCompletionRequest, Choice, CompletionTokensDetails, FunctionCall, ModelsResponse,
 };
 pub use types::{
-    ChatCompletionResponse, FunctionDefinition, Message, ModelEntry, StreamChunk, ToolDefinition,
-    Usage,
+    ChatCompletionResponse, FunctionDefinition, Message, ModelEntry, StreamChunk, ToolCall,
+    ToolDefinition, Usage,
 };
 
 #[async_trait]
