@@ -677,12 +677,6 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     }
     refresh_mention(app);
 }
-fn rect_contains(r: ratatui::layout::Rect, col: u16, row: u16) -> bool {
-    col >= r.x
-        && col < r.x.saturating_add(r.width)
-        && row >= r.y
-        && row < r.y.saturating_add(r.height)
-}
 pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
     app: &mut App,
     mouse: MouseEvent,
@@ -741,17 +735,17 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             }
             let click = classify_click(app, mouse.column, mouse.row);
             if let Some(pill) = app.jump_pill_area {
-                if rect_contains(pill, mouse.column, mouse.row) {
+                if App::rect_contains(pill, mouse.column, mouse.row) {
                     app.scroll_to_bottom();
                     return true;
                 }
             }
             if let Some(sb_area) = app.sidebar_area {
-                if rect_contains(sb_area, mouse.column, mouse.row) {
+                if App::rect_contains(sb_area, mouse.column, mouse.row) {
                     if let Some((_, filtered_idx)) = app
                         .sidebar_item_rects
                         .iter()
-                        .find(|(r, _)| rect_contains(*r, mouse.column, mouse.row))
+                        .find(|(r, _)| App::rect_contains(*r, mouse.column, mouse.row))
                         .copied()
                     {
                         let chosen_id = app.session_sidebar.as_ref().and_then(|sel| {
@@ -774,7 +768,7 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
                     return true;
                 }
             }
-            if rect_contains(app.transcript_area, mouse.column, mouse.row) {
+            if App::rect_contains(app.transcript_area, mouse.column, mouse.row) {
                 if let Some(&(_, item_idx)) = app
                     .collapsible_header_rows
                     .iter()

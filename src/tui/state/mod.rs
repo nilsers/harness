@@ -601,6 +601,13 @@ impl App {
             || self.skill_selection.is_some()
     }
 
+    pub(crate) fn rect_contains(r: Rect, col: u16, row: u16) -> bool {
+        col >= r.x
+            && col < r.x.saturating_add(r.width)
+            && row >= r.y
+            && row < r.y.saturating_add(r.height)
+    }
+
     pub fn refresh_recent_sessions(&mut self) {
         self.recent_sessions = self
             .session_store
@@ -631,7 +638,7 @@ impl App {
         let mode_label = match restored {
             ExecutionMode::Auto => "AUTO",
             ExecutionMode::Confirm => "CONFIRM",
-            ExecutionMode::Plan => unreachable!(),
+            ExecutionMode::Plan => "PLAN",
             ExecutionMode::Yolo => "YOLO",
         };
         self.show_toast(
@@ -728,7 +735,7 @@ impl App {
         let label = match self.mode {
             ExecutionMode::Auto => "Mode: AUTO (commands execute without prompting)",
             ExecutionMode::Confirm => "Mode: CONFIRM (prompts before each command)",
-            ExecutionMode::Plan => unreachable!(),
+            ExecutionMode::Plan => "Mode: PLAN (read-only inspection)",
             ExecutionMode::Yolo => {
                 "Mode: YOLO (no guardrails — all commands execute automatically)"
             }
@@ -833,7 +840,7 @@ impl App {
 
     pub fn transcript_item_at(&self, col: u16, row: u16) -> Option<(usize, usize)> {
         let area = self.transcript_area;
-        if !rect_contains(area, col, row) {
+        if !Self::rect_contains(area, col, row) {
             return None;
         }
         let row_idx = (row - area.y) as usize;
@@ -896,13 +903,6 @@ fn detect_git_branch(dir: &std::path::Path) -> Option<String> {
         return None;
     }
     None
-}
-
-fn rect_contains(r: Rect, col: u16, row: u16) -> bool {
-    col >= r.x
-        && col < r.x.saturating_add(r.width)
-        && row >= r.y
-        && row < r.y.saturating_add(r.height)
 }
 
 fn strip_transcript_gutter(line: &str) -> &str {
