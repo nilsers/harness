@@ -61,12 +61,34 @@ pub(super) fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
     tools
         .iter()
         .map(|t| {
-            let schema_chars = t.function.name.chars().count()
-                + t.function.description.chars().count()
-                + t.function.parameters.to_string().chars().count();
+            let mut schema_chars =
+                t.function.name.chars().count() + t.function.description.chars().count();
+            count_json_chars(&t.function.parameters, &mut schema_chars);
             (schema_chars / 4) as u64 + 16
         })
         .sum()
+}
+
+fn count_json_chars(value: &serde_json::Value, acc: &mut usize) {
+    match value {
+        serde_json::Value::Null => *acc += 4,
+        serde_json::Value::Bool(b) => *acc += if *b { 4 } else { 5 },
+        serde_json::Value::Number(n) => *acc += n.to_string().chars().count(),
+        serde_json::Value::String(s) => *acc += s.chars().count() + 2,
+        serde_json::Value::Array(items) => {
+            *acc += 2;
+            for item in items {
+                count_json_chars(item, acc);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            *acc += 2;
+            for (key, item) in map {
+                *acc += key.chars().count() + 3;
+                count_json_chars(item, acc);
+            }
+        }
+    }
 }
 
 pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
