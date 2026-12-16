@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Verification gate unified in `scripts/check.sh`; git hooks and CI call it instead of duplicating command lists [#a411421]
+- `check-rules.sh` now covers all of `src/`: UI-dependency and print bans use an allowlist of UI modules, so new non-UI modules are checked automatically; the `dead_code` exception is removed [#a411421]
+- `release.sh` rejects CHANGELOG `[#hash]` references that predate the last release tag [#a411421]
+- `AGENTS.md` rewritten in ASD-STE100 style with an Enforcement section [#a411421]
+
+### Added
+
+- `cargo semver-checks` stage in the verification gate and CI (skipped while the crate is binary-only) [#a411421]
+
 ## [0.24.1] – 2026-12-16
 
 ### Fixed
