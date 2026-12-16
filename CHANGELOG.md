@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- MCP SSE frame parsing no longer corrupts multi-byte UTF-8 characters split across network chunks [#f5394b2]
+- MCP tool-output truncation no longer cuts a multi-byte UTF-8 character at the byte limit [#f5394b2]
+- Herdr state reporting worker no longer holds a mutex across await points and cannot panic-poison [#cca9ea8]
+- Config tests no longer race on the `HOME` environment variable; the global `AGENTS.md` path is injected instead [#0e0926f]
+
+### Changed
+
+- Tool-schema token estimation now walks JSON recursively instead of stringifying every schema [#0fd17ee]
+- Shared helpers removed duplication: `floor_char_boundary` for UTF-8-safe truncation, popup layout for TUI overlays, and `rect_contains` for mouse hit tests [#5d4dc90] [#85da443]
+- Large modules split into focused files: MCP client (stdio/HTTP transport/types/OAuth discovery), agent turn loop (LLM round and tool-call phases), Herdr (resume/reporter), background jobs (meta/log/registry), and TUI events and state (mouse, vim keys, app struct/impl, git branch) [#f5394b2] [#2bfb323] [#8926dd5] [#194ba7d] [#992531c] [#d0f9c8a]
+- Plan mode now degrades gracefully in UI labels instead of relying on unreachable branches [#85da443]
+
 ## [0.24.0] – 2026-12-16
 
 ### Added
