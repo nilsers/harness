@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Library target (`src/lib.rs`) split from the binary; `cargo semver-checks` now runs against the public API
+- Property-based tests (proptest) for output truncation, ANSI sanitization, SSE stream reassembly, malformed chunks, and UTF-8 boundaries
+- `cargo deny` stage (`./scripts/check.sh --stage deny`) checking advisories, licenses, bans, and sources
+- MSRV enforcement: `rust-version = "1.90"` with a pinned `rust-toolchain.toml` and a CI job that builds on the MSRV
+- Unwrap/expect count ratchet in `scripts/check-rules.sh` (budget 481, ratchets down only)
+
+### Changed
+
+- Stricter clippy lints denied workspace-wide: `unwrap_used`, `expect_used`, `todo`, `unimplemented` (test modules and proptests allow `unwrap`/`expect`)
+- `#![forbid(unsafe_code)]` enforced at the library crate root
+- CI installs `cargo-deny` and `cargo-semver-checks` and runs the new deny/MSRV jobs
+
 ## [0.25.0] – 2026-12-16
 
 ### Changed

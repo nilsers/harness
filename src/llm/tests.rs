@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use crate::config::ReasoningEffort;
 use crate::tool::execute_code_tool_definition;
 

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use super::PlanModeDecision;
 
 pub(super) fn classify_bash_plan_mode(lower: &str) -> PlanModeDecision {
@@ -407,7 +409,7 @@ fn classify_harness_plan_mode(segment: &str) -> PlanModeDecision {
         Some("list") => PlanModeDecision::AllowReadOnly,
         Some("log") => {
             let rest = &words[3..];
-            if rest.is_empty() || !rest[0].parse::<u64>().is_ok() {
+            if rest.is_empty() || rest[0].parse::<u64>().is_err() {
                 return PlanModeDecision::BlockMutation {
                     reason: "Usage: `harness jobs log <id> [--tail N]`.".to_string(),
                 };

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use super::super::events::{handle_key_event_for_test, refresh_mention_for_test};
 use super::*;
 use crate::agent::ExecutionMode;

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 /// Pure-Rust, UTF-8-safe YAML frontmatter parser for SKILL.md files.
 ///
 /// Handles `name:` and `description:` as plain unquoted strings, single-quoted
@@ -141,13 +143,11 @@ fn parse_frontmatter_block(block: &str, name: &mut String, description: &mut Str
                 } else {
                     current_value = value.to_string();
                 }
-            } else {
-                if current_key.is_some() {
-                    if !current_value.is_empty() {
-                        current_value.push(' ');
-                    }
-                    current_value.push_str(line.trim());
+            } else if current_key.is_some() {
+                if !current_value.is_empty() {
+                    current_value.push(' ');
                 }
+                current_value.push_str(line.trim());
             }
         }
     }

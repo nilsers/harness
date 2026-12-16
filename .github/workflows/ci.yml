@@ -19,7 +19,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -62,6 +62,41 @@ jobs:
             rm -f "$msg_file"
           done
 
+  deny:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.21.0 --locked
+
+      - name: Run cargo-deny
+        run: cargo deny check
+
+  msrv:
+    name: MSRV (rust-version)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (pinned MSRV)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90.0"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Check builds on MSRV
+        run: cargo check --quiet
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -71,6 +106,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -87,10 +124,8 @@ jobs:
       - name: Run tests
         run: ./scripts/check.sh --stage test
 
+      - name: Install cargo-semver-checks
+        run: cargo install cargo-semver-checks --locked
+
       - name: Check semver compatibility
-        run: |
-          if cargo metadata --no-deps --format-version 1 | grep -q '"lib"'; then
-            cargo semver-checks
-          else
-            echo "No library target; semver-checks not applicable (binary-only crate)."
-          fi
+        run: cargo semver-checks

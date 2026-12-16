@@ -1,45 +1,16 @@
-mod agent;
-mod browser;
-mod components;
-mod config;
-mod crypto;
-mod debug_log;
-mod goal;
-mod guardrails;
-mod headless;
-mod herdr;
-mod hooks;
-mod llm;
-mod markdown;
-mod mcp;
-mod model_limits;
-mod osc;
-mod plan;
-mod prefs;
-mod pricing;
-mod session;
-mod skills;
-mod snapshots;
-mod theme;
-mod tool;
-mod tui;
-mod ui;
-mod upgrade;
-
 use anyhow::Result;
 use clap::Parser;
 use std::sync::Arc;
 
-use crate::herdr::HerdrResumeDefaults;
-
-use crate::agent::{Agent, ExecutionMode, SharedExecutionMode};
-use crate::components::{runner::run_component, ComponentRegistry};
-use crate::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
-use crate::llm::{ModelEntry, OpenAiClient};
-use crate::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
-use crate::prefs::PrefsStore;
-use crate::session::{format_relative_age, SessionStore};
-use crate::tool::jobs::run_job_command;
+use harness::agent::{Agent, ExecutionMode, SharedExecutionMode};
+use harness::components::{runner::run_component, ComponentRegistry};
+use harness::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
+use harness::herdr::HerdrResumeDefaults;
+use harness::llm::{ModelEntry, OpenAiClient};
+use harness::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
+use harness::prefs::PrefsStore;
+use harness::session::{format_relative_age, SessionStore};
+use harness::tool::jobs::run_job_command;
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 #[tokio::main]
@@ -49,8 +20,8 @@ async fn main() -> Result<()> {
     let config = Config::parse();
 
     if let Some(log_path) = config.resolved_debug_log_path() {
-        let actual_path = debug_log::init(log_path)?;
-        debug_log::log(
+        let actual_path = harness::debug_log::init(log_path)?;
+        harness::debug_log::log(
             "startup",
             &format!(
                 "harness v{} pid={} workdir={} base_url={} mlx={} stream={} confirm={} timeout={}s max_turns={} max_output_bytes={:?} context_window={:?} compact_tokens={:?} debug_log={}",
@@ -75,29 +46,29 @@ async fn main() -> Result<()> {
     }
 
     if let Some(SubCommand::Jobs(ref jobs_args)) = config.command {
-        let cmd = headless::build_jobs_command(jobs_args);
+        let cmd = harness::headless::build_jobs_command(jobs_args);
         let output = run_job_command(cmd).await;
         println!("{output}");
         return Ok(());
     }
 
     if let Some(SubCommand::Upgrade(ref upgrade_args)) = config.command {
-        match upgrade::run_upgrade(
+        match harness::upgrade::run_upgrade(
             upgrade_args.check,
             upgrade_args.version.as_deref(),
             upgrade_args.force,
         )
         .await?
         {
-            upgrade::UpgradeOutcome::AlreadyUpToDate { current, latest } => {
+            harness::upgrade::UpgradeOutcome::AlreadyUpToDate { current, latest } => {
                 println!("harness v{current} is already up to date (latest: v{latest}).");
             }
-            upgrade::UpgradeOutcome::UpdateAvailable { current, latest } => {
+            harness::upgrade::UpgradeOutcome::UpdateAvailable { current, latest } => {
                 println!(
                     "Update available: v{latest} (current: v{current}). Run `harness upgrade` to install."
                 );
             }
-            upgrade::UpgradeOutcome::Upgraded { from, to, exe_path } => {
+            harness::upgrade::UpgradeOutcome::Upgraded { from, to, exe_path } => {
                 println!(
                     "Upgraded harness from v{from} to v{to} ({}).",
                     exe_path.display()
@@ -109,8 +80,8 @@ async fn main() -> Result<()> {
 
     if let Some(SubCommand::Mcp(ref mcp_args)) = config.command {
         let workdir = config.resolved_workdir();
-        let cred_store = crate::mcp::oauth::CredentialStore::global();
-        let exit_code = headless::run_mcp_subcommand(
+        let cred_store = harness::mcp::oauth::CredentialStore::global();
+        let exit_code = harness::headless::run_mcp_subcommand(
             mcp_args,
             &workdir,
             config.mcp_config.as_deref(),
@@ -265,8 +236,8 @@ async fn main() -> Result<()> {
     if !discovered_entries.is_empty() {
         client.seed_reported_context_windows(&discovered_entries);
     }
-    let cred_store = crate::mcp::oauth::CredentialStore::global();
-    let mcp_manager = match crate::mcp::McpManager::from_config_with_store(
+    let cred_store = harness::mcp::oauth::CredentialStore::global();
+    let mcp_manager = match harness::mcp::McpManager::from_config_with_store(
         &workdir,
         config.mcp_config.as_deref(),
         config.mcp_servers.as_deref(),
@@ -276,11 +247,11 @@ async fn main() -> Result<()> {
     {
         Ok(mgr) => Arc::new(mgr),
         Err(err) => {
-            debug_log::log(
+            harness::debug_log::log(
                 "mcp.config",
                 &format!("failed to load MCP configs: {err:#}"),
             );
-            Arc::new(crate::mcp::McpManager::empty())
+            Arc::new(harness::mcp::McpManager::empty())
         }
     };
     let mut agent = Agent::new(client, &config, mode).with_mcp_manager(Arc::clone(&mcp_manager));
@@ -288,8 +259,8 @@ async fn main() -> Result<()> {
         agent.seed_context_window_prefs(saved_prefs.context_windows_by_model.clone());
     }
     let resolved_budgets = agent.budgets();
-    if debug_log::is_enabled() {
-        debug_log::log(
+    if harness::debug_log::is_enabled() {
+        harness::debug_log::log(
             "startup",
             &format!(
                 "resolved model={model} context_window={} ({}) compact_tokens={} max_output_bytes={} reasoning_effort={reasoning_effort:?} mode={:?} resumed_session={}",
@@ -301,7 +272,7 @@ async fn main() -> Result<()> {
                 initial_session.as_ref().map(|s| s.id.as_str()).unwrap_or("none")
             ),
         );
-        debug_log::log_block(
+        harness::debug_log::log_block(
             "startup.system_prompt",
             "resolved system prompt",
             agent.system_prompt_text(),
@@ -313,13 +284,13 @@ async fn main() -> Result<()> {
     }
 
     if let Some(objective) = config.goal.clone() {
-        if let Some(path) = debug_log::log_path() {
+        if let Some(path) = harness::debug_log::log_path() {
             println!("[debug] Logging to {}", path.display());
         }
         let goal_compact_tokens = agent.budgets().compact_tokens;
-        let exit_code = headless::run_headless_goal(
+        let exit_code = harness::headless::run_headless_goal(
             agent,
-            headless::HeadlessGoalConfig {
+            harness::headless::HeadlessGoalConfig {
                 objective: &objective,
                 verify_code: config.verify.as_deref(),
                 max_iterations: config.max_goal_iterations_limit(),
@@ -340,9 +311,9 @@ async fn main() -> Result<()> {
     let initial_mode = agent.execution_mode();
     let initial_budgets = agent.budgets();
     let herdr_resume_defaults = HerdrResumeDefaults::from_config(&config);
-    tui::run(
+    harness::tui::run(
         agent,
-        tui::TuiOptions {
+        harness::tui::TuiOptions {
             mcp: Arc::clone(&mcp_manager),
             model,
             workdir,

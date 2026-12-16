@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod job_log;
 pub mod meta;
 pub mod registry;

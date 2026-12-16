@@ -10,7 +10,14 @@ Before you finish a change, run this command:
 ./scripts/check.sh
 ```
 
-`cargo semver-checks` needs a library target. This crate is a binary only, so the check skips now. Run it when you add a library target.
+The crate has a library target (`src/lib.rs`) and a binary target (`src/main.rs`). Static verification includes:
+
+- `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` with extra denies (`print_stdout`, `print_stderr`, `dbg_macro`, `unwrap_used`, `expect_used`, `todo`, `unimplemented`). Test modules and proptests allow `unwrap`/`expect`.
+- `#![forbid(unsafe_code)]` in `src/lib.rs`.
+- `scripts/check-rules.sh` repo rules, including an unwrap/expect count ratchet. Lower the budget when you remove panicking call sites; never raise it without asking.
+- `cargo deny check` (advisories, licenses, bans, sources) via `./scripts/check.sh --stage deny`. Requires `cargo install cargo-deny`.
+- `cargo semver-checks` via `./scripts/check.sh --stage semver` (needs `cargo +stable`; run `cargo install cargo-semver-checks --locked`).
+- MSRV is pinned in `Cargo.toml` (`rust-version`) and `rust-toolchain.toml`. CI checks the MSRV builds.
 
 ## Release
 

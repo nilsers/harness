@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Token price table and session cost estimates.
 //!
 //! Prices are USD per one million tokens. Models without a known price are

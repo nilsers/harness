@@ -1,8 +1,10 @@
 mod client;
-mod sse;
+#[cfg(test)]
+mod proptest;
+pub mod sse;
 #[cfg(test)]
 mod tests;
-mod types;
+pub mod types;
 
 use anyhow::Result;
 use async_trait::async_trait;

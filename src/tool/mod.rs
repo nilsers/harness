@@ -1,4 +1,6 @@
 pub mod jobs;
+#[cfg(test)]
+mod proptest;
 mod python;
 pub(super) mod subprocess;
 #[cfg(test)]

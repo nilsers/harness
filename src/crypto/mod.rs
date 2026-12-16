@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Dependency-free SHA-256 (FIPS 180-4), RFC 4648 base64/base64url, and PKCE S256 helpers.
 
 use anyhow::{Context, Result};

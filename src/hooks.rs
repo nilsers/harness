@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! User-configured lifecycle hooks (`~/.harness/hooks.json`), never loaded
 //! from the working directory. Each hook is a shell command that receives a
 //! JSON event object on stdin; `pre_bash` hooks can block a command by

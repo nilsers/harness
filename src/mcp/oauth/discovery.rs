@@ -43,7 +43,7 @@ pub struct AuthorizationServerMetadata {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct DiscoveredOAuth {
+pub struct DiscoveredOAuth {
     pub resource_url: String,
     pub resource_metadata_url: Option<String>,
     pub authorization_endpoint: Url,

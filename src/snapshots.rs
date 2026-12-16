@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Per-turn snapshots of the working directory, enabling `/undo` and `/diff`.
 //!
 //! Every folder worked in gets one private git repository under

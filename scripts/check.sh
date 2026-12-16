@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/check.sh              # all stages
-#   ./scripts/check.sh --stage X    # one stage: rules | fmt | clippy | test | semver
+#   ./scripts/check.sh --stage X    # one stage: rules | fmt | clippy | test | deny | msrv | semver
 
 cd "$(dirname "$0")/.."
 
@@ -21,15 +21,21 @@ run_stage() {
     fmt)    cargo fmt --check ;;
     clippy) cargo clippy --all-targets -- -D warnings ;;
     test)   cargo test ;;
-    semver)
-      if cargo metadata --no-deps --format-version 1 | grep -q '"lib"'; then
-        cargo semver-checks
+    deny)
+      if cargo deny --version >/dev/null 2>&1; then
+        cargo deny check
       else
-        echo "check: no library target; semver-checks not applicable (binary-only crate)."
+        echo "check: cargo-deny not installed; run 'cargo install cargo-deny' to enable this stage."
       fi
       ;;
-    "")     run_stage rules; run_stage fmt; run_stage clippy; run_stage test; run_stage semver ;;
-    *)      echo "check: unknown stage '$1' (expected rules, fmt, clippy, test, semver)"; exit 2 ;;
+    msrv)
+      cargo check --quiet
+      ;;
+    semver)
+      cargo +stable semver-checks
+      ;;
+    "")     run_stage rules; run_stage fmt; run_stage clippy; run_stage test; run_stage deny; run_stage semver ;;
+    *)      echo "check: unknown stage '$1' (expected rules, fmt, clippy, test, deny, msrv, semver)"; exit 2 ;;
   esac
 }
 

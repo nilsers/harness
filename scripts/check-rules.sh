@@ -49,6 +49,16 @@ else
   fi
 fi
 
+echo "check-rules: verifying unwrap/expect ratchet ..."
+UNWRAP_BUDGET=481
+UNWRAP_COUNT=$(rg -c '\.unwrap\(\)|\.expect\(' src -g '*.rs' 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+if [ "$UNWRAP_COUNT" -gt "$UNWRAP_BUDGET" ]; then
+  echo "ERROR: unwrap/expect count $UNWRAP_COUNT exceeds budget $UNWRAP_BUDGET. Reduce panicking call sites (or lower the budget after replacing them with error handling)."
+  FAILED=1
+else
+  echo "check-rules: unwrap/expect count $UNWRAP_COUNT / budget $UNWRAP_BUDGET."
+fi
+
 if [ "$FAILED" -ne 0 ]; then
   exit 1
 fi
