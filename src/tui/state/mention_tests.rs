@@ -152,3 +152,41 @@ fn cache_invalidated_on_input_change() {
     let second = refresh_mention_for_test(&mut app);
     assert!(second.unwrap().candidates[0].ends_with("README.md"));
 }
+
+#[tokio::test]
+async fn typing_at_populates_mention_popup_cache() {
+    let dir = temp_project();
+    let mut app = App::new(
+        "m".to_string(),
+        dir.to_string_lossy().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    assert!(app.mention_cache.is_none());
+    let (agent, tx) = harness();
+    let mut active = None;
+    for c in "@m".chars() {
+        handle_key_event_for_test(
+            &mut app,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(c),
+                crossterm::event::KeyModifiers::empty(),
+            ),
+            &agent,
+            &tx,
+            &mut active,
+        )
+        .await;
+    }
+    let cached = app
+        .mention_cache
+        .as_ref()
+        .expect("popup cache must be set while typing");
+    assert_eq!(cached.0, "m");
+    assert!(!cached.1.is_empty());
+    assert!(cached
+        .1
+        .iter()
+        .any(|p| p.file_name().unwrap() == "README.md"));
+}

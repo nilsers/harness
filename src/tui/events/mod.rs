@@ -675,6 +675,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         }
         _ => {}
     }
+    refresh_mention(app);
 }
 fn rect_contains(r: ratatui::layout::Rect, col: u16, row: u16) -> bool {
     col >= r.x
