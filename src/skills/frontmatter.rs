@@ -227,13 +227,7 @@ fn normalize_name(name: &str) -> String {
 }
 
 fn truncate_to_char_boundary(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = crate::tool::floor_char_boundary(s, max_bytes);
     &s[..end]
 }
 

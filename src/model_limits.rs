@@ -429,11 +429,7 @@ pub fn parse_context_limit_from_error(err_text: &str) -> Option<u64> {
 }
 
 fn floor_ascii_slice(s: &str, max_len: usize) -> usize {
-    let mut i = max_len.min(s.len());
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
+    crate::tool::floor_char_boundary(s, max_len)
 }
 
 fn first_number_after(s: &str) -> Option<u64> {

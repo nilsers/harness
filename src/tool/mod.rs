@@ -22,6 +22,15 @@ pub use subprocess::execute_bash;
 pub use subprocess::execute_code;
 pub use subprocess::{execute_bash_with_options, BashExecOptions};
 
+/// Returns the largest index `<= max_bytes` that is a valid UTF-8 char boundary.
+pub(crate) fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";
 pub const MAX_TIMEOUT_SECS: u64 = 300;
@@ -319,22 +328,16 @@ pub fn truncate_output(text: &str, max_bytes: usize) -> String {
         return text.to_string();
     }
     if max_bytes < 64 {
-        let mut end = max_bytes.min(text.len());
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = floor_char_boundary(text, max_bytes);
         return text[..end].to_string();
     }
 
     let head_budget = max_bytes / 2;
     let tail_budget = max_bytes - head_budget;
 
-    let mut head_end = head_budget.min(text.len());
-    while head_end > 0 && !text.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
+    let head_end = floor_char_boundary(text, head_budget);
 
-    let mut tail_start = text.len().saturating_sub(tail_budget);
+    let mut tail_start = floor_char_boundary(text, text.len() - tail_budget.min(text.len()));
     while tail_start < text.len() && !text.is_char_boundary(tail_start) {
         tail_start += 1;
     }
@@ -354,13 +357,7 @@ pub fn truncate_output_with_spill(text: &str, max_bytes: usize, label: &str) -> 
         return text.to_string();
     }
     let spill_path = next_spill_log_path(label).and_then(|path| {
-        let cap_end = {
-            let mut idx = text.len().min(MAX_SPILL_BYTES);
-            while idx > 0 && !text.is_char_boundary(idx) {
-                idx -= 1;
-            }
-            idx
-        };
+        let cap_end = floor_char_boundary(text, MAX_SPILL_BYTES);
         std::fs::write(&path, &text[..cap_end]).ok().map(|()| path)
     });
     if max_bytes < 64 {
@@ -370,12 +367,9 @@ pub fn truncate_output_with_spill(text: &str, max_bytes: usize, label: &str) -> 
     let head_budget = max_bytes / 2;
     let tail_budget = max_bytes - head_budget;
 
-    let mut head_end = head_budget.min(text.len());
-    while head_end > 0 && !text.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
+    let head_end = floor_char_boundary(text, head_budget);
 
-    let mut tail_start = text.len().saturating_sub(tail_budget);
+    let mut tail_start = floor_char_boundary(text, text.len() - tail_budget.min(text.len()));
     while tail_start < text.len() && !text.is_char_boundary(tail_start) {
         tail_start += 1;
     }
