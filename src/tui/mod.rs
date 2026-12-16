@@ -53,7 +53,8 @@ pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
 pub use state::{
     AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection,
-    SkillModalView, SkillSelection, ToastLevel, TranscriptCache, UpgradeSelection, EFFORT_OPTIONS,
+    SkillModalView, SkillSelection, ToastLevel, TranscriptCache, UpgradeSelection, VimMode,
+    EFFORT_OPTIONS,
 };
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
@@ -164,6 +165,11 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
     app.refresh_recent_sessions();
     app.prefs_store = opts.prefs_store;
     app.base_url = opts.base_url;
+    if let Some(ref store) = app.prefs_store {
+        if store.load().ok().and_then(|p| p.vim_mode) == Some(true) {
+            app.vim_mode = Some(VimMode::Insert);
+        }
+    }
     if let Some(session) = opts.initial_session {
         app.apply_loaded_session(session);
         app.context_tokens = agent.context_tokens();

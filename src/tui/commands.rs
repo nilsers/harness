@@ -160,6 +160,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/vim",
+        args: "[on|off]",
+        description: "Toggle vim-style editing and navigation",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/icons",
         args: "[nerd|unicode]",
         description: "Inspect or switch Markdown icon set (nerd or unicode)",
@@ -254,6 +260,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/debug" => {
             debug_cmd(app, rest);
+        }
+        "/vim" => {
+            vim_cmd(app, rest);
         }
         "/icons" => {
             icons_cmd(app, rest);

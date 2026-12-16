@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Turn counter badge in the top bar: the number of user turns in the current session is now visible at all times
+- Vim-style navigation: `/vim` toggles normal/insert modes with motions (`h j k l 0 $ w b e`), `i a I A o O`, `x`, `dd`, and transcript scrolling (`j k gg G`); the choice persists across sessions
+
 ## [0.15.0] – 2026-12-15
 
 ### Added

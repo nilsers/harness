@@ -17,6 +17,8 @@ pub struct UserPrefs {
     pub context_windows_by_model: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_mode: Option<IconMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vim_mode: Option<bool>,
 }
 
 impl UserPrefs {

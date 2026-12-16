@@ -608,3 +608,158 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
         TranscriptItem::System(s) if s.contains("Signed in to MCP server 'remote' (3 tools available)")
     )));
 }
+
+#[tokio::test]
+async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::state::VimMode;
+    use super::VimMode as PubVimMode;
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    assert!(app.vim_mode.is_none());
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    cfg.max_turns = Some(2);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    macro_rules! send {
+        ($code:expr) => {
+            super::handle_key_event(
+                &mut app,
+                KeyEvent::new($code, KeyModifiers::NONE),
+                &agent,
+                &tx,
+                &mut active_task,
+            )
+            .await
+        };
+    }
+
+    send!(KeyCode::Char('v'));
+    assert_eq!(app.input, "v");
+    assert!(app.vim_mode.is_none());
+    app.input.clear();
+    app.cursor = 0;
+
+    app.vim_mode = Some(VimMode::Insert);
+    send!(KeyCode::Char('a'));
+    assert_eq!(app.input, "a");
+    assert_eq!(app.vim_mode, Some(PubVimMode::Insert));
+
+    send!(KeyCode::Char('b'));
+    assert_eq!(app.input, "ab");
+
+    send!(KeyCode::Esc);
+    assert_eq!(app.vim_mode, Some(VimMode::Normal));
+
+    send!(KeyCode::Char('h'));
+    assert_eq!(app.cursor, 1);
+    send!(KeyCode::Char('0'));
+    assert_eq!(app.cursor, 0);
+    send!(KeyCode::Char('$'));
+    assert_eq!(app.cursor, 2);
+    send!(KeyCode::Char('h'));
+    assert_eq!(app.cursor, 1);
+    send!(KeyCode::Char('x'));
+    assert_eq!(app.input, "a");
+    assert_eq!(app.cursor, 1);
+
+    send!(KeyCode::Char('i'));
+    assert_eq!(app.vim_mode, Some(VimMode::Insert));
+    send!(KeyCode::Char('Z'));
+    assert_eq!(app.input, "aZ");
+    assert_eq!(app.cursor, 2);
+
+    send!(KeyCode::Esc);
+    send!(KeyCode::Char('d'));
+    send!(KeyCode::Char('d'));
+    assert_eq!(app.input, "");
+
+    send!(KeyCode::Char('o'));
+    assert_eq!(app.vim_mode, Some(VimMode::Insert));
+    assert_eq!(app.input, "\n");
+    assert_eq!(app.cursor, 1);
+}
+
+#[tokio::test]
+async fn vim_normal_j_k_scroll_transcript() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::state::VimMode;
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.vim_mode = Some(VimMode::Normal);
+    app.max_scroll = 20;
+    app.transcript_viewport_height = 10;
+    app.scroll_state = ScrollState::FollowBottom;
+
+    let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    cfg.max_turns = Some(2);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('j')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    match app.scroll_state {
+        ScrollState::Manual(offset) => assert_eq!(offset, 19),
+        other => panic!("expected Manual(19), got {other:?}"),
+    }
+
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('G')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('g')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    match app.scroll_state {
+        ScrollState::Manual(offset) => assert_eq!(offset, 0),
+        other => panic!("expected Manual(0), got {other:?}"),
+    }
+}

@@ -401,6 +401,39 @@ pub(super) fn debug_cmd(app: &mut App, rest: &str) {
         }
     }
 }
+pub(super) fn vim_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim();
+    let enabled = match arg {
+        "" | "on" | "true" => true,
+        "off" | "false" => false,
+        other => {
+            app.push_transcript(TranscriptItem::Error(format!(
+                "Unknown argument '{other}' (use `/vim on` or `/vim off`)."
+            )));
+            app.scroll_to_bottom();
+            return;
+        }
+    };
+    app.vim_mode = if enabled {
+        Some(crate::tui::state::VimMode::Insert)
+    } else {
+        None
+    };
+    if let Some(ref store) = app.prefs_store {
+        let mut prefs = store.load().unwrap_or_default();
+        prefs.vim_mode = Some(enabled);
+        let _ = store.save(&prefs);
+    }
+    let msg = if enabled {
+        "Vim mode ON (Esc for normal mode, /vim off to disable)".to_string()
+    } else {
+        "Vim mode OFF".to_string()
+    };
+    app.push_transcript(TranscriptItem::System(msg.clone()));
+    app.scroll_to_bottom();
+    app.show_toast(msg, ToastLevel::Info);
+}
+
 pub(super) fn icons_cmd(app: &mut App, rest: &str) {
     let arg = rest.trim();
     if arg.is_empty() {

@@ -24,6 +24,12 @@ use crate::theme::{Palette, Theme};
 use crate::tool::ToolRoute;
 use std::num::NonZeroUsize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VimMode {
+    Normal,
+    Insert,
+}
+
 #[derive(Debug, Clone)]
 pub enum AgentStatus {
     Idle,
@@ -246,6 +252,8 @@ pub struct App {
     pub session_sidebar: Option<SessionSelection>,
     pub model_selection: Option<ModelSelection>,
     pub effort_selection: Option<EffortSelection>,
+    pub turn_count: usize,
+    pub vim_mode: Option<VimMode>,
     pub active_goal: Option<ActiveGoal>,
     pub max_goal_iterations: Option<NonZeroUsize>,
     pub context_window: u64,
@@ -356,6 +364,8 @@ impl App {
             session_sidebar: None,
             model_selection: None,
             effort_selection: None,
+            turn_count: 0,
+            vim_mode: None,
             active_goal: None,
             max_goal_iterations: NonZeroUsize::new(30),
             context_window: budgets.context_window,
@@ -540,6 +550,11 @@ impl App {
         self.context_tokens = 0;
         self.transcript = session.transcript.clone();
         self.transcript_timestamps = session.transcript_timestamps.clone();
+        self.turn_count = self
+            .transcript
+            .iter()
+            .filter(|item| matches!(item, TranscriptItem::User(_)))
+            .count();
         self.expanded_items.clear();
         let label = format!("Resumed #{} — {}", session.id, session.title);
         self.session = session;

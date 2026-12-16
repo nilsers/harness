@@ -137,6 +137,48 @@ impl App {
         self.cursor = pos;
     }
 
+    pub(crate) fn move_word_end(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let len = chars.len();
+        let mut pos = self.cursor.min(len);
+        if pos > 0 && !chars[pos - 1].is_whitespace() {
+            pos -= 1;
+        }
+        while pos < len && chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        while pos + 1 < len && !chars[pos + 1].is_whitespace() {
+            pos += 1;
+        }
+        self.cursor = pos;
+    }
+
+    pub(crate) fn delete_line(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let len = chars.len();
+        let cursor = self.cursor.min(len);
+        let mut line_start = cursor;
+        while line_start > 0 && chars[line_start - 1] != '\n' {
+            line_start -= 1;
+        }
+        let mut line_end = cursor;
+        while line_end < len && chars[line_end] != '\n' {
+            line_end += 1;
+        }
+        if line_end < len {
+            line_end += 1;
+        }
+        let byte_start = self.char_to_byte_index(line_start);
+        let byte_end = self.char_to_byte_index(line_end);
+        self.input.replace_range(byte_start..byte_end, "");
+        let new_len = self.input.chars().count();
+        self.cursor = line_start.min(new_len);
+        if self.cursor > 0 && self.cursor == new_len {
+            self.cursor = 0;
+        }
+        self.slash_selected = 0;
+    }
+
     fn char_to_byte_index(&self, char_idx: usize) -> usize {
         self.input
             .char_indices()

@@ -510,13 +510,23 @@ fn push_shortcut(
     spans.push(Span::styled(format!(" {label}"), muted_style()));
 }
 
-fn render_topbar(frame: &mut Frame, area: Rect, _app: &App, palette: &Palette) {
+fn render_topbar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let version = env!("CARGO_PKG_VERSION");
-    let line = Line::from(vec![Span::styled(
-        format!(" harness v{version} "),
-        badge_style(palette.cyan),
-    )]);
-    frame.render_widget(Paragraph::new(line), area);
+    let mut spans = vec![
+        Span::styled(format!(" harness v{version} "), badge_style(palette.cyan)),
+        Span::styled(
+            format!(" turn {} ", app.turn_count),
+            badge_style(palette.green),
+        ),
+    ];
+    if let Some(mode) = app.vim_mode {
+        let (label, color) = match mode {
+            crate::tui::VimMode::Normal => ("NORMAL", palette.yellow),
+            crate::tui::VimMode::Insert => ("INSERT", palette.green),
+        };
+        spans.push(Span::styled(format!(" -- {label} -- "), badge_style(color)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(std::mem::take(&mut spans))), area);
 }
 
 fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
