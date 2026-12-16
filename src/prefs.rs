@@ -7,6 +7,15 @@ use std::path::PathBuf;
 use crate::config::ReasoningEffort;
 use crate::markdown::IconMode;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyMode {
+    #[default]
+    Bell,
+    System,
+    Off,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPrefs {
     #[serde(default)]
@@ -19,6 +28,8 @@ pub struct UserPrefs {
     pub icon_mode: Option<IconMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vim_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyMode>,
 }
 
 impl UserPrefs {

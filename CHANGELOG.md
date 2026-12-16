@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Turn-completion notification: after a turn longer than 30 s, harness rings the terminal bell or sends a system notification (macOS `osascript`), selected with `/notify bell|system|off` (persisted in `~/.harness/prefs.json`) [#6e88a61]
+
 ## [0.20.0] – 2026-12-16
 
 ### Added

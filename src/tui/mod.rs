@@ -166,8 +166,13 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
     app.prefs_store = opts.prefs_store;
     app.base_url = opts.base_url;
     if let Some(ref store) = app.prefs_store {
-        if store.load().ok().and_then(|p| p.vim_mode) == Some(true) {
-            app.vim_mode = Some(VimMode::Insert);
+        if let Ok(prefs) = store.load() {
+            if prefs.vim_mode == Some(true) {
+                app.vim_mode = Some(VimMode::Insert);
+            }
+            if let Some(mode) = prefs.notify {
+                app.notify_mode = mode;
+            }
         }
     }
     if let Some(session) = opts.initial_session {

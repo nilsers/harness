@@ -504,3 +504,37 @@ pub(super) async fn jobs_cmd(app: &mut App, rest: &str) {
 pub(super) fn quit_cmd(app: &mut App) {
     app.should_quit = true;
 }
+
+pub(super) fn notify_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim().to_ascii_lowercase();
+    let mode = match arg.as_str() {
+        "" | "bell" => crate::prefs::NotifyMode::Bell,
+        "system" => crate::prefs::NotifyMode::System,
+        "off" => crate::prefs::NotifyMode::Off,
+        other => {
+            app.push_transcript(TranscriptItem::Error(format!(
+                "Unknown argument '{other}' (use /notify bell, /notify system, or /notify off)."
+            )));
+            app.scroll_to_bottom();
+            return;
+        }
+    };
+    app.notify_mode = mode;
+    if let Some(ref store) = app.prefs_store {
+        let mut prefs = store.load().unwrap_or_default();
+        prefs.notify = Some(mode);
+        let _ = store.save(&prefs);
+    }
+    let msg = match mode {
+        crate::prefs::NotifyMode::Bell => {
+            "Turn notifications: terminal bell after turns longer than 30 s".to_string()
+        }
+        crate::prefs::NotifyMode::System => {
+            "Turn notifications: system notification after turns longer than 30 s".to_string()
+        }
+        crate::prefs::NotifyMode::Off => "Turn notifications: off".to_string(),
+    };
+    app.push_transcript(TranscriptItem::System(msg.clone()));
+    app.scroll_to_bottom();
+    app.show_toast(msg, ToastLevel::Info);
+}

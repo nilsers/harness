@@ -55,6 +55,7 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app.history.push(input.clone());
     app.history_idx = None;
     app.turn_count += 1;
+    app.turn_started_at = Some(std::time::Instant::now());
     app.push_transcript(TranscriptItem::User(input.clone()));
     let needs_title = app.session.title_source == crate::session::TitleSource::None;
     app.session.set_title_from_prompt_if_default(&input);

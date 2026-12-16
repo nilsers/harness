@@ -7,6 +7,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
+use crate::prefs::NotifyMode;
 use crate::session::TranscriptItem;
 use crate::tool::ToolKind;
 use crate::tool::ToolRoute;
@@ -264,6 +265,7 @@ Press Enter or 'u' in the popup to upgrade.",
             if let Some(store) = app.snapshots.as_ref() {
                 store.finish_turn();
             }
+            notify_turn_finished(app);
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
             app.reasoning_started_at = None;
@@ -309,6 +311,31 @@ pub(super) async fn load_selected_session<C: LlmClient + 'static>(
         Err(err) => {
             app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
             app.scroll_to_bottom();
+        }
+    }
+}
+
+fn notify_turn_finished(app: &mut App) {
+    let Some(started) = app.turn_started_at.take() else {
+        return;
+    };
+    let elapsed = started.elapsed();
+    if elapsed.as_secs() < 30 || app.notify_mode == NotifyMode::Off {
+        return;
+    }
+    match app.notify_mode {
+        NotifyMode::System if cfg!(target_os = "macos") => {
+            let _ = std::process::Command::new("osascript")
+                .arg("-e")
+                .arg("display notification \"Turn finished\" with title \"Harness\"")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+        _ => {
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(b"\x07");
+            let _ = std::io::stdout().flush();
         }
     }
 }

@@ -172,6 +172,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
+        name: "/notify",
+        args: "[bell|system|off]",
+        description: "Set turn-completion notification mode",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/undo",
         args: "[turns]",
         description: "Restore files changed by the last N turns",
@@ -284,6 +290,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/jobs" => {
             jobs_cmd(app, rest).await;
+        }
+        "/notify" => {
+            notify_cmd(app, rest);
         }
         "/undo" => {
             undo_cmd(app, rest);
