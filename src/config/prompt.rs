@@ -31,12 +31,29 @@ pub fn build_default_prompt(workdir: &std::path::Path, read_agents_md: bool) -> 
 }
 
 fn append_agents_md(prompt: &mut String, workdir: &std::path::Path) {
-    let Ok(agents_md) = std::fs::read_to_string(workdir.join("AGENTS.md")) else {
+    if let Some(global) = global_agents_md_path() {
+        append_agents_md_file(prompt, "# Global AGENTS.md (~/.harness/AGENTS.md)", &global);
+    }
+    append_agents_md_file(prompt, "# AGENTS.md", &workdir.join("AGENTS.md"));
+}
+
+fn global_agents_md_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .map(|home| {
+            std::path::PathBuf::from(home)
+                .join(".harness")
+                .join("AGENTS.md")
+        })
+        .filter(|path| path.is_file())
+}
+
+fn append_agents_md_file(prompt: &mut String, header: &str, path: &std::path::Path) {
+    let Ok(content) = std::fs::read_to_string(path) else {
         return;
     };
-    let trimmed = agents_md.trim();
+    let trimmed = content.trim();
     if !trimmed.is_empty() {
-        prompt.push_str(&format!("\n\n# AGENTS.md\n{trimmed}"));
+        prompt.push_str(&format!("\n\n{header}\n{trimmed}"));
     }
 }
 

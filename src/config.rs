@@ -469,6 +469,31 @@ mod tests {
     }
 
     #[test]
+    fn global_harness_agents_md_is_appended() {
+        let fake_home = unique_tmp("global_agents_md_home");
+        let tmpdir = unique_tmp("global_agents_md_workdir");
+        std::fs::create_dir_all(fake_home.join(".harness")).unwrap();
+        std::fs::create_dir_all(&tmpdir).unwrap();
+        std::fs::write(
+            fake_home.join(".harness").join("AGENTS.md"),
+            "Global rule G-42.",
+        )
+        .unwrap();
+        let prev_home = std::env::var("HOME").ok();
+        unsafe { std::env::set_var("HOME", &fake_home) };
+        let cfg = Config::parse_from(["harness", "--workdir", tmpdir.to_str().unwrap()]);
+        let prompt = cfg.resolved_system_prompt();
+        match prev_home {
+            Some(h) => unsafe { std::env::set_var("HOME", h) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        assert!(prompt.contains("Global AGENTS.md (~/.harness/AGENTS.md)"));
+        assert!(prompt.contains("Global rule G-42."));
+        std::fs::remove_dir_all(&fake_home).unwrap();
+        std::fs::remove_dir_all(&tmpdir).unwrap();
+    }
+
+    #[test]
     fn missing_agents_md_does_not_error() {
         let tmpdir = unique_tmp("missing_agents_md");
         std::fs::create_dir_all(&tmpdir).unwrap();
