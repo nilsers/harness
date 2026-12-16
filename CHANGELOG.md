@@ -9,19 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Help overlay with keybinding list (`?` opens it, scroll with j/k/PgUp/PgDn/Home/End) [#PENDING]
-- Input box shows char count and token estimate; estimate turns yellow above 2000 tokens [#PENDING]
-- Streaming status line shows live tok/s rate [#PENDING]
-- Toast notifications stack bottom-up (up to 4) instead of replacing each other [#PENDING]
-- Fenced code blocks in the input box get language-aware syntax highlighting [#PENDING]
+- Help overlay with keybinding list (`?` opens it, scroll with j/k/PgUp/PgDn/Home/End) [#582ca5f]
+- Input box shows char count and token estimate; estimate turns yellow above 2000 tokens [#582ca5f]
+- Streaming status line shows live tok/s rate [#582ca5f]
+- Toast notifications stack bottom-up (up to 4) instead of replacing each other [#582ca5f]
+- Fenced code blocks in the input box get language-aware syntax highlighting [#582ca5f]
 
 ### Changed
 
-- Per-item expand/collapse is now a two-state override (expanded/collapsed) against the global default; hint text updated [#PENDING]
-- Sidebar width adapts to terminal size: 28 columns below 110, 36 columns at or above [#PENDING]
-- Preview truncation uses display width, so wide CJK characters no longer overflow [#PENDING]
-- Dark theme `user_bg` uses a darker blue-gray for better contrast [#PENDING]
-- Terminal resize keeps a near-bottom manual scroll pinned to the bottom [#PENDING]
+- Per-item expand/collapse is now a two-state override (expanded/collapsed) against the global default; hint text updated [#582ca5f]
+- Sidebar width adapts to terminal size: 28 columns below 110, 36 columns at or above [#582ca5f]
+- Preview truncation uses display width, so wide CJK characters no longer overflow [#582ca5f]
+- Dark theme `user_bg` uses a darker blue-gray for better contrast [#582ca5f]
+- Terminal resize keeps a near-bottom manual scroll pinned to the bottom [#582ca5f]
 
 ## [0.26.0] – 2026-12-16
 
