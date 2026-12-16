@@ -58,6 +58,17 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app.push_transcript(TranscriptItem::User(input.clone()));
     let needs_title = app.session.title_source == crate::session::TitleSource::None;
     app.session.set_title_from_prompt_if_default(&input);
+    if let Some(store) = app.snapshots.as_ref() {
+        let label = input
+            .trim()
+            .lines()
+            .next()
+            .unwrap_or("turn")
+            .chars()
+            .take(200)
+            .collect::<String>();
+        store.checkpoint_turn(&label);
+    }
     if needs_title {
         app.request_title_generation();
     }

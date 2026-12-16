@@ -172,6 +172,18 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
+        name: "/undo",
+        args: "[turns]",
+        description: "Restore files changed by the last N turns",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/diff",
+        args: "[path]",
+        description: "Show changes since the last checkpoint",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/quit",
         args: "",
         description: "Quit harness",
@@ -272,6 +284,12 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/jobs" => {
             jobs_cmd(app, rest).await;
+        }
+        "/undo" => {
+            undo_cmd(app, rest);
+        }
+        "/diff" => {
+            diff_cmd(app, rest);
         }
         "/quit" | "/exit" => {
             quit_cmd(app);

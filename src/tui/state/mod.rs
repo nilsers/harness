@@ -193,6 +193,7 @@ pub struct App {
     pub model: String,
     pub workdir: PathBuf,
     pub workdir_display: String,
+    pub snapshots: Option<crate::snapshots::SnapshotStore>,
     pub git_branch: Option<String>,
     pub is_mlx: bool,
     pub theme: Theme,
@@ -293,6 +294,7 @@ impl App {
         theme: Theme,
     ) -> Self {
         let workdir = PathBuf::from(&workdir_display);
+        let snapshots = crate::snapshots::SnapshotStore::for_workdir(&workdir);
         let git_branch = detect_git_branch(&workdir);
         let session = Session::new(model.clone(), workdir.clone());
         let pre_plan_mode = if mode == ExecutionMode::Plan {
@@ -305,6 +307,7 @@ impl App {
             model,
             workdir,
             workdir_display,
+            snapshots,
             git_branch,
             is_mlx,
             theme,

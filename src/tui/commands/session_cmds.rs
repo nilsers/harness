@@ -189,3 +189,95 @@ pub(super) fn history_cmd(app: &mut App, rest: &str) {
     }
     app.scroll_to_bottom();
 }
+
+pub(super) fn undo_cmd(app: &mut App, rest: &str) {
+    let Some(store) = app.snapshots.as_ref() else {
+        app.push_transcript(TranscriptItem::Error(
+            "Snapshot store is unavailable for this folder.".to_string(),
+        ));
+        app.scroll_to_bottom();
+        return;
+    };
+    let n: usize = rest.trim().parse().ok().filter(|&n| n > 0).unwrap_or(1);
+    match store.undo_last_turns(n) {
+        Ok(outcome) => {
+            if outcome.changes.is_empty() {
+                app.push_transcript(TranscriptItem::System(
+                    "Undo completed; no files were changed.".to_string(),
+                ));
+            } else {
+                let mut lines = Vec::new();
+                for change in &outcome.changes {
+                    lines.push(format!("  {} {}", change.status.label(), change.path));
+                }
+                let word = if outcome.changes.len() == 1 {
+                    "file"
+                } else {
+                    "files"
+                };
+                let mut msg = format!(
+                    "Restored {} {} to the state before the last {} turn(s):\n{}",
+                    outcome.changes.len(),
+                    word,
+                    n,
+                    lines.join("\n")
+                );
+                if !outcome.overwritten.is_empty() {
+                    msg.push_str(&format!(
+                        "\nKept your newer edits in: {}",
+                        outcome.overwritten.join(", ")
+                    ));
+                }
+                app.push_transcript(TranscriptItem::System(msg));
+            }
+        }
+        Err(err) => {
+            app.push_transcript(TranscriptItem::Error(format!("Undo failed: {err}")));
+        }
+    }
+    app.scroll_to_bottom();
+}
+
+pub(super) fn diff_cmd(app: &mut App, rest: &str) {
+    let Some(store) = app.snapshots.as_ref() else {
+        app.push_transcript(TranscriptItem::Error(
+            "Snapshot store is unavailable for this folder.".to_string(),
+        ));
+        app.scroll_to_bottom();
+        return;
+    };
+    let checkpoints = store.checkpoints();
+    let Some(last) = checkpoints.last() else {
+        app.push_transcript(TranscriptItem::Error(
+            "No checkpoints recorded yet.".to_string(),
+        ));
+        app.scroll_to_bottom();
+        return;
+    };
+    let path = rest.trim();
+    let path_arg = if path.is_empty() { None } else { Some(path) };
+    match store.diff_since(&last.commit, path_arg) {
+        Ok(diff) => {
+            let mut msg = format!("Changes since checkpoint \"{}\":\n", last.label);
+            if diff.changes.is_empty() {
+                msg.push_str("  (no changes)");
+            } else {
+                for change in &diff.changes {
+                    msg.push_str(&format!("  {} {}\n", change.status.label(), change.path));
+                }
+            }
+            if diff.truncated {
+                msg.push_str("\n  (diff truncated)");
+            }
+            if !diff.patch.is_empty() {
+                msg.push('\n');
+                msg.push_str(&diff.patch);
+            }
+            app.push_transcript(TranscriptItem::System(msg));
+        }
+        Err(err) => {
+            app.push_transcript(TranscriptItem::Error(format!("Diff failed: {err}")));
+        }
+    }
+    app.scroll_to_bottom();
+}

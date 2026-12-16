@@ -16,6 +16,7 @@ mod plan;
 mod prefs;
 mod session;
 mod skills;
+mod snapshots;
 mod theme;
 mod tool;
 mod tui;

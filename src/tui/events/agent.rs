@@ -261,6 +261,9 @@ Press Enter or 'u' in the popup to upgrade.",
             app.mark_unread_if_manual();
         }
         AgentEvent::TurnFinished => {
+            if let Some(store) = app.snapshots.as_ref() {
+                store.finish_turn();
+            }
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
             app.reasoning_started_at = None;

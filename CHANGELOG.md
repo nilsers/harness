@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Per-turn working-directory snapshots with `/undo [turns]` and `/diff [path]`: every folder worked in gets a private git store under `~/.harness/snapshots/` that borrows the project's object store via alternates; the project's own git repository is never touched. `/undo` restores files changed by the last N turns to their pre-turn state and refuses when files were edited after the turn; `/diff` shows changes since the last checkpoint [#9f9b1ba]
+
 ## [0.17.0] – 2026-12-16
 
 ### Changed
