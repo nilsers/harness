@@ -1,0 +1,94 @@
+//! Shared MCP types: tool metadata, server status, and RPC error mapping.
+
+use anyhow::anyhow;
+use serde_json::Value;
+
+use crate::llm::ToolDefinition;
+
+pub struct McpToolCallResult {
+    pub is_error: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+impl McpTool {
+    pub fn to_tool_definition(&self, wire_name: &str) -> ToolDefinition {
+        ToolDefinition {
+            kind: "function".to_string(),
+            function: crate::llm::FunctionDefinition {
+                name: wire_name.to_string(),
+                description: self.description.clone(),
+                parameters: self.input_schema.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpServerStatus {
+    Up {
+        tools: usize,
+    },
+    NeedsSignIn {
+        reason: String,
+    },
+    /// Server entry comes from an untrusted source (project file or
+    /// `--mcp-config` override) and is waiting for explicit user trust
+    /// before its process may launch.
+    AwaitingTrust {
+        reason: String,
+    },
+    Down {
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ServerHealth {
+    Up,
+    NeedsSignIn(String),
+    AwaitingTrust(String),
+    Down(String),
+}
+
+pub(crate) enum RpcError {
+    Transport(anyhow::Error),
+    /// Non-success HTTP status from an MCP server endpoint. Carries the
+    /// status code so callers can react structurally (e.g. session-expiry
+    /// recovery on 404) without parsing error strings.
+    HttpStatus {
+        status: u16,
+        message: String,
+    },
+    NeedsSignIn(String),
+    Protocol {
+        code: Option<i64>,
+        message: String,
+    },
+}
+
+impl RpcError {
+    pub(crate) fn into_anyhow(self, server_name: &str) -> anyhow::Error {
+        match self {
+            RpcError::Transport(err) => err,
+            RpcError::HttpStatus { message, .. } => anyhow!(message),
+            RpcError::NeedsSignIn(reason) => anyhow!(
+                "MCP server '{server_name}' requires OAuth sign-in ({reason}); run `/mcp login {server_name}` or `harness mcp login {server_name}`"
+            ),
+            RpcError::Protocol {
+                code: Some(code),
+                message,
+            } => anyhow!("MCP error ({code}) from server '{server_name}': {message}"),
+            RpcError::Protocol {
+                code: None,
+                message,
+            } => anyhow!("MCP error from server '{server_name}': {message}"),
+        }
+    }
+}

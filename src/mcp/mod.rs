@@ -1,9 +1,12 @@
 pub mod client;
 pub mod config;
 pub mod http;
+mod http_transport;
 pub mod oauth;
+mod stdio;
 #[cfg(test)]
 mod tests;
+pub mod types;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -15,11 +18,12 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::tool::{BASH_TOOL_NAME, PYTHON_TOOL_NAME};
-use client::{McpServer, McpServerStatus};
+use client::McpServer;
 use config::{load_mcp_configs, McpServerConfig};
 use oauth::{CredentialStore, TrustStore};
+use types::McpServerStatus;
 
-pub use client::McpToolCallResult as ToolCallResult;
+pub use types::McpToolCallResult as ToolCallResult;
 
 pub const MAX_OPENAI_TOOL_NAME_LEN: usize = 64;
 

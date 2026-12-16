@@ -6,295 +6,171 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, Command};
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 use super::config::{HttpAuth, McpServerConfig, McpServerSpec, OAuthClientOverrides};
-
-/// Maximum OAuth token refresh retries within a single HTTP request.
-const MAX_OAUTH_REFRESH_ATTEMPTS: usize = 3;
 use super::http::{HttpTransport, RawHttpRequest, ReqwestTransport};
-use super::oauth::{
-    refresh_access_token, run_oauth_sign_in, CredentialStore, SignInOptions, StoredCredentials,
-    TrustStore, EXPIRY_SKEW_SECS,
+use super::oauth::{run_oauth_sign_in, CredentialStore, SignInOptions, TrustStore};
+use super::stdio::{
+    abort_stdio_connection, format_error_with_stderr, parse_jsonrpc_envelope, read_loop,
+    stderr_loop, stdio_send_notification, stdio_send_request, StderrTail, StdioConnection,
+    STDIO_MCP_PROTOCOL_VERSION,
 };
+use super::stdio::{CLIENT_INFO_NAME, MAX_TOOLS_LIST_PAGES};
+use super::types::{McpServerStatus, McpTool, McpToolCallResult, RpcError, ServerHealth};
 use crate::debug_log;
 use crate::guardrails::sensitive_env_vars_to_scrub;
-use crate::llm::ToolDefinition;
 
-const STDIO_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-const HTTP_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
-const CLIENT_INFO_NAME: &str = "harness";
-const MAX_TOOLS_LIST_PAGES: usize = 32;
-const MAX_STDERR_LINES: usize = 8;
-const MAX_STDERR_LINE_BYTES: usize = 256;
+pub(crate) const HTTP_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
-pub struct McpToolCallResult {
-    pub is_error: bool,
-    pub text: String,
+pub(crate) struct HttpConnection {
+    pub(crate) http: Arc<dyn HttpTransport>,
+    pub(crate) endpoint: Url,
+    pub(crate) static_headers: BTreeMap<String, String>,
+    pub(crate) auth: HttpAuth,
+    pub(crate) session_id: Option<String>,
+    pub(crate) protocol_version: String,
+    pub(crate) next_id: AtomicU64,
 }
 
-#[derive(Debug, Clone)]
-pub struct McpTool {
-    pub name: String,
-    pub description: String,
-    pub input_schema: Value,
-}
-
-impl McpTool {
-    pub fn to_tool_definition(&self, wire_name: &str) -> ToolDefinition {
-        ToolDefinition {
-            kind: "function".to_string(),
-            function: crate::llm::FunctionDefinition {
-                name: wire_name.to_string(),
-                description: self.description.clone(),
-                parameters: self.input_schema.clone(),
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpServerStatus {
-    Up {
-        tools: usize,
-    },
-    NeedsSignIn {
-        reason: String,
-    },
-    /// Server entry comes from an untrusted source (project file or
-    /// `--mcp-config` override) and is waiting for explicit user trust
-    /// before its process may launch.
-    AwaitingTrust {
-        reason: String,
-    },
-    Down {
-        error: String,
-    },
-}
-
-#[derive(Debug, Clone)]
-enum ServerHealth {
-    Up,
-    NeedsSignIn(String),
-    AwaitingTrust(String),
-    Down(String),
-}
-
-#[derive(Debug)]
-enum RpcError {
-    Transport(anyhow::Error),
-    /// Non-success HTTP status from an MCP server endpoint. Carries the
-    /// status code so callers can react structurally (e.g. session-expiry
-    /// recovery on 404) without parsing error strings.
-    HttpStatus {
-        status: u16,
-        message: String,
-    },
-    NeedsSignIn(String),
-    Protocol {
-        code: Option<i64>,
-        message: String,
-    },
-}
-
-impl RpcError {
-    fn into_anyhow(self, server_name: &str) -> anyhow::Error {
-        match self {
-            RpcError::Transport(err) => err,
-            RpcError::HttpStatus { message, .. } => anyhow!(message),
-            RpcError::NeedsSignIn(reason) => anyhow!(
-                "MCP server '{server_name}' requires OAuth sign-in ({reason}); run `/mcp login {server_name}` or `harness mcp login {server_name}`"
-            ),
-            RpcError::Protocol {
-                code: Some(code),
-                message,
-            } => anyhow!("MCP error ({code}) from server '{server_name}': {message}"),
-            RpcError::Protocol {
-                code: None,
-                message,
-            } => anyhow!("MCP error from server '{server_name}': {message}"),
-        }
-    }
-}
-
-struct PendingRequest {
-    tx: std::sync::Mutex<Option<oneshot::Sender<std::result::Result<Value, RpcError>>>>,
-}
-
-type PendingMap = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, PendingRequest>>>;
-type StderrTail = std::sync::Arc<std::sync::Mutex<VecDeque<String>>>;
-
-struct StdioConnection {
-    stdin: ChildStdin,
-    reader_done: tokio::task::JoinHandle<()>,
-    stderr_done: tokio::task::JoinHandle<()>,
-    reaper: tokio::task::JoinHandle<()>,
-    pending: PendingMap,
-    next_id: u64,
-}
-
-struct HttpConnection {
-    http: Arc<dyn HttpTransport>,
-    endpoint: Url,
-    static_headers: BTreeMap<String, String>,
-    auth: HttpAuth,
-    session_id: Option<String>,
-    protocol_version: String,
-    next_id: AtomicU64,
-}
-
-enum TransportState {
+pub(crate) enum TransportState {
     Stdio(StdioConnection),
     Http(HttpConnection),
 }
-
-async fn stderr_loop(name: String, stderr: ChildStderr, tail: StderrTail) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let clipped = truncate_utf8_prefix(trimmed, MAX_STDERR_LINE_BYTES);
-        debug_log::log("mcp.stderr", &format!("server={name} {clipped}"));
-        if let Ok(mut guard) = tail.lock() {
-            if guard.len() >= MAX_STDERR_LINES {
-                guard.pop_front();
-            }
-            guard.push_back(clipped);
-        }
+pub(crate) async fn close_http_session(conn: HttpConnection, oauth_bearer: Option<&str>) {
+    let Some(sid) = conn.session_id else {
+        return;
+    };
+    let mut headers = vec![
+        ("Mcp-Session-Id".to_string(), sid),
+        ("MCP-Protocol-Version".to_string(), conn.protocol_version),
+    ];
+    for (k, v) in conn.static_headers {
+        headers.push((k, v));
     }
-}
-
-fn format_error_with_stderr(base: &str, tail: &StderrTail) -> String {
-    let suffix = tail
-        .lock()
-        .ok()
-        .and_then(|g| g.back().cloned())
-        .filter(|s| !s.is_empty());
-    match suffix {
-        Some(last_line) if !base.contains(&last_line) => format!("{base} (stderr: {last_line})"),
-        _ => base.to_string(),
+    if let Some(tok) = oauth_bearer {
+        headers.push(("Authorization".to_string(), format!("Bearer {tok}")));
     }
-}
-
-fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
-}
-
-async fn read_loop(
-    name: String,
-    stdout: tokio::process::ChildStdout,
-    pending: PendingMap,
-    alive: Arc<AtomicBool>,
-    health: Arc<std::sync::Mutex<ServerHealth>>,
-    stderr_tail: StderrTail,
-) {
-    let mut lines = BufReader::new(stdout).lines();
-    let mut disconnect_reason = "connection closed by server".to_string();
-    loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<Value>(&line) {
-                    Ok(msg) => {
-                        let Some(id) = msg.get("id").and_then(Value::as_u64) else {
-                            continue;
-                        };
-                        let Ok(guard) = pending.lock() else { continue };
-                        if let Some(entry) = guard.get(&id) {
-                            let result = parse_jsonrpc_envelope(&msg);
-                            if let Ok(mut slot) = entry.tx.lock() {
-                                if let Some(tx) = slot.take() {
-                                    let _ = tx.send(result);
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        debug_log::log(
-                            "mcp.protocol",
-                            &format!("server={name} invalid JSON line: {err}"),
-                        );
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(err) => {
-                disconnect_reason = format!("stdout read error: {err}");
-                debug_log::log("mcp.protocol", &format!("server={name} read error: {err}"));
-                break;
-            }
-        }
-    }
-
-    let was_alive = alive.swap(false, Ordering::AcqRel);
-    if was_alive {
-        let detailed = format_error_with_stderr(&disconnect_reason, &stderr_tail);
-        if let Ok(mut h) = health.lock() {
-            if matches!(*h, ServerHealth::Up) {
-                *h = ServerHealth::Down(detailed);
-            }
-        }
-    }
-
-    if let Ok(guard) = pending.lock() {
-        for entry in guard.values() {
-            if let Ok(mut slot) = entry.tx.lock() {
-                if let Some(tx) = slot.take() {
-                    let _ = tx.send(Err(RpcError::Transport(anyhow!(
-                        "MCP server '{name}' closed the connection"
-                    ))));
-                }
-            }
-        }
-    }
-}
-
-fn parse_jsonrpc_envelope(msg: &Value) -> std::result::Result<Value, RpcError> {
-    if let Some(err) = msg.get("error") {
-        Err(RpcError::Protocol {
-            code: err.get("code").and_then(Value::as_i64),
-            message: err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_string(),
+    let _ = conn
+        .http
+        .send(RawHttpRequest {
+            method: Method::DELETE,
+            url: conn.endpoint,
+            headers,
+            body: Vec::new(),
+            timeout: Duration::from_secs(2),
         })
+        .await;
+}
+
+pub(crate) async fn probe_www_authenticate(
+    http: &dyn HttpTransport,
+    endpoint: &Url,
+) -> Option<String> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": HTTP_MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": CLIENT_INFO_NAME, "version": env!("CARGO_PKG_VERSION")}
+        }
+    });
+    let resp = http
+        .send(RawHttpRequest {
+            method: Method::POST,
+            url: endpoint.clone(),
+            headers: vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                (
+                    "Accept".to_string(),
+                    "application/json, text/event-stream".to_string(),
+                ),
+            ],
+            body: serde_json::to_vec(&body).ok()?,
+            timeout: Duration::from_secs(10),
+        })
+        .await
+        .ok()?;
+    if resp.status == StatusCode::UNAUTHORIZED {
+        resp.header("www-authenticate").map(String::from)
     } else {
-        match msg.get("result") {
-            Some(v) => Ok(v.clone()),
-            None => Err(RpcError::Protocol {
+        None
+    }
+}
+
+pub(crate) fn extract_matching_jsonrpc(
+    val: &Value,
+    expected_id: u64,
+) -> std::result::Result<Value, RpcError> {
+    match val {
+        Value::Array(items) => {
+            for item in items {
+                if item.get("id").and_then(Value::as_u64) == Some(expected_id) {
+                    return parse_jsonrpc_envelope(item);
+                }
+            }
+            Err(RpcError::Protocol {
                 code: None,
-                message: "MCP response missing result".to_string(),
-            }),
+                message: format!("JSON-RPC batch missing response for id {expected_id}"),
+            })
+        }
+        Value::Object(_) => parse_jsonrpc_envelope(val),
+        _ => Err(RpcError::Protocol {
+            code: None,
+            message: "unexpected non-object JSON-RPC response".to_string(),
+        }),
+    }
+}
+
+pub(crate) fn collect_listed_tools(listed: &Value, out: &mut Vec<McpTool>) {
+    if let Some(list) = listed.get("tools").and_then(Value::as_array) {
+        for entry in list {
+            let tool_name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if tool_name.is_empty() {
+                continue;
+            }
+            out.push(McpTool {
+                name: tool_name,
+                description: entry
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                input_schema: entry
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+            });
         }
     }
 }
 
+pub(crate) fn extract_next_cursor(listed: &Value) -> Option<String> {
+    listed
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
 pub struct McpServer {
-    config: McpServerConfig,
-    cred_store: Arc<CredentialStore>,
-    http_transport: Arc<dyn HttpTransport>,
-    state: Mutex<Option<TransportState>>,
-    tools: Mutex<Vec<McpTool>>,
-    child_pid: Mutex<Option<u32>>,
-    alive: Arc<AtomicBool>,
-    health: Arc<std::sync::Mutex<ServerHealth>>,
-    stderr_tail: StderrTail,
-    last_www_authenticate: std::sync::Mutex<Option<String>>,
-    trust_store: Arc<TrustStore>,
+    pub(crate) config: McpServerConfig,
+    pub(crate) cred_store: Arc<CredentialStore>,
+    pub(crate) http_transport: Arc<dyn HttpTransport>,
+    pub(crate) state: Mutex<Option<TransportState>>,
+    pub(crate) tools: Mutex<Vec<McpTool>>,
+    pub(crate) child_pid: Mutex<Option<u32>>,
+    pub(crate) alive: Arc<AtomicBool>,
+    pub(crate) health: Arc<std::sync::Mutex<ServerHealth>>,
+    pub(crate) stderr_tail: StderrTail,
+    pub(crate) last_www_authenticate: std::sync::Mutex<Option<String>>,
+    pub(crate) trust_store: Arc<TrustStore>,
 }
 
 impl McpServer {
@@ -591,368 +467,6 @@ impl McpServer {
         Ok((TransportState::Stdio(conn), tools))
     }
 
-    async fn connect_http(
-        &self,
-        url_str: &str,
-        headers: &BTreeMap<String, String>,
-        auth: HttpAuth,
-    ) -> std::result::Result<(TransportState, Vec<McpTool>), RpcError> {
-        let endpoint = Url::parse(url_str)
-            .with_context(|| format!("invalid MCP HTTP URL '{url_str}'"))
-            .map_err(RpcError::Transport)?;
-        let mut conn = HttpConnection {
-            http: Arc::clone(&self.http_transport),
-            endpoint,
-            static_headers: headers.clone(),
-            auth,
-            session_id: None,
-            protocol_version: HTTP_MCP_PROTOCOL_VERSION.to_string(),
-            next_id: AtomicU64::new(1),
-        };
-
-        self.http_handshake(&mut conn).await?;
-
-        let mut tools = Vec::new();
-        let mut next_cursor: Option<String> = None;
-        for _ in 0..MAX_TOOLS_LIST_PAGES {
-            let list_params = match &next_cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-            let listed = self
-                .http_request_with_session_recovery(&mut conn, "tools/list", list_params)
-                .await?;
-            collect_listed_tools(&listed, &mut tools);
-            next_cursor = extract_next_cursor(&listed);
-            if next_cursor.is_none() {
-                break;
-            }
-        }
-
-        Ok((TransportState::Http(conn), tools))
-    }
-
-    async fn http_handshake(&self, conn: &mut HttpConnection) -> std::result::Result<(), RpcError> {
-        conn.session_id = None;
-        let init_params = json!({
-            "protocolVersion": HTTP_MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": CLIENT_INFO_NAME, "version": env!("CARGO_PKG_VERSION")}
-        });
-        let init = self
-            .http_send_jsonrpc(conn, "initialize", init_params)
-            .await?;
-        if let Some(ver) = init.get("protocolVersion").and_then(Value::as_str) {
-            if !ver.trim().is_empty() {
-                conn.protocol_version = ver.trim().to_string();
-            }
-        }
-        debug_log::log(
-            "mcp.start",
-            &format!(
-                "server={} http initialized (session_id_present={}): {}",
-                self.config.name,
-                conn.session_id.is_some(),
-                init.get("serverInfo")
-                    .map(|v| v.to_string())
-                    .unwrap_or_default()
-            ),
-        );
-        self.http_send_notification(conn, "notifications/initialized", json!({}))
-            .await?;
-        Ok(())
-    }
-
-    async fn http_request_with_session_recovery(
-        &self,
-        conn: &mut HttpConnection,
-        method: &str,
-        params: Value,
-    ) -> std::result::Result<Value, RpcError> {
-        match self.http_send_jsonrpc(conn, method, params.clone()).await {
-            Ok(v) => Ok(v),
-            Err(RpcError::HttpStatus { status, .. })
-                if status == 404 && conn.session_id.is_some() =>
-            {
-                debug_log::log(
-                    "mcp.http",
-                    &format!(
-                        "server={} session expired (404); re-initializing",
-                        self.config.name
-                    ),
-                );
-                self.http_handshake(conn).await?;
-                self.http_send_jsonrpc(conn, method, params).await
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    async fn http_send_notification(
-        &self,
-        conn: &mut HttpConnection,
-        method: &str,
-        params: Value,
-    ) -> std::result::Result<(), RpcError> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params,
-        });
-        let _ = self.http_post_payload(conn, &payload, None).await?;
-        Ok(())
-    }
-
-    async fn http_send_jsonrpc(
-        &self,
-        conn: &mut HttpConnection,
-        method: &str,
-        params: Value,
-    ) -> std::result::Result<Value, RpcError> {
-        let id = conn.next_id.fetch_add(1, Ordering::Relaxed);
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        self.http_post_payload(conn, &payload, Some(id)).await
-    }
-
-    async fn http_post_payload(
-        &self,
-        conn: &mut HttpConnection,
-        payload: &Value,
-        expected_id: Option<u64>,
-    ) -> std::result::Result<Value, RpcError> {
-        let name = &self.config.name;
-        let url_str = conn.endpoint.as_str().to_string();
-        let store_key = CredentialStore::server_key(name, &url_str);
-        let timeout = Duration::from_secs(self.config.timeout_secs);
-        let body_bytes = serde_json::to_vec(payload).map_err(|e| RpcError::Transport(e.into()))?;
-
-        let mut sent_oauth_token: Option<String> = match conn.auth {
-            HttpAuth::StaticHeader => None,
-            HttpAuth::OAuth => self
-                .resolve_proactive_oauth_token(conn.http.as_ref(), &conn.endpoint, &store_key)
-                .await
-                .map(|c| c.access_token),
-        };
-
-        let mut refresh_attempts = 0usize;
-        loop {
-            let mut headers = vec![
-                ("Content-Type".to_string(), "application/json".to_string()),
-                (
-                    "Accept".to_string(),
-                    "application/json, text/event-stream".to_string(),
-                ),
-                (
-                    "MCP-Protocol-Version".to_string(),
-                    conn.protocol_version.clone(),
-                ),
-            ];
-            if let Some(ref sid) = conn.session_id {
-                headers.push(("Mcp-Session-Id".to_string(), sid.clone()));
-            }
-            for (k, v) in &conn.static_headers {
-                headers.push((k.clone(), v.clone()));
-            }
-            if conn.auth == HttpAuth::OAuth {
-                if let Some(ref tok) = sent_oauth_token {
-                    headers.push(("Authorization".to_string(), format!("Bearer {tok}")));
-                }
-            }
-
-            let resp = conn
-                .http
-                .send_mcp(
-                    RawHttpRequest {
-                        method: Method::POST,
-                        url: conn.endpoint.clone(),
-                        headers,
-                        body: body_bytes.clone(),
-                        timeout,
-                    },
-                    expected_id,
-                    name,
-                )
-                .await
-                .map_err(RpcError::Transport)?;
-
-            if let Some(sid) = resp
-                .header("mcp-session-id")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                conn.session_id = Some(sid.to_string());
-            }
-
-            let status = resp.status;
-            if status == StatusCode::UNAUTHORIZED {
-                let www_auth = resp.header("www-authenticate").map(String::from);
-                if let Some(ref hdr) = www_auth {
-                    if let Ok(mut slot) = self.last_www_authenticate.lock() {
-                        *slot = Some(hdr.clone());
-                    }
-                }
-
-                if conn.auth == HttpAuth::StaticHeader {
-                    return Err(RpcError::Transport(anyhow!(
-                        "HTTP 401 Unauthorized from MCP server '{name}' (verify static Authorization header in mcp.json)"
-                    )));
-                }
-
-                // Retry at most MAX_OAUTH_REFRESH_ATTEMPTS times, re-reading the
-                // credential store each round so a token rotated by a concurrent
-                // refresh is picked up. This bounds loops while never getting
-                // stuck after a single attempt.
-                if refresh_attempts < MAX_OAUTH_REFRESH_ATTEMPTS {
-                    refresh_attempts += 1;
-                    if let Some(new_token) = self
-                        .try_refresh_after_401(
-                            conn.http.as_ref(),
-                            &conn.endpoint,
-                            &store_key,
-                            sent_oauth_token.as_deref(),
-                            www_auth.as_deref(),
-                        )
-                        .await
-                    {
-                        sent_oauth_token = Some(new_token);
-                        continue;
-                    }
-                }
-
-                let reason = format!("run /mcp login {name}");
-                return Err(RpcError::NeedsSignIn(reason));
-            }
-
-            if status == StatusCode::ACCEPTED {
-                return Ok(Value::Null);
-            }
-
-            if !status.is_success() {
-                let preview = truncate_utf8_prefix(resp.text().trim(), 200);
-                return Err(RpcError::HttpStatus {
-                    status: status.as_u16(),
-                    message: format!(
-                        "MCP server '{name}' returned HTTP {}: {}",
-                        status.as_u16(),
-                        if preview.is_empty() {
-                            status.canonical_reason().unwrap_or("error")
-                        } else {
-                            preview.as_str()
-                        }
-                    ),
-                });
-            }
-
-            let Some(expected_id) = expected_id else {
-                return Ok(Value::Null);
-            };
-
-            if resp.body.is_empty() {
-                return Ok(Value::Null);
-            }
-            let json_val: Value = serde_json::from_slice(&resp.body)
-                .with_context(|| format!("invalid JSON from MCP server '{name}'"))
-                .map_err(RpcError::Transport)?;
-            return extract_matching_jsonrpc(&json_val, expected_id);
-        }
-    }
-
-    async fn resolve_proactive_oauth_token(
-        &self,
-        http: &dyn HttpTransport,
-        endpoint: &Url,
-        store_key: &str,
-    ) -> Option<StoredCredentials> {
-        let name = &self.config.name;
-        let url_str = endpoint.as_str();
-        let current = self.cred_store.get(name, url_str)?;
-        if !current.is_expiring_within(EXPIRY_SKEW_SECS) || current.refresh_token.is_none() {
-            return Some(current);
-        }
-
-        let mutex = self.cred_store.refresh_mutex(store_key);
-        let _guard = mutex.lock().await;
-        let latest = self.cred_store.get(name, url_str)?;
-        if !latest.is_expiring_within(EXPIRY_SKEW_SECS) {
-            return Some(latest);
-        }
-
-        let www_hint = self
-            .last_www_authenticate
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        match refresh_access_token(http, endpoint, &latest, www_hint.as_deref()).await {
-            Ok(refreshed) => {
-                let _ = self.cred_store.save(name, url_str, refreshed.clone());
-                debug_log::log(
-                    "mcp.oauth",
-                    &format!("server={name} proactively refreshed token"),
-                );
-                Some(refreshed)
-            }
-            Err(err) => {
-                debug_log::log(
-                    "mcp.oauth",
-                    &format!("server={name} proactive token refresh failed: {err:#}"),
-                );
-                Some(latest)
-            }
-        }
-    }
-
-    async fn try_refresh_after_401(
-        &self,
-        http: &dyn HttpTransport,
-        endpoint: &Url,
-        store_key: &str,
-        sent_token: Option<&str>,
-        www_authenticate: Option<&str>,
-    ) -> Option<String> {
-        let name = &self.config.name;
-        let url_str = endpoint.as_str();
-        let mutex = self.cred_store.refresh_mutex(store_key);
-        let _guard = mutex.lock().await;
-
-        let latest = self.cred_store.get(name, url_str)?;
-        if let Some(sent) = sent_token {
-            if latest.access_token != sent {
-                return Some(latest.access_token);
-            }
-        }
-        latest.refresh_token.as_ref()?;
-
-        match refresh_access_token(http, endpoint, &latest, www_authenticate).await {
-            Ok(refreshed) => {
-                if self
-                    .cred_store
-                    .save(name, url_str, refreshed.clone())
-                    .is_ok()
-                {
-                    debug_log::log(
-                        "mcp.oauth",
-                        &format!("server={name} refreshed access token after 401"),
-                    );
-                    Some(refreshed.access_token)
-                } else {
-                    None
-                }
-            }
-            Err(err) => {
-                debug_log::log(
-                    "mcp.oauth",
-                    &format!("server={name} token refresh after 401 failed: {err:#}"),
-                );
-                None
-            }
-        }
-    }
-
     pub async fn sign_in(
         &self,
         open_browser: bool,
@@ -1215,139 +729,6 @@ impl McpServer {
         debug_log::log("mcp.stop", &format!("server={} stopped", self.config.name));
     }
 }
-
-async fn close_http_session(conn: HttpConnection, oauth_bearer: Option<&str>) {
-    let Some(sid) = conn.session_id else {
-        return;
-    };
-    let mut headers = vec![
-        ("Mcp-Session-Id".to_string(), sid),
-        ("MCP-Protocol-Version".to_string(), conn.protocol_version),
-    ];
-    for (k, v) in conn.static_headers {
-        headers.push((k, v));
-    }
-    if let Some(tok) = oauth_bearer {
-        headers.push(("Authorization".to_string(), format!("Bearer {tok}")));
-    }
-    let _ = conn
-        .http
-        .send(RawHttpRequest {
-            method: Method::DELETE,
-            url: conn.endpoint,
-            headers,
-            body: Vec::new(),
-            timeout: Duration::from_secs(2),
-        })
-        .await;
-}
-
-async fn probe_www_authenticate(http: &dyn HttpTransport, endpoint: &Url) -> Option<String> {
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": HTTP_MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": CLIENT_INFO_NAME, "version": env!("CARGO_PKG_VERSION")}
-        }
-    });
-    let resp = http
-        .send(RawHttpRequest {
-            method: Method::POST,
-            url: endpoint.clone(),
-            headers: vec![
-                ("Content-Type".to_string(), "application/json".to_string()),
-                (
-                    "Accept".to_string(),
-                    "application/json, text/event-stream".to_string(),
-                ),
-            ],
-            body: serde_json::to_vec(&body).ok()?,
-            timeout: Duration::from_secs(10),
-        })
-        .await
-        .ok()?;
-    if resp.status == StatusCode::UNAUTHORIZED {
-        resp.header("www-authenticate").map(String::from)
-    } else {
-        None
-    }
-}
-
-fn extract_matching_jsonrpc(val: &Value, expected_id: u64) -> std::result::Result<Value, RpcError> {
-    match val {
-        Value::Array(items) => {
-            for item in items {
-                if item.get("id").and_then(Value::as_u64) == Some(expected_id) {
-                    return parse_jsonrpc_envelope(item);
-                }
-            }
-            Err(RpcError::Protocol {
-                code: None,
-                message: format!("JSON-RPC batch missing response for id {expected_id}"),
-            })
-        }
-        Value::Object(_) => parse_jsonrpc_envelope(val),
-        _ => Err(RpcError::Protocol {
-            code: None,
-            message: "unexpected non-object JSON-RPC response".to_string(),
-        }),
-    }
-}
-
-fn collect_listed_tools(listed: &Value, out: &mut Vec<McpTool>) {
-    if let Some(list) = listed.get("tools").and_then(Value::as_array) {
-        for entry in list {
-            let tool_name = entry
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if tool_name.is_empty() {
-                continue;
-            }
-            out.push(McpTool {
-                name: tool_name,
-                description: entry
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                input_schema: entry
-                    .get("inputSchema")
-                    .cloned()
-                    .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-            });
-        }
-    }
-}
-
-fn extract_next_cursor(listed: &Value) -> Option<String> {
-    listed
-        .get("nextCursor")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-}
-
-async fn abort_stdio_connection(mut conn: StdioConnection) {
-    conn.reader_done.abort();
-    conn.stderr_done.abort();
-    conn.reaper.abort();
-    let _ = conn.stdin.shutdown().await;
-    if let Ok(mut guard) = conn.pending.lock() {
-        for (_, pending) in guard.drain() {
-            if let Ok(mut slot) = pending.tx.lock() {
-                if let Some(tx) = slot.take() {
-                    let _ = tx.send(Err(RpcError::Transport(anyhow!("MCP server killed"))));
-                }
-            }
-        }
-    }
-}
-
 impl Drop for McpServer {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
@@ -1443,73 +824,4 @@ fn parse_call_result(value: &Value) -> McpToolCallResult {
         }
     }
     McpToolCallResult { is_error, text }
-}
-
-async fn stdio_send_request(
-    conn: &mut StdioConnection,
-    method: &str,
-    params: Value,
-    timeout: Duration,
-) -> std::result::Result<Value, RpcError> {
-    let id = conn.next_id;
-    conn.next_id += 1;
-    let (tx, rx) = oneshot::channel();
-    if let Ok(mut guard) = conn.pending.lock() {
-        guard.insert(
-            id,
-            PendingRequest {
-                tx: std::sync::Mutex::new(Some(tx)),
-            },
-        );
-    }
-
-    let payload = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-    let line = serde_json::to_string(&payload).map_err(|e| RpcError::Transport(e.into()))?;
-    if let Err(err) = conn.stdin.write_all(line.as_bytes()).await {
-        if let Ok(mut guard) = conn.pending.lock() {
-            guard.remove(&id);
-        }
-        return Err(RpcError::Transport(
-            anyhow!(err).context("failed to write MCP request"),
-        ));
-    }
-    if let Err(err) = conn.stdin.write_all(b"\n").await {
-        if let Ok(mut guard) = conn.pending.lock() {
-            guard.remove(&id);
-        }
-        return Err(RpcError::Transport(
-            anyhow!(err).context("failed to write MCP newline"),
-        ));
-    }
-    let _ = conn.stdin.flush().await;
-
-    match tokio::time::timeout(timeout, rx).await {
-        Ok(Ok(res)) => res,
-        Ok(Err(_)) => {
-            if let Ok(mut guard) = conn.pending.lock() {
-                guard.remove(&id);
-            }
-            Err(RpcError::Transport(anyhow!(
-                "MCP server closed the connection"
-            )))
-        }
-        Err(_) => {
-            if let Ok(mut guard) = conn.pending.lock() {
-                guard.remove(&id);
-            }
-            Err(RpcError::Transport(anyhow!(
-                "MCP request '{method}' timed out after {}s",
-                timeout.as_secs()
-            )))
-        }
-    }
-}
-
-async fn stdio_send_notification(conn: &mut StdioConnection, method: &str, params: Value) {
-    let payload = json!({"jsonrpc": "2.0", "method": method, "params": params});
-    if let Ok(line) = serde_json::to_string(&payload) {
-        let _ = conn.stdin.write_all(line.as_bytes()).await;
-        let _ = conn.stdin.write_all(b"\n").await;
-        let _ = conn.stdin.flush().await;
-    }
 }

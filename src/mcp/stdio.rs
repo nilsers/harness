@@ -1,0 +1,254 @@
+//! Stdio transport for MCP servers: process spawn, JSON-RPC over stdio,
+//! and the reader/stderr/reaper loops.
+
+use anyhow::anyhow;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStderr, ChildStdin};
+use tokio::sync::oneshot;
+
+use super::types::{RpcError, ServerHealth};
+use crate::debug_log;
+
+pub(crate) const STDIO_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+pub(crate) const CLIENT_INFO_NAME: &str = "harness";
+pub(crate) const MAX_TOOLS_LIST_PAGES: usize = 32;
+const MAX_STDERR_LINES: usize = 8;
+const MAX_STDERR_LINE_BYTES: usize = 256;
+
+pub(crate) struct PendingRequest {
+    pub(crate) tx: std::sync::Mutex<Option<oneshot::Sender<std::result::Result<Value, RpcError>>>>,
+}
+
+pub(crate) type PendingMap =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, PendingRequest>>>;
+pub(crate) type StderrTail = std::sync::Arc<std::sync::Mutex<VecDeque<String>>>;
+
+pub(crate) struct StdioConnection {
+    pub(crate) stdin: ChildStdin,
+    pub(crate) reader_done: tokio::task::JoinHandle<()>,
+    pub(crate) stderr_done: tokio::task::JoinHandle<()>,
+    pub(crate) reaper: tokio::task::JoinHandle<()>,
+    pub(crate) pending: PendingMap,
+    pub(crate) next_id: u64,
+}
+pub(crate) async fn stderr_loop(name: String, stderr: ChildStderr, tail: StderrTail) {
+    let mut lines = BufReader::new(stderr).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clipped = truncate_utf8_prefix(trimmed, MAX_STDERR_LINE_BYTES);
+        debug_log::log("mcp.stderr", &format!("server={name} {clipped}"));
+        if let Ok(mut guard) = tail.lock() {
+            if guard.len() >= MAX_STDERR_LINES {
+                guard.pop_front();
+            }
+            guard.push_back(clipped);
+        }
+    }
+}
+
+pub(crate) fn format_error_with_stderr(base: &str, tail: &StderrTail) -> String {
+    let suffix = tail
+        .lock()
+        .ok()
+        .and_then(|g| g.back().cloned())
+        .filter(|s| !s.is_empty());
+    match suffix {
+        Some(last_line) if !base.contains(&last_line) => format!("{base} (stderr: {last_line})"),
+        _ => base.to_string(),
+    }
+}
+
+pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    // Reserve 3 bytes for the ellipsis so the result never exceeds max_bytes.
+    let end = crate::tool::floor_char_boundary(s, max_bytes.saturating_sub(3));
+    format!("{}…", &s[..end])
+}
+pub(crate) async fn read_loop(
+    name: String,
+    stdout: tokio::process::ChildStdout,
+    pending: PendingMap,
+    alive: Arc<AtomicBool>,
+    health: Arc<std::sync::Mutex<ServerHealth>>,
+    stderr_tail: StderrTail,
+) {
+    let mut lines = BufReader::new(stdout).lines();
+    let mut disconnect_reason = "connection closed by server".to_string();
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(&line) {
+                    Ok(msg) => {
+                        let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+                            continue;
+                        };
+                        let Ok(guard) = pending.lock() else { continue };
+                        if let Some(entry) = guard.get(&id) {
+                            let result = parse_jsonrpc_envelope(&msg);
+                            if let Ok(mut slot) = entry.tx.lock() {
+                                if let Some(tx) = slot.take() {
+                                    let _ = tx.send(result);
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        debug_log::log(
+                            "mcp.protocol",
+                            &format!("server={name} invalid JSON line: {err}"),
+                        );
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                disconnect_reason = format!("stdout read error: {err}");
+                debug_log::log("mcp.protocol", &format!("server={name} read error: {err}"));
+                break;
+            }
+        }
+    }
+
+    let was_alive = alive.swap(false, Ordering::AcqRel);
+    if was_alive {
+        let detailed = format_error_with_stderr(&disconnect_reason, &stderr_tail);
+        if let Ok(mut h) = health.lock() {
+            if matches!(*h, ServerHealth::Up) {
+                *h = ServerHealth::Down(detailed);
+            }
+        }
+    }
+
+    if let Ok(guard) = pending.lock() {
+        for entry in guard.values() {
+            if let Ok(mut slot) = entry.tx.lock() {
+                if let Some(tx) = slot.take() {
+                    let _ = tx.send(Err(RpcError::Transport(anyhow!(
+                        "MCP server '{name}' closed the connection"
+                    ))));
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_jsonrpc_envelope(msg: &Value) -> std::result::Result<Value, RpcError> {
+    if let Some(err) = msg.get("error") {
+        Err(RpcError::Protocol {
+            code: err.get("code").and_then(Value::as_i64),
+            message: err
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
+        })
+    } else {
+        match msg.get("result") {
+            Some(v) => Ok(v.clone()),
+            None => Err(RpcError::Protocol {
+                code: None,
+                message: "MCP response missing result".to_string(),
+            }),
+        }
+    }
+}
+pub(crate) async fn abort_stdio_connection(mut conn: StdioConnection) {
+    conn.reader_done.abort();
+    conn.stderr_done.abort();
+    conn.reaper.abort();
+    let _ = conn.stdin.shutdown().await;
+    if let Ok(mut guard) = conn.pending.lock() {
+        for (_, pending) in guard.drain() {
+            if let Ok(mut slot) = pending.tx.lock() {
+                if let Some(tx) = slot.take() {
+                    let _ = tx.send(Err(RpcError::Transport(anyhow!("MCP server killed"))));
+                }
+            }
+        }
+    }
+}
+pub(crate) async fn stdio_send_request(
+    conn: &mut StdioConnection,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> std::result::Result<Value, RpcError> {
+    let id = conn.next_id;
+    conn.next_id += 1;
+    let (tx, rx) = oneshot::channel();
+    if let Ok(mut guard) = conn.pending.lock() {
+        guard.insert(
+            id,
+            PendingRequest {
+                tx: std::sync::Mutex::new(Some(tx)),
+            },
+        );
+    }
+
+    let payload = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let line = serde_json::to_string(&payload).map_err(|e| RpcError::Transport(e.into()))?;
+    if let Err(err) = conn.stdin.write_all(line.as_bytes()).await {
+        if let Ok(mut guard) = conn.pending.lock() {
+            guard.remove(&id);
+        }
+        return Err(RpcError::Transport(
+            anyhow!(err).context("failed to write MCP request"),
+        ));
+    }
+    if let Err(err) = conn.stdin.write_all(b"\n").await {
+        if let Ok(mut guard) = conn.pending.lock() {
+            guard.remove(&id);
+        }
+        return Err(RpcError::Transport(
+            anyhow!(err).context("failed to write MCP newline"),
+        ));
+    }
+    let _ = conn.stdin.flush().await;
+
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => {
+            if let Ok(mut guard) = conn.pending.lock() {
+                guard.remove(&id);
+            }
+            Err(RpcError::Transport(anyhow!(
+                "MCP server closed the connection"
+            )))
+        }
+        Err(_) => {
+            if let Ok(mut guard) = conn.pending.lock() {
+                guard.remove(&id);
+            }
+            Err(RpcError::Transport(anyhow!(
+                "MCP request '{method}' timed out after {}s",
+                timeout.as_secs()
+            )))
+        }
+    }
+}
+
+pub(crate) async fn stdio_send_notification(
+    conn: &mut StdioConnection,
+    method: &str,
+    params: Value,
+) {
+    let payload = json!({"jsonrpc": "2.0", "method": method, "params": params});
+    if let Ok(line) = serde_json::to_string(&payload) {
+        let _ = conn.stdin.write_all(line.as_bytes()).await;
+        let _ = conn.stdin.write_all(b"\n").await;
+        let _ = conn.stdin.flush().await;
+    }
+}

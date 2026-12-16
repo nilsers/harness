@@ -174,15 +174,17 @@ impl HttpTransport for ReqwestTransport {
 
 #[derive(Default)]
 struct SseFrameParser {
-    buf: String,
+    buf: Vec<u8>,
     event_data: Vec<String>,
 }
 
 impl SseFrameParser {
     fn push_chunk(&mut self, chunk: &[u8], expected_id: u64) -> Option<Value> {
-        self.buf.push_str(&String::from_utf8_lossy(chunk));
-        while let Some(nl_pos) = self.buf.find('\n') {
-            let mut line = self.buf[..nl_pos].to_string();
+        self.buf.extend_from_slice(chunk);
+        while let Some(nl_pos) = self.buf.iter().position(|&b| b == b'\n') {
+            // Only complete lines are decoded, so multibyte UTF-8 sequences
+            // split across network chunks are never corrupted.
+            let mut line = String::from_utf8_lossy(&self.buf[..nl_pos]).into_owned();
             self.buf.drain(..=nl_pos);
             if line.ends_with('\r') {
                 line.pop();
@@ -209,8 +211,9 @@ impl SseFrameParser {
     }
 
     fn finish(mut self, expected_id: u64) -> Option<Value> {
-        if !self.buf.trim().is_empty() {
-            if let Some(rest) = self.buf.trim().strip_prefix("data:") {
+        let tail = String::from_utf8_lossy(&self.buf).into_owned();
+        if !tail.trim().is_empty() {
+            if let Some(rest) = tail.trim().strip_prefix("data:") {
                 self.event_data.push(rest.trim().to_string());
             }
         }
