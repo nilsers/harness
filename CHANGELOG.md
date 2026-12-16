@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Default system prompt now requires `rg` (ripgrep) for codebase search; the `grep` fallback rule was removed [#e35786c]
+- Clarified the search rule: always prefer `rg`; use `grep` only when `rg` is unavailable [#f7e47a8]
 
 ## [0.23.1] – 2026-12-16
 
