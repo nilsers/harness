@@ -213,6 +213,9 @@ pub struct Config {
     #[arg(long, default_value_t = true)]
     pub agents_md: bool,
 
+    #[arg(long, hide = true)]
+    pub global_agents_md: Option<std::path::PathBuf>,
+
     #[arg(long)]
     pub goal: Option<String>,
 
@@ -336,7 +339,11 @@ impl Config {
         if let Some(ref custom) = self.system_prompt {
             return custom.clone();
         }
-        prompt::build_default_prompt(&self.resolved_workdir(), self.agents_md)
+        prompt::build_default_prompt(
+            &self.resolved_workdir(),
+            self.agents_md,
+            self.global_agents_md.as_deref(),
+        )
     }
 }
 
@@ -443,6 +450,7 @@ mod tests {
             no_stream: false,
             system_prompt: None,
             agents_md: false,
+            global_agents_md: None,
             goal: None,
             verify: None,
             max_goal_iterations: 30,
@@ -479,14 +487,9 @@ mod tests {
             "Global rule G-42.",
         )
         .unwrap();
-        let prev_home = std::env::var("HOME").ok();
-        unsafe { std::env::set_var("HOME", &fake_home) };
-        let cfg = Config::parse_from(["harness", "--workdir", tmpdir.to_str().unwrap()]);
+        let mut cfg = Config::parse_from(["harness", "--workdir", tmpdir.to_str().unwrap()]);
+        cfg.global_agents_md = Some(fake_home.join(".harness").join("AGENTS.md"));
         let prompt = cfg.resolved_system_prompt();
-        match prev_home {
-            Some(h) => unsafe { std::env::set_var("HOME", h) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
         assert!(prompt.contains("Global AGENTS.md (~/.harness/AGENTS.md)"));
         assert!(prompt.contains("Global rule G-42."));
         std::fs::remove_dir_all(&fake_home).unwrap();

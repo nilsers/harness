@@ -14,7 +14,11 @@ Prefer `bash` for shell/filesystem/process tasks and `execute_code` for Python l
 - Make illegal states unrepresentable: prefer enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync.
 - Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with dead-code allow attributes.";
 
-pub fn build_default_prompt(workdir: &std::path::Path, read_agents_md: bool) -> String {
+pub fn build_default_prompt(
+    workdir: &std::path::Path,
+    read_agents_md: bool,
+    global_agents_md: Option<&std::path::Path>,
+) -> String {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let mut prompt = format!(
@@ -24,14 +28,21 @@ pub fn build_default_prompt(workdir: &std::path::Path, read_agents_md: bool) -> 
         workdir = workdir.display()
     );
     if read_agents_md {
-        append_agents_md(&mut prompt, workdir);
+        append_agents_md(&mut prompt, workdir, global_agents_md);
     }
     append_components(&mut prompt, workdir);
     prompt
 }
 
-fn append_agents_md(prompt: &mut String, workdir: &std::path::Path) {
-    if let Some(global) = global_agents_md_path() {
+fn append_agents_md(
+    prompt: &mut String,
+    workdir: &std::path::Path,
+    global_agents_md: Option<&std::path::Path>,
+) {
+    let global = global_agents_md
+        .map(std::path::Path::to_path_buf)
+        .or_else(global_agents_md_path);
+    if let Some(global) = global.filter(|path| path.is_file()) {
         append_agents_md_file(prompt, "# Global AGENTS.md (~/.harness/AGENTS.md)", &global);
     }
     append_agents_md_file(prompt, "# AGENTS.md", &workdir.join("AGENTS.md"));
