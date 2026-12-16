@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Global `~/.harness/AGENTS.md` is appended to the system prompt (before the project-level `AGENTS.md`); skip with `--no-agents-md` [#83208e6]
+
 ## [0.23.3] – 2026-12-16
 
 ### Changed
