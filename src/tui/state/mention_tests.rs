@@ -4,6 +4,7 @@ use crate::agent::ExecutionMode;
 use crate::config::Config;
 use crate::theme::Theme;
 use clap::Parser;
+use std::sync::Arc;
 
 fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
     crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::empty())
