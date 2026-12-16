@@ -10,7 +10,7 @@ pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o";
 pub const DEFAULT_MLX_BASE_URL: &str = "http://localhost:8000/v1";
 
 /// Default cap on tool rounds per turn for interactive turns.
-pub const DEFAULT_MAX_TURNS: usize = 100;
+pub const DEFAULT_MAX_TURNS: usize = 1000;
 
 /// Default cap on tool rounds per turn while a goal is active.
 pub const GOAL_MAX_TURNS: usize = 1_000;
@@ -185,7 +185,7 @@ pub struct Config {
     pub timeout: u64,
 
     /// Maximum tool rounds per turn; 0 means unlimited.
-    /// Defaults to 100, or to 1000 when a goal is active.
+    /// Defaults to 1000.
     #[arg(long)]
     pub max_turns: Option<usize>,
 
