@@ -33,14 +33,14 @@ jobs:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Check AGENTS.md rules
-        run: ./scripts/check-rules.sh
+      - name: Check repo rules
+        run: ./scripts/check.sh --stage rules
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: ./scripts/check.sh --stage fmt
 
       - name: Check clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: ./scripts/check.sh --stage clippy
 
   commits:
     name: Conventional Commits
@@ -85,4 +85,12 @@ jobs:
           key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run tests
-        run: cargo test
+        run: ./scripts/check.sh --stage test
+
+      - name: Check semver compatibility
+        run: |
+          if cargo metadata --no-deps --format-version 1 | grep -q '"lib"'; then
+            cargo semver-checks
+          else
+            echo "No library target; semver-checks not applicable (binary-only crate)."
+          fi

@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
-# pre-push: run cargo test before each push
+# pre-push: run tests before each push
 set -euo pipefail
 
-echo "pre-push: running cargo test ..."
-if ! cargo test; then
-    echo "ERROR: cargo test failed. Fix the failing tests."
+if ! ./scripts/check.sh --stage test; then
+    echo "ERROR: pre-push test check failed."
     exit 1
 fi
-
-echo "pre-push: all tests passed."
-exit 0

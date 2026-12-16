@@ -77,16 +77,27 @@ if ! echo "$UNRELEASED_BODY" | grep -qE '^[[:space:]]*-[[:space:]]+'; then
   exit 1
 fi
 
-# Validate any [#hash] commit references in [Unreleased]
+LAST_TAG=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || echo "")
+
+# Validate any [#hash] commit references in [Unreleased].
+# Each hash must be a known commit made after the previous release tag,
+# so copy-pasted or stale hashes from older releases are rejected.
 for ref in $(echo "$UNRELEASED_BODY" | grep -oE '\[#[0-9a-f]{7,40}\]' | tr -d '[#]' || true); do
   if ! git cat-file -e "${ref}^{commit}" 2>/dev/null; then
     echo "ERROR: CHANGELOG.md references unknown commit hash #$ref."
     exit 1
   fi
+  if [ -n "$LAST_TAG" ] && ! git merge-base --is-ancestor "$ref" HEAD 2>/dev/null; then
+    echo "ERROR: CHANGELOG.md references commit #$ref which is not an ancestor of HEAD."
+    exit 1
+  fi
+  if [ -n "$LAST_TAG" ] && ! git log "${LAST_TAG}..HEAD" --pretty=format:"%H" | grep -q "^$(git rev-parse "$ref")$"; then
+    echo "ERROR: CHANGELOG.md references commit #$ref which predates the last release tag $LAST_TAG."
+    exit 1
+  fi
 done
 
 # Determine semver bump level from commit history since last tag and validate VERSION
-LAST_TAG=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || echo "")
 if [ -n "$LAST_TAG" ]; then
   BUMP_TYPE=""
   if git log "${LAST_TAG}..HEAD" --pretty=format:"%s" | grep -qE '^(feat|fix)(\([^)]*\))?!:'; then
