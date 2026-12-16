@@ -318,7 +318,7 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
     }
     configure_sandboxed_command(&mut cmd);
     if let Some(dir) = jobs_dir {
-        cmd.env(super::jobs::HARNESS_JOBS_DIR_ENV, dir);
+        cmd.env(crate::tool::jobs::meta::HARNESS_JOBS_DIR_ENV, dir);
     }
 
     let mut child = cmd
