@@ -10,8 +10,6 @@ Before you finish a change, run this command:
 ./scripts/check.sh
 ```
 
-The script runs these checks in order: `./scripts/check-rules.sh` (repo rules), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo semver-checks`. The git hooks and CI also run this script, so there is one definition of a green build. Run one check with `./scripts/check.sh --stage <name>` (rules, fmt, clippy, test, semver).
-
 `cargo semver-checks` needs a library target. This crate is a binary only, so the check skips now. Run it when you add a library target.
 
 ## Release
@@ -20,8 +18,7 @@ Use `./scripts/release.sh <version> --local-macos`. This command makes the macOS
 
 ## Design and Coding Rules
 
-- **Two-tool design:** Do not add new built-in LLM tools. Ask the user first. A test checks that the built-in tool list has exactly two tools.
-- **TUI hygiene:** Library, agent, and tool code must not print to stdout or stderr. The TUI controls the terminal. `scripts/check-rules.sh` checks this rule. Always restore raw mode and the alternate screen when the program stops, also if an error occurs.
+- **Two-tool design:** Do not add new built-in LLM tools. Ask the user first.
 - **Safety and protocol rules:**
   - Cut strings only at valid UTF-8 character boundaries. This applies to the input cursor, `truncate_output`, and markdown/tag parsing.
   - Limit tool time to `MAX_TIMEOUT_SECS`. Stop child processes that time out or are dropped. Limit output to `max_output_bytes`.
