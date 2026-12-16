@@ -5,12 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Clarified the search rule: always use `rg`; use `grep` only when `rg` is unavailable [#f7e47a8]
+
 ## [0.23.2] – 2026-12-16
 
 ### Changed
 
 - Default system prompt now requires `rg` (ripgrep) for codebase search; the `grep` fallback rule was removed [#e35786c]
-- Clarified the search rule: always use `rg`; use `grep` only when `rg` is unavailable [#f7e47a8]
 
 ## [0.23.1] – 2026-12-16
 
