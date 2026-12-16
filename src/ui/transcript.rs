@@ -5,6 +5,7 @@ use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, Scroll
 use ratatui::Frame;
 
 use crate::theme::Palette;
+use crate::tui::state::url::{find_urls, split_gutter, UrlHit};
 use crate::tui::{AgentStatus, App, ScrollState};
 
 use super::badge_style;
@@ -177,29 +178,34 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     extend_band_backgrounds(frame.buffer_mut(), inner, palette);
 
     app.transcript_area = inner;
+    let buf = frame.buffer_mut();
+    let mut visible_cells = Vec::with_capacity(inner.height as usize);
+    for y in inner.y..inner.y + inner.height {
+        let mut row_cells = Vec::with_capacity(inner.width as usize);
+        for x in inner.x..inner.x + inner.width {
+            let cell = &mut buf[(x, y)];
+            row_cells.push(if cell.skip {
+                String::new()
+            } else {
+                cell.symbol().to_string()
+            });
+        }
+        visible_cells.push(row_cells);
+    }
     if let Some(sel) = app.selection {
-        let buf = frame.buffer_mut();
-        let mut visible_cells = Vec::with_capacity(inner.height as usize);
         let sel_style = Style::default().add_modifier(Modifier::REVERSED);
-        for y in inner.y..inner.y + inner.height {
-            let mut row_cells = Vec::with_capacity(inner.width as usize);
-            for x in inner.x..inner.x + inner.width {
-                let cell = &mut buf[(x, y)];
-                row_cells.push(if cell.skip {
-                    String::new()
-                } else {
-                    cell.symbol().to_string()
-                });
-                if sel.anchor != sel.focus && sel.contains(x, y) {
-                    cell.set_style(sel_style);
+        if sel.anchor != sel.focus {
+            for y in inner.y..inner.y + inner.height {
+                for x in inner.x..inner.x + inner.width {
+                    if sel.contains(x, y) {
+                        buf[(x, y)].set_style(sel_style);
+                    }
                 }
             }
-            visible_cells.push(row_cells);
         }
-        app.visible_cells = visible_cells;
-    } else if !app.visible_cells.is_empty() {
-        app.visible_cells.clear();
     }
+    app.visible_cells = visible_cells;
+    app.url_hits = compute_url_hits(&app.visible_cells);
 
     if max_scroll > 0 {
         let mut scrollbar_state = ScrollbarState::new(max_scroll).position(scroll_offset);
@@ -232,4 +238,21 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
             frame.render_widget(Paragraph::new(Span::styled(label, style)), pill_area);
         }
     }
+}
+
+fn compute_url_hits(rows: &[Vec<String>]) -> Vec<UrlHit> {
+    let mut hits = Vec::new();
+    for (row_idx, cells) in rows.iter().enumerate() {
+        let text: String = cells.concat();
+        let (gutter, body) = split_gutter(&text);
+        for m in find_urls(body) {
+            hits.push(UrlHit {
+                row: row_idx,
+                start: gutter + m.start,
+                end: gutter + m.end,
+                url: m.url,
+            });
+        }
+    }
+    hits
 }

@@ -2,7 +2,7 @@ mod clipboard;
 mod commands;
 mod events;
 mod mention;
-mod state;
+pub mod state;
 
 #[cfg(test)]
 mod tests;

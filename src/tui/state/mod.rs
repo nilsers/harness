@@ -6,6 +6,7 @@ mod input;
 #[cfg(test)]
 mod mention_tests;
 mod selection;
+pub mod url;
 
 pub use app_struct::App;
 

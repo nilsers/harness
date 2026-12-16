@@ -76,6 +76,7 @@ impl App {
             transcript_cache: TranscriptCache::default(),
             transcript_row_map: Vec::new(),
             visible_cells: Vec::new(),
+            url_hits: Vec::new(),
             selection: None,
             last_mouse_down: None,
             last_click_at: None,
@@ -593,5 +594,37 @@ impl App {
         };
         self.copy_text_with_label("file path", display);
         true
+    }
+
+    pub fn open_url_at(&mut self, col: u16, row: u16) -> bool {
+        let area = self.transcript_area;
+        if !Self::rect_contains(area, col, row) {
+            return false;
+        }
+        let row_idx = (row - area.y) as usize;
+        let Some(hit) = self
+            .url_hits
+            .iter()
+            .find(|h| {
+                h.row == row_idx && col >= area.x + h.start as u16 && col < area.x + h.end as u16
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        if crate::browser::is_ssh_session() {
+            self.copy_text_with_label("link", hit.url);
+            return true;
+        }
+        if crate::browser::try_open_browser(&hit.url) {
+            self.show_toast("Opened link in browser", ToastLevel::Success);
+            true
+        } else {
+            self.push_transcript(TranscriptItem::Error(
+                "Could not open a browser on this system".to_string(),
+            ));
+            self.scroll_to_bottom();
+            false
+        }
     }
 }

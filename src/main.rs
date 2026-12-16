@@ -1,4 +1,5 @@
 mod agent;
+mod browser;
 mod components;
 mod config;
 mod crypto;

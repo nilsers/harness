@@ -794,6 +794,9 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
                     }
                 }
             }
+            if click == MouseClick::Single && app.open_url_at(mouse.column, mouse.row) {
+                return true;
+            }
             app.selection = Some(MouseSelection {
                 anchor: (mouse.column, mouse.row),
                 focus: (mouse.column, mouse.row),

@@ -816,7 +816,8 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
-    assert!(app.visible_cells.is_empty());
+    assert!(!app.visible_cells.is_empty());
+    assert!(app.url_hits.is_empty());
 
     app.selection = Some(MouseSelection {
         anchor: (0, 0),
@@ -832,7 +833,7 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
     terminal
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
-    assert!(app.visible_cells.is_empty());
+    assert!(!app.visible_cells.is_empty());
 }
 
 #[test]
@@ -1692,4 +1693,58 @@ fn renders_mention_autocomplete_popup() {
     assert!(rendered.contains("Files (Tab to complete)"));
     assert!(rendered.contains("src/main.rs"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn records_url_hits_for_rendered_transcript_rows() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript.push(TranscriptItem::Assistant(
+        "read https://example.com/docs please".to_string(),
+    ));
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    assert_eq!(app.url_hits.len(), 1);
+    let hit = &app.url_hits[0];
+    assert_eq!(hit.url, "https://example.com/docs");
+
+    let area = app.transcript_area;
+    let hit_col = area.x + hit.start as u16 + 5;
+    assert!(app.open_url_at(hit_col, area.y + hit.row as u16));
+    assert!(!app.open_url_at(area.x, area.y));
+}
+
+#[test]
+fn markdown_link_shows_url_and_records_hit() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript.push(TranscriptItem::Assistant(
+        "docs [here](https://example.com/guide) now".to_string(),
+    ));
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("https://example.com/guide"));
+    assert_eq!(app.url_hits.len(), 1);
+    assert_eq!(app.url_hits[0].url, "https://example.com/guide");
 }

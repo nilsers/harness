@@ -15,6 +15,7 @@ use crate::theme::Theme;
 use super::selection::{
     EffortSelection, ModelSelection, SessionSelection, SkillSelection, UpgradeSelection,
 };
+use super::url::UrlHit;
 use super::{
     ActiveGoal, AgentStatus, ContextWindowSource, MouseSelection, PendingApproval, PendingMcpAuth,
     ScrollState, SearchState, Toast, TranscriptCache, VimMode,
@@ -60,6 +61,7 @@ pub struct App {
     pub transcript_cache: TranscriptCache,
     pub transcript_row_map: Vec<Option<(usize, usize)>>,
     pub visible_cells: Vec<Vec<String>>,
+    pub url_hits: Vec<UrlHit>,
     pub selection: Option<MouseSelection>,
     pub last_mouse_down: Option<(u16, u16)>,
     pub last_click_at: Option<Instant>,
