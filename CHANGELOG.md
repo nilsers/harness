@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- YOLO mode: `--yolo` flag (or `HARNESS_YOLO=1`, or Ctrl+A cycle) runs without approval prompts or risk guardrails; the footer shows a red `(yolo)` tag [#PENDING]
+- Workspace-aware guardrails: destructive commands that only target the current workspace (`rm -rf ./build`, `git reset --hard`, `git clean -f`, `shutil.rmtree`) no longer prompt in Auto mode; system-level guards (`sudo`, `mkfs`/`dd`, sensitive paths, `git push --force`) still require approval [#PENDING]
+
 ## [0.21.0] – 2026-12-16
 
 ### Added

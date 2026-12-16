@@ -200,6 +200,10 @@ pub struct Config {
     #[arg(long, default_value_t = false)]
     pub confirm: bool,
 
+    /// Run without approval prompts or risk guardrails (overrides --confirm)
+    #[arg(long, default_value_t = false, env = "HARNESS_YOLO")]
+    pub yolo: bool,
+
     #[arg(long, default_value_t = false)]
     pub no_stream: bool,
 
@@ -307,7 +311,11 @@ impl Config {
     }
 
     pub fn auto_approve(&self) -> bool {
-        !self.confirm
+        self.yolo || !self.confirm
+    }
+
+    pub fn yolo_mode(&self) -> bool {
+        self.yolo
     }
 
     pub fn streaming_enabled(&self) -> bool {
@@ -343,6 +351,20 @@ mod tests {
             std::env::temp_dir().join(format!("harness_test_{name}_{}_{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn yolo_flag_enables_auto_approve_and_yolo_mode() {
+        let cfg = Config::parse_from(["harness", "--yolo"]);
+        assert!(cfg.yolo_mode());
+        assert!(cfg.auto_approve());
+    }
+
+    #[test]
+    fn yolo_overrides_confirm() {
+        let cfg = Config::parse_from(["harness", "--yolo", "--confirm"]);
+        assert!(cfg.yolo_mode());
+        assert!(cfg.auto_approve());
     }
 
     #[test]
@@ -417,6 +439,7 @@ mod tests {
             max_turns: None,
             max_output_bytes: None,
             confirm: false,
+            yolo: false,
             no_stream: false,
             system_prompt: None,
             agents_md: false,

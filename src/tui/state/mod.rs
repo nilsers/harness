@@ -623,6 +623,7 @@ impl App {
             ExecutionMode::Auto => "AUTO",
             ExecutionMode::Confirm => "CONFIRM",
             ExecutionMode::Plan => unreachable!(),
+            ExecutionMode::Yolo => "YOLO",
         };
         self.show_toast(
             format!("Exited Plan Mode — restored {mode_label}"),
@@ -705,6 +706,9 @@ impl App {
                 return;
             }
             ExecutionMode::Auto => {
+                self.mode = ExecutionMode::Yolo;
+            }
+            ExecutionMode::Yolo => {
                 self.mode = ExecutionMode::Confirm;
             }
             ExecutionMode::Confirm => {
@@ -716,6 +720,9 @@ impl App {
             ExecutionMode::Auto => "Mode: AUTO (commands execute without prompting)",
             ExecutionMode::Confirm => "Mode: CONFIRM (prompts before each command)",
             ExecutionMode::Plan => unreachable!(),
+            ExecutionMode::Yolo => {
+                "Mode: YOLO (no guardrails — all commands execute automatically)"
+            }
         };
         self.show_toast(label, ToastLevel::Info);
     }

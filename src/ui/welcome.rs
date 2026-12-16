@@ -16,6 +16,11 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
         ExecutionMode::Auto => ("AUTO", palette.green, "commands execute without prompting"),
         ExecutionMode::Confirm => ("CONFIRM", palette.yellow, "prompts before each command"),
         ExecutionMode::Plan => ("PLAN", palette.blue, "read-only exploration mode"),
+        ExecutionMode::Yolo => (
+            "YOLO",
+            palette.red,
+            "no guardrails — all commands run automatically",
+        ),
     };
     let backend_label = if app.is_mlx {
         format!("Local MLX · {}", app.model)

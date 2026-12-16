@@ -833,6 +833,12 @@ impl<C: LlmClient> Agent<C> {
                         Some(format!(
                             "MCP server '{srv}' requires explicit approval (requires_approval: true)."
                         ))
+                    } else if self.mode.is_yolo() {
+                        debug_log::log(
+                            "guardrail.approval",
+                            &format!("decision=yolo-skip kind={route_name}"),
+                        );
+                        None
                     } else if !self.mode.is_auto() {
                         Some(format!(
                             "MCP tool '{route_name}' executes external server logic."
@@ -936,11 +942,16 @@ impl<C: LlmClient> Agent<C> {
                     let job_timeout = job_timeout_opt.unwrap_or(jobs::DEFAULT_JOB_TIMEOUT_SECS);
                     let job_timeout = job_timeout.clamp(1, jobs::MAX_JOB_TIMEOUT_SECS);
 
-                    let risk_warning = match classify_command_risk(kind, &payload) {
-                        CommandRisk::HighRisk { reason } => Some(reason.to_string()),
-                        CommandRisk::Safe => None,
+                    let risk_warning = if self.mode.is_yolo() {
+                        None
+                    } else {
+                        match classify_command_risk(kind, &payload, &self.workdir) {
+                            CommandRisk::HighRisk { reason } => Some(reason.to_string()),
+                            CommandRisk::Safe => None,
+                        }
                     };
-                    let needs_approval = risk_warning.is_some() || !self.mode.is_auto();
+                    let needs_approval =
+                        !self.mode.is_yolo() && (risk_warning.is_some() || !self.mode.is_auto());
                     if needs_approval {
                         debug_log::log(
                             "guardrail.approval",
@@ -1069,11 +1080,16 @@ impl<C: LlmClient> Agent<C> {
                     continue;
                 }
 
-                let risk_warning = match classify_command_risk(kind, &payload) {
-                    CommandRisk::HighRisk { reason } => Some(reason.to_string()),
-                    CommandRisk::Safe => None,
+                let risk_warning = if self.mode.is_yolo() {
+                    None
+                } else {
+                    match classify_command_risk(kind, &payload, &self.workdir) {
+                        CommandRisk::HighRisk { reason } => Some(reason.to_string()),
+                        CommandRisk::Safe => None,
+                    }
                 };
-                let needs_approval = risk_warning.is_some() || !self.mode.is_auto();
+                let needs_approval =
+                    !self.mode.is_yolo() && (risk_warning.is_some() || !self.mode.is_auto());
 
                 if needs_approval {
                     debug_log::log(

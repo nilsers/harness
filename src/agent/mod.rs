@@ -105,6 +105,7 @@ pub enum ExecutionMode {
     Auto = 0,
     Confirm = 1,
     Plan = 2,
+    Yolo = 3,
 }
 
 impl ExecutionMode {
@@ -114,6 +115,10 @@ impl ExecutionMode {
 
     pub fn is_plan(self) -> bool {
         self == ExecutionMode::Plan
+    }
+
+    pub fn is_yolo(self) -> bool {
+        self == ExecutionMode::Yolo
     }
 }
 
@@ -130,6 +135,7 @@ impl SharedExecutionMode {
             0 => ExecutionMode::Auto,
             1 => ExecutionMode::Confirm,
             2 => ExecutionMode::Plan,
+            3 => ExecutionMode::Yolo,
             _ => ExecutionMode::Auto,
         }
     }
@@ -144,6 +150,10 @@ impl SharedExecutionMode {
 
     pub fn is_auto(&self) -> bool {
         self.get().is_auto()
+    }
+
+    pub fn is_yolo(&self) -> bool {
+        self.get().is_yolo()
     }
 }
 
@@ -277,6 +287,7 @@ impl<C: LlmClient> Agent<C> {
             append_progress_section(config.resolved_system_prompt(), config.progress_updates);
         let messages = vec![Message::system(system_prompt.clone())];
         let workdir = config.resolved_workdir();
+        let workdir = workdir.canonicalize().unwrap_or(workdir);
         let components = ComponentRegistry::load(&workdir);
         let model = client
             .model_name()

@@ -2,6 +2,9 @@ mod plan_mode;
 mod risk;
 #[cfg(test)]
 mod tests;
+mod workspace;
+
+use std::path::Path;
 
 use crate::tool::ToolKind;
 
@@ -17,12 +20,12 @@ pub enum PlanModeDecision {
     BlockMutation { reason: String },
 }
 
-pub fn classify_command_risk(kind: ToolKind, payload: &str) -> CommandRisk {
+pub fn classify_command_risk(kind: ToolKind, payload: &str, workdir: &Path) -> CommandRisk {
     let lower = payload.to_ascii_lowercase();
 
     match kind {
-        ToolKind::Bash => risk::classify_bash_risk(&lower),
-        ToolKind::ExecuteCode => risk::classify_python_risk(&lower),
+        ToolKind::Bash => risk::classify_bash_risk(&lower, workdir),
+        ToolKind::ExecuteCode => risk::classify_python_risk(&lower, workdir),
     }
 }
 
@@ -30,8 +33,8 @@ pub fn classify_plan_mode_command(kind: ToolKind, payload: &str) -> PlanModeDeci
     let lower = payload.to_ascii_lowercase();
 
     let risk = match kind {
-        ToolKind::Bash => risk::classify_bash_risk(&lower),
-        ToolKind::ExecuteCode => risk::classify_python_risk(&lower),
+        ToolKind::Bash => risk::classify_bash_risk(&lower, Path::new(".")),
+        ToolKind::ExecuteCode => risk::classify_python_risk(&lower, Path::new(".")),
     };
     if let CommandRisk::HighRisk { reason } = risk {
         return PlanModeDecision::BlockMutation {

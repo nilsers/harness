@@ -646,10 +646,12 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         ExecutionMode::Auto => "(auto)",
         ExecutionMode::Confirm => "(confirm)",
         ExecutionMode::Plan => "(plan)",
+        ExecutionMode::Yolo => "(yolo)",
     };
     let mode_style = match app.mode {
         ExecutionMode::Plan => Style::default().fg(palette.blue),
         ExecutionMode::Confirm => Style::default().fg(palette.yellow),
+        ExecutionMode::Yolo => Style::default().fg(palette.red),
         ExecutionMode::Auto => muted_style(),
     };
 

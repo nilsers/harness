@@ -1119,3 +1119,98 @@ for line in sys.stdin:
     agent2.mcp_shutdown_for_test().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn yolo_mode_executes_high_risk_command_without_approval() {
+    let dir = std::env::temp_dir().join(format!(
+        "harness_yolo_test_{}_{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    std::fs::create_dir_all(dir.join("scratch")).unwrap();
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "rm -rf ./scratch", 100),
+        text_response("Done.", 120),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    let mode = SharedExecutionMode::new(ExecutionMode::Yolo);
+    let mut agent = Agent::new(client, &cfg, mode);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn("Clean scratch", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RequestApproval { .. })),
+        "Yolo mode must not request approval"
+    );
+    assert!(!dir.join("scratch").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn auto_mode_prompts_for_outside_workspace_destructive_command() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "rm -rf /tmp/harness_yolo_outside_test", 100),
+        text_response("Declined handled.", 120),
+    ]));
+
+    let cfg = test_config();
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let responder = tokio::spawn(async move {
+        let mut saw_approval = false;
+        while let Some(ev) = rx.recv().await {
+            if let AgentEvent::RequestApproval { reply, .. } = ev {
+                saw_approval = true;
+                let _ = reply.send(super::ApprovalDecision::Decline);
+            }
+        }
+        saw_approval
+    });
+    agent.run_turn("Remove outside temp dir", tx).await;
+    assert!(
+        responder.await.unwrap(),
+        "destructive command outside the workspace must prompt even in Auto mode"
+    );
+}
+
+#[tokio::test]
+async fn auto_mode_runs_workspace_destructive_command_without_approval() {
+    let dir = std::env::temp_dir().join(format!(
+        "harness_auto_ws_test_{}_{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    std::fs::create_dir_all(dir.join("build")).unwrap();
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "rm -rf ./build", 100),
+        text_response("Done.", 120),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    agent.run_turn("Clean build", tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::RequestApproval { .. })),
+        "workspace-internal rm -rf must not prompt in Auto mode"
+    );
+    assert!(!dir.join("build").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

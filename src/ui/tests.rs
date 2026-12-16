@@ -64,6 +64,27 @@ fn renders_idle_transcript_and_tool_output() {
 }
 
 #[test]
+fn renders_yolo_mode_footer_tag() {
+    let mode = ExecutionMode::Yolo;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("(yolo)"));
+}
+
+#[test]
 fn renders_plan_mode_header_and_input() {
     let mode = ExecutionMode::Plan;
     let mut app = App::new(
