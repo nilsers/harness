@@ -28,7 +28,8 @@ use vim::handle_vim_normal_key;
 pub(crate) use agent::handle_agent_event;
 use agent::load_selected_session;
 use modals::{
-    handle_approval_key, handle_search_key, handle_system_prompt_modal_key, latest_collapsible_item,
+    handle_approval_key, handle_help_modal_key, handle_search_key, handle_system_prompt_modal_key,
+    latest_collapsible_item,
 };
 use pickers::{
     apply_session_picker_action, handle_effort_picker_key, handle_model_picker_key,
@@ -207,6 +208,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
             app.reasoning_started_at = None;
+            app.stream_started_at = None;
             let agent_clone = Arc::clone(agent);
             let tx_clone = event_tx.clone();
             *active_task = Some(tokio::spawn(async move {
@@ -221,6 +223,11 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 
     if app.pending_approval.is_some() {
         handle_approval_key(app, key);
+        return;
+    }
+
+    if app.show_help_modal {
+        handle_help_modal_key(app, key);
         return;
     }
 
@@ -560,6 +567,10 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
             app.show_system_prompt_modal = !app.show_system_prompt_modal;
             app.system_prompt_scroll = 0;
+        }
+        KeyCode::Char('?') if key.modifiers.is_empty() && app.input.is_empty() => {
+            app.show_help_modal = true;
+            app.help_scroll = 0;
         }
 
         KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {

@@ -1,10 +1,10 @@
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::markdown::IconMode;
 use crate::theme::Palette;
-use crate::tui::{TranscriptCache, TranscriptItem};
+use crate::tui::{ExpansionOverride, TranscriptCache, TranscriptItem};
 
 use super::streaming::append_streaming_lines;
 use super::transcript_item::{
@@ -33,7 +33,7 @@ pub(super) fn update_committed_cache(
     timestamps: &[u64],
     width: u16,
     expand_details: bool,
-    expanded_overrides: &BTreeSet<usize>,
+    expanded_overrides: &BTreeMap<usize, ExpansionOverride>,
     palette: &Palette,
     icon_mode: IconMode,
 ) {
@@ -70,7 +70,11 @@ pub(super) fn update_committed_cache(
     for (offset, item) in items[start_idx..].iter().enumerate() {
         let item_idx = start_idx + offset;
         let prev_len = cache.lines.len();
-        let item_expanded = expand_details ^ expanded_overrides.contains(&item_idx);
+        let item_expanded = match expanded_overrides.get(&item_idx) {
+            Some(ExpansionOverride::Expanded) => true,
+            Some(ExpansionOverride::Collapsed) => false,
+            None => expand_details,
+        };
         let is_collapsible = match item {
             TranscriptItem::Reasoning { .. } => true,
             TranscriptItem::ToolResult {

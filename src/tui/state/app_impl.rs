@@ -1,5 +1,5 @@
 use ratatui::layout::Rect;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -16,7 +16,8 @@ use super::git::detect_git_branch;
 use super::gutter::strip_transcript_gutter;
 use super::selection::SessionSelection;
 use super::{
-    AgentStatus, App, MouseSelection, ScrollState, SearchState, Toast, ToastLevel, TranscriptCache,
+    AgentStatus, App, ExpansionOverride, MouseSelection, ScrollState, SearchState, Toast,
+    ToastLevel, TranscriptCache,
 };
 
 impl App {
@@ -81,7 +82,7 @@ impl App {
             last_mouse_down: None,
             last_click_at: None,
             expand_details: false,
-            expanded_items: BTreeSet::new(),
+            expanded_items: BTreeMap::new(),
             queued_messages: VecDeque::new(),
             jobs_dir: None,
             mcp: None,
@@ -125,6 +126,11 @@ impl App {
             show_system_prompt_modal: false,
             system_prompt_scroll: 0,
             toast: None,
+            toast_stack: Vec::new(),
+            show_help_modal: false,
+            help_scroll: 0,
+            stream_started_at: None,
+            stream_start_tokens: 0,
             search: SearchState::default(),
             last_input_width: 80,
             jump_pill_area: None,
@@ -140,27 +146,61 @@ impl App {
     }
 
     pub fn show_toast(&mut self, message: impl Into<String>, level: ToastLevel) {
-        self.toast = Some(Toast {
+        self.toast_stack.push(Toast {
             message: message.into(),
             level,
             expires_at: Instant::now() + Duration::from_secs(3),
         });
+        const MAX_STACK: usize = 4;
+        if self.toast_stack.len() > MAX_STACK {
+            let excess = self.toast_stack.len() - MAX_STACK;
+            self.toast_stack.drain(..excess);
+        }
+        self.refresh_toast();
+    }
+
+    fn refresh_toast(&mut self) {
+        self.toast_stack.retain(|t| Instant::now() < t.expires_at);
+        self.toast = self.toast_stack.last().cloned();
     }
 
     pub fn expire_toast(&mut self) -> bool {
-        if let Some(ref toast) = self.toast {
-            if Instant::now() >= toast.expires_at {
-                self.toast = None;
-                return true;
-            }
-        }
-        false
+        let before = self.toast.as_ref().map(|t| (t.message.clone(), t.level));
+        self.refresh_toast();
+        let after = self.toast.as_ref().map(|t| (t.message.clone(), t.level));
+        before != after
     }
 
-    pub fn toggle_item_expanded(&mut self, idx: usize) {
-        if !self.expanded_items.remove(&idx) {
-            self.expanded_items.insert(idx);
+    /// Tokens emitted per second during the current streaming phase.
+    pub fn stream_tokens_per_sec(&self) -> Option<f64> {
+        let started = self.stream_started_at?;
+        let elapsed = started.elapsed().as_secs_f64();
+        if elapsed < 0.05 {
+            return None;
         }
+        let emitted = self
+            .completion_tokens
+            .saturating_sub(self.stream_start_tokens);
+        if emitted == 0 {
+            return None;
+        }
+        Some(emitted as f64 / elapsed)
+    }
+
+    /// Rough token estimate for the current input (~4 chars per token).
+    pub fn input_token_estimate(&self) -> u64 {
+        (self.input.chars().count() as u64).div_ceil(4)
+    }
+
+    /// Toggle the per-item expansion override. With `expand_details` off the
+    /// default is collapsed, so the first toggle expands; the second flips
+    /// back to an explicit collapsed override.
+    pub fn toggle_item_expanded(&mut self, idx: usize) {
+        let flipped = match self.expanded_items.get(&idx).copied() {
+            Some(ExpansionOverride::Expanded) => ExpansionOverride::Collapsed,
+            _ => ExpansionOverride::Expanded,
+        };
+        self.expanded_items.insert(idx, flipped);
     }
 
     pub fn push_live_tool_chunk(&mut self, chunk: &str) {
@@ -318,6 +358,7 @@ impl App {
 
     pub fn has_blocking_modal(&self) -> bool {
         self.pending_approval.is_some()
+            || self.show_help_modal
             || self.show_system_prompt_modal
             || self.effort_selection.is_some()
             || self.model_selection.is_some()

@@ -55,9 +55,9 @@ pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec};
 pub use mention::find_mention;
 pub use state::{
-    AgentStatus, App, EffortSelection, ModelSelection, ScrollState, SessionSelection,
-    SkillModalView, SkillSelection, ToastLevel, TranscriptCache, UpgradeSelection, VimMode,
-    EFFORT_OPTIONS,
+    AgentStatus, App, EffortSelection, ExpansionOverride, ModelSelection, ScrollState,
+    SessionSelection, SkillModalView, SkillSelection, ToastLevel, TranscriptCache,
+    UpgradeSelection, VimMode, EFFORT_OPTIONS,
 };
 #[cfg(test)]
 pub use state::{MouseSelection, PendingApproval};
@@ -292,6 +292,16 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                         }
                     }
                     Ok(Event::Resize(_, _)) => {
+                        app.selection = None;
+                        if let ScrollState::Manual(offset) = app.scroll_state {
+                            let near_bottom = offset
+                                .saturating_add(usize::from(app.transcript_viewport_height))
+                                .saturating_add(2)
+                                >= app.max_scroll;
+                            if near_bottom {
+                                app.scroll_to_bottom();
+                            }
+                        }
                         needs_redraw = true;
                     }
                     Err(e) => {

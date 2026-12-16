@@ -110,7 +110,7 @@ impl Palette {
             red: Color::LightRed,
             magenta: Color::LightMagenta,
             blue: Color::LightBlue,
-            user_bg: Color::DarkGray,
+            user_bg: Color::Rgb(40, 44, 56),
             tool_ok_bg: Color::Rgb(28, 44, 24),
             tool_err_bg: Color::Rgb(52, 26, 28),
             code_bg: Color::Rgb(24, 27, 36),

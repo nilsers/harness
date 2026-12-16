@@ -15,7 +15,7 @@ use super::cache::{
 use super::extend_band_backgrounds;
 use super::muted_style;
 use super::search::highlight_line_matches;
-use super::status::append_status_lines;
+use super::status::{append_status_lines, StatusContext};
 use super::welcome::render_welcome_card;
 use crate::ui::TranscriptRow;
 
@@ -85,12 +85,15 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     let mut status_lines = Vec::new();
     append_status_lines(
         &mut status_lines,
-        &app.status,
-        app.status_started_at,
-        app.spinner_tick,
-        &app.live_tool_output,
-        &app.live_tool_partial,
-        palette,
+        StatusContext {
+            status: &app.status,
+            started_at: app.status_started_at,
+            spinner_tick: app.spinner_tick,
+            live_tool_output: &app.live_tool_output,
+            live_tool_partial: &app.live_tool_partial,
+            palette,
+            tokens_per_sec: app.stream_tokens_per_sec(),
+        },
     );
     let status_rows: usize = status_lines
         .iter()

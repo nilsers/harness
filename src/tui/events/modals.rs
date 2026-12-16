@@ -39,6 +39,34 @@ pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
         app.set_status(AgentStatus::Idle);
     }
 }
+pub(super) fn handle_help_modal_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+            app.show_help_modal = false;
+            app.help_scroll = 0;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.help_scroll = app.help_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.help_scroll = app.help_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            app.help_scroll = app.help_scroll.saturating_sub(10);
+        }
+        KeyCode::PageDown => {
+            app.help_scroll = app.help_scroll.saturating_add(10);
+        }
+        KeyCode::Home => {
+            app.help_scroll = 0;
+        }
+        KeyCode::End => {
+            app.help_scroll = u16::MAX;
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn handle_system_prompt_modal_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {

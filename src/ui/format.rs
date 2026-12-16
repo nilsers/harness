@@ -1,3 +1,5 @@
+use ratatui::text::Span;
+
 pub(super) fn format_duration_ms(ms: u64) -> String {
     if ms < 1_000 {
         format!("{ms}ms")
@@ -9,14 +11,23 @@ pub(super) fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
+pub(super) fn truncate_preview(s: &str, max_width: usize) -> String {
     let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_string()
-    } else {
-        let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{head}\u{2026}")
+    let total = Span::raw(trimmed).width();
+    if total <= max_width {
+        return trimmed.to_string();
     }
+    let mut width = 0usize;
+    let mut head = String::new();
+    for ch in trimmed.chars() {
+        let w = Span::raw(ch.to_string()).width();
+        if width + w > max_width.saturating_sub(1) {
+            break;
+        }
+        head.push(ch);
+        width += w;
+    }
+    format!("{head}\u{2026}")
 }
 
 pub(super) fn suggest_error_remediation(err: &str) -> Option<&'static str> {
@@ -49,4 +60,9 @@ pub(super) fn suggest_error_remediation(err: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+#[cfg(test)]
+pub(super) fn truncate_preview_for_test(s: &str, max_width: usize) -> String {
+    truncate_preview(s, max_width)
 }

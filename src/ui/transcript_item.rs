@@ -217,7 +217,7 @@ pub(super) fn append_transcript_item(
                         let count = output_rows.len();
                         lines.push(
                             Line::from(Span::styled(
-                                format!("  … ({count} raw lines · ↕ Ctrl+E to expand)"),
+                                format!("  … ({count} raw lines · ↕ Ctrl+O or click to expand)"),
                                 band_style
                                     .fg(palette.cyan)
                                     .add_modifier(Modifier::DIM | Modifier::ITALIC),
@@ -246,7 +246,7 @@ pub(super) fn append_transcript_item(
                     );
                     lines.push(
                         Line::from(Span::styled(
-                            format!("  … (+{remaining} more lines · ↕ Ctrl+E to expand)"),
+                            format!("  … (+{remaining} more lines · ↕ Ctrl+O or click to expand)"),
                             band_style
                                 .fg(palette.cyan)
                                 .add_modifier(Modifier::DIM | Modifier::ITALIC),

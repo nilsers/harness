@@ -25,11 +25,19 @@ pub(crate) fn handle_agent_event(
             app.set_status(AgentStatus::Thinking);
         }
         AgentEvent::AssistantDelta(delta) => {
+            if app.stream_started_at.is_none() {
+                app.stream_started_at = Some(Instant::now());
+                app.stream_start_tokens = app.completion_tokens;
+            }
             app.set_status(AgentStatus::Streaming);
             app.streaming_content.push_str(&delta);
             app.mark_unread_if_manual();
         }
         AgentEvent::ReasoningDelta(delta) => {
+            if app.stream_started_at.is_none() {
+                app.stream_started_at = Some(Instant::now());
+                app.stream_start_tokens = app.completion_tokens;
+            }
             app.set_status(AgentStatus::Streaming);
             if app.reasoning_started_at.is_none() {
                 app.reasoning_started_at = Some(Instant::now());
@@ -269,6 +277,7 @@ Press Enter or 'u' in the popup to upgrade.",
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
             app.reasoning_started_at = None;
+            app.stream_started_at = None;
             app.clear_live_tool_output();
             active_task.take();
             return true;

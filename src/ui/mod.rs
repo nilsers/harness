@@ -23,10 +23,10 @@ use crate::tui::{matching_slash_commands, AgentStatus, App, ToastLevel};
 
 pub use cache::TranscriptRow;
 use overlays::{
-    render_approval_modal, render_effort_selection, render_mention_autocomplete,
-    render_model_selection, render_session_selection, render_session_sidebar,
-    render_skill_selection, render_slash_autocomplete, render_system_prompt_modal,
-    render_upgrade_selection,
+    render_approval_modal, render_effort_selection, render_help_overlay,
+    render_mention_autocomplete, render_model_selection, render_session_selection,
+    render_session_sidebar, render_skill_selection, render_slash_autocomplete,
+    render_system_prompt_modal, render_upgrade_selection,
 };
 use transcript::render_transcript;
 pub use transcript_item::{is_read_tool_command, parse_tool_path, ToolPath};
@@ -62,9 +62,10 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     app.sidebar_item_rects.clear();
     let sidebar_as_modal = app.session_sidebar.is_some() && chunks[1].width < 60;
     let transcript_rect = if app.session_sidebar.is_some() && !sidebar_as_modal {
+        let sidebar_width = if area.width < 110 { 28 } else { 36 };
         let split = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(30), Constraint::Length(36)])
+            .constraints([Constraint::Min(30), Constraint::Length(sidebar_width)])
             .split(chunks[1]);
         render_transcript(frame, split[0], app, palette);
         app.sidebar_area = Some(split[1]);
@@ -117,17 +118,8 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         }
     }
 
-    if let Some(ref toast) = app.toast {
-        if !app.has_blocking_modal() {
-            render_toast(
-                frame,
-                transcript_rect,
-                &toast.message,
-                toast.level,
-                app.jump_pill_area.is_some(),
-                palette,
-            );
-        }
+    if !app.toast_stack.is_empty() && !app.has_blocking_modal() {
+        render_toast_stack(frame, transcript_rect, app, palette);
     }
 
     if let Some(ref sel) = app.effort_selection {
@@ -164,6 +156,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     }
     if let Some(ref mut sel) = app.skill_selection {
         render_skill_selection(frame, area, sel, palette, app.icon_mode);
+    }
+    if app.show_help_modal {
+        render_help_overlay(frame, area, app, palette);
     }
 }
 
@@ -278,6 +273,23 @@ fn render_search_bar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette
     frame.set_cursor_position((cursor_x, area.y));
 }
 
+fn render_toast_stack(frame: &mut Frame, transcript_area: Rect, app: &App, palette: &Palette) {
+    let jump_pill_visible = app.unread_below || app.jump_pill_area.is_some();
+    let count = app.toast_stack.len();
+    for (idx, toast) in app.toast_stack.iter().enumerate() {
+        let offset_from_bottom = count - idx; // 1 = newest (lowest)
+        render_toast(
+            frame,
+            transcript_area,
+            &toast.message,
+            toast.level,
+            jump_pill_visible,
+            palette,
+            offset_from_bottom,
+        );
+    }
+}
+
 fn render_toast(
     frame: &mut Frame,
     transcript_area: Rect,
@@ -285,6 +297,7 @@ fn render_toast(
     level: ToastLevel,
     jump_pill_visible: bool,
     palette: &Palette,
+    offset_from_bottom: usize,
 ) {
     if transcript_area.width < 16 || transcript_area.height < 3 {
         return;
@@ -302,7 +315,8 @@ fn render_toast(
         format!(" {message} ")
     };
     let pill_w = (truncated.chars().count() as u16).min(transcript_area.width.saturating_sub(2));
-    let bottom_offset = if jump_pill_visible { 3 } else { 2 };
+    let base_offset: u16 = if jump_pill_visible { 3 } else { 2 };
+    let bottom_offset = base_offset.saturating_add(offset_from_bottom.saturating_sub(1) as u16);
     let y = transcript_area
         .y
         .saturating_add(transcript_area.height.saturating_sub(bottom_offset));
@@ -381,6 +395,31 @@ pub(crate) fn compute_visual_input_lines(input: &str, width: usize) -> Vec<(Stri
     }
     rows.push((current, row_start, char_idx));
     rows
+}
+
+/// Walk the input text and mark which lines sit inside a fenced code block,
+/// along with the active language tag. Returns one entry per logical line.
+fn classify_input_fences(input: &str) -> Vec<(bool, String)> {
+    let mut in_fence = false;
+    let mut lang = String::new();
+    let mut out = Vec::new();
+    for line in input.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            if in_fence {
+                in_fence = false;
+                lang.clear();
+                out.push((true, String::new()));
+            } else {
+                in_fence = true;
+                lang = trimmed.trim_start_matches('`').trim().to_string();
+                out.push((true, String::new()));
+            }
+            continue;
+        }
+        out.push((in_fence, lang.clone()));
+    }
+    out
 }
 
 fn render_input(
@@ -468,25 +507,80 @@ fn render_input(
         let ph: String = placeholder.chars().take(available).collect();
         vec![Line::from(Span::styled(ph, muted_style()))]
     } else {
+        let fence_flags = classify_input_fences(&app.input);
+        // Each visual row's char range [start, end) maps to one logical line.
+        let line_starts: Vec<usize> = {
+            let mut starts = vec![0usize];
+            let mut ci = 0usize;
+            for ch in app.input.chars() {
+                ci += 1;
+                if ch == '\n' {
+                    starts.push(ci);
+                }
+            }
+            starts
+        };
         visual_lines
             .iter()
             .skip(scroll_row)
             .take(visible_rows)
-            .map(|(text, _, _)| Line::from(Span::raw(text.clone())))
+            .map(|(text, start, _)| {
+                let logical_idx = line_starts
+                    .partition_point(|&ls| ls <= *start)
+                    .saturating_sub(1);
+                let (in_code, lang) = fence_flags
+                    .get(logical_idx)
+                    .map_or((false, String::new()), |(c, l)| (*c, l.clone()));
+                if in_code {
+                    if let Some(spans) =
+                        crate::markdown::highlight_input_code_line(text, &lang, palette)
+                    {
+                        return Line::from(spans);
+                    }
+                }
+                Line::from(Span::raw(text.clone()))
+            })
             .collect()
     };
 
-    let block = if visual_lines.len() > 1 {
-        block.title_bottom(
+    let meta_label = if app.input.is_empty() {
+        None
+    } else {
+        let est = app.input_token_estimate();
+        let warn = est >= 2_000;
+        Some(
+            Line::from(Span::styled(
+                format!(" {} chars · ~{est} tok ", app.input.chars().count()),
+                if warn {
+                    Style::default().fg(palette.yellow)
+                } else {
+                    muted_style()
+                },
+            ))
+            .right_aligned(),
+        )
+    };
+    let mut block = block;
+    if let Some(label) = meta_label {
+        block = block.title_bottom(label);
+        if visual_lines.len() > 1 {
+            block = block.title(
+                Line::from(Span::styled(
+                    format!(" Ln {}/{} ", cursor_row + 1, visual_lines.len()),
+                    muted_style(),
+                ))
+                .right_aligned(),
+            );
+        }
+    } else if visual_lines.len() > 1 {
+        block = block.title_bottom(
             Line::from(Span::styled(
                 format!(" Ln {}/{} ", cursor_row + 1, visual_lines.len()),
                 muted_style(),
             ))
             .right_aligned(),
-        )
-    } else {
-        block
-    };
+        );
+    }
 
     let mut prefix_lines: Vec<Line<'static>> = Vec::with_capacity(visible_rows);
     if scroll_row == 0 {

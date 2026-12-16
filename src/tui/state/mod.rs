@@ -19,7 +19,7 @@ use crate::session::TranscriptItem;
 use crate::theme::Palette;
 use crate::tool::ToolRoute;
 use ratatui::text::Line;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 use tokio::sync::oneshot;
@@ -127,12 +127,20 @@ pub enum ScrollState {
     Manual(usize),
 }
 
+/// Per-item override of the global collapse state. When an item is expanded
+/// (or collapsed) by the user, its rendering flips relative to `expand_details`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpansionOverride {
+    Expanded,
+    Collapsed,
+}
+
 #[derive(Debug, Default)]
 pub struct TranscriptCache {
     pub generation: u64,
     pub width: u16,
     pub expand_details: bool,
-    pub expanded_overrides: BTreeSet<usize>,
+    pub expanded_overrides: BTreeMap<usize, ExpansionOverride>,
     pub palette: Option<Palette>,
     pub icon_mode: Option<IconMode>,
     pub rendered_count: usize,
@@ -160,7 +168,7 @@ impl TranscriptCache {
         &mut self,
         width: u16,
         expand_details: bool,
-        expanded_overrides: &BTreeSet<usize>,
+        expanded_overrides: &BTreeMap<usize, ExpansionOverride>,
         palette: Palette,
         icon_mode: IconMode,
     ) {

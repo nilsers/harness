@@ -1,5 +1,5 @@
 use ratatui::layout::Rect;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -17,8 +17,8 @@ use super::selection::{
 };
 use super::url::UrlHit;
 use super::{
-    ActiveGoal, AgentStatus, ContextWindowSource, MouseSelection, PendingApproval, PendingMcpAuth,
-    ScrollState, SearchState, Toast, TranscriptCache, VimMode,
+    ActiveGoal, AgentStatus, ContextWindowSource, ExpansionOverride, MouseSelection,
+    PendingApproval, PendingMcpAuth, ScrollState, SearchState, Toast, TranscriptCache, VimMode,
 };
 use std::num::NonZeroUsize;
 
@@ -66,7 +66,7 @@ pub struct App {
     pub last_mouse_down: Option<(u16, u16)>,
     pub last_click_at: Option<Instant>,
     pub expand_details: bool,
-    pub expanded_items: BTreeSet<usize>,
+    pub expanded_items: BTreeMap<usize, ExpansionOverride>,
     pub queued_messages: VecDeque<String>,
     pub jobs_dir: Option<PathBuf>,
     pub mcp: Option<Arc<crate::mcp::McpManager>>,
@@ -110,6 +110,11 @@ pub struct App {
     pub show_system_prompt_modal: bool,
     pub system_prompt_scroll: u16,
     pub toast: Option<Toast>,
+    pub toast_stack: Vec<Toast>,
+    pub show_help_modal: bool,
+    pub help_scroll: u16,
+    pub stream_started_at: Option<Instant>,
+    pub stream_start_tokens: u64,
     pub search: SearchState,
     pub last_input_width: usize,
     pub jump_pill_area: Option<Rect>,

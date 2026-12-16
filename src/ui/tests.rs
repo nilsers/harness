@@ -12,6 +12,19 @@ use crate::tui::{AgentStatus, App, MouseSelection, PendingApproval, ScrollState,
 
 use super::render;
 
+fn draw_checked(
+    terminal: &mut Terminal<TestBackend>,
+    app: &mut App,
+    palette: &Palette,
+) -> Result<(), std::io::Error> {
+    terminal.draw(|f| render(f, app, palette))?;
+    Ok(())
+}
+
+fn make_terminal(w: u16, h: u16) -> Option<Terminal<TestBackend>> {
+    Terminal::new(TestBackend::new(w, h)).ok()
+}
+
 fn buffer_to_string(terminal: &Terminal<TestBackend>) -> String {
     let buf = terminal.backend().buffer();
     let mut s = String::new();
@@ -599,7 +612,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
     assert!(collapsed.contains('✓'));
     assert!(collapsed.contains("1.5s"));
     assert!(collapsed.contains("line_1"));
-    assert!(collapsed.contains("+19 more lines · ↕ Ctrl+E to expand"));
+    assert!(collapsed.contains("+19 more lines · ↕ Ctrl+O or click to expand"));
     assert!(!collapsed.contains("line_10"));
 
     app.expand_details = true;
@@ -1749,4 +1762,201 @@ fn markdown_link_shows_url_and_records_hit() {
     assert!(rendered.contains("https://example.com/guide"));
     assert_eq!(app.url_hits.len(), 1);
     assert_eq!(app.url_hits[0].url, "https://example.com/guide");
+}
+
+#[test]
+fn renders_help_overlay_with_keybindings() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.show_help_modal = true;
+
+    let mut terminal = make_terminal(90, 30);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("Keybindings (?)"));
+    assert!(rendered.contains("Ctrl+F"));
+    assert!(rendered.contains("Search transcript"));
+    assert!(rendered.contains("[? Esc q] Close"));
+    assert!(app.has_blocking_modal());
+}
+
+#[test]
+fn stacks_multiple_toasts_bottom_up() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.show_toast("first", crate::tui::ToastLevel::Info);
+    app.show_toast("second", crate::tui::ToastLevel::Success);
+
+    assert_eq!(app.toast_stack.len(), 2);
+    assert!(app.toast.is_some());
+    assert_eq!(
+        app.toast.as_ref().map(|t| t.message.as_str()),
+        Some("second")
+    );
+
+    let mut terminal = make_terminal(90, 16);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("first"), "older toast:\n{rendered}");
+    assert!(rendered.contains("second"), "newer toast:\n{rendered}");
+}
+
+#[test]
+fn input_meta_shows_char_and_token_estimate() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "x".repeat(40);
+    app.cursor = app.input.chars().count();
+
+    let mut terminal = make_terminal(90, 14);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("40 chars"), "input meta:\n{rendered}");
+    assert!(rendered.contains("~10 tok"), "token estimate:\n{rendered}");
+}
+
+#[test]
+fn highlights_fenced_code_in_input() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "```\nfn main() {}\n```".to_string();
+    app.cursor = app.input.chars().count();
+
+    let mut terminal = make_terminal(90, 14);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("fn main() {}"));
+}
+
+#[test]
+fn streaming_status_shows_token_rate() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Streaming;
+    app.status_started_at = Some(std::time::Instant::now());
+    app.stream_started_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+    app.stream_start_tokens = 0;
+    app.completion_tokens = 200;
+
+    let mut terminal = make_terminal(90, 14);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("tok/s"), "stream rate:\n{rendered}");
+}
+
+#[test]
+fn narrow_terminal_shrinks_sidebar() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.session_sidebar = Some(crate::tui::SessionSelection::new(
+        vec![crate::session::SessionSummary {
+            id: "1700000000-ab12".to_string(),
+            title: "Wide sidebar test".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: std::path::PathBuf::from("/tmp/test"),
+            message_count: 2,
+            total_tokens: 500,
+        }],
+        "1700000000-current".to_string(),
+    ));
+
+    let mut terminal = make_terminal(100, 20);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+    let wide = buffer_to_string(terminal);
+    assert!(wide.contains("Wide sidebar test"), "wide sidebar:\n{wide}");
+
+    let narrow_width = app.transcript_area.width;
+    assert!(
+        narrow_width <= 100 - 28,
+        "sidebar should be 28 wide on narrow terminals: {}",
+        app.transcript_area.width
+    );
+
+    let mut wide = match Terminal::new(TestBackend::new(130, 20)) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    if draw_checked(&mut wide, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+    assert_eq!(
+        app.transcript_area.width,
+        130 - 36,
+        "sidebar should be 36 wide on wide terminals"
+    );
+}
+
+#[test]
+fn truncate_preview_uses_display_width_for_wide_chars() {
+    let full = "日本語のテキストです".repeat(6);
+    let preview = crate::ui::format::truncate_preview_for_test(&full, 10);
+    let width = ratatui::text::Span::raw(&preview).width();
+    assert!(width <= 10, "preview width {width} exceeds 10: {preview}");
+    assert!(preview.ends_with('…'));
 }

@@ -1,6 +1,7 @@
 //! Overlay modals (pickers, approvals, sidebar, skills, prompt viewer, autocomplete).
 
 mod approval;
+mod help;
 mod pickers;
 mod prompt;
 mod shared;
@@ -18,6 +19,7 @@ use crate::tui::SlashCommandSpec;
 use crate::ui::{badge_style, muted_style};
 
 pub(super) use approval::render_approval_modal;
+pub(super) use help::render_help_overlay;
 pub(super) use pickers::{
     render_effort_selection, render_model_selection, render_session_selection,
     render_upgrade_selection,

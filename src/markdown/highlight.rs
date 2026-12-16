@@ -4,7 +4,7 @@ use ratatui::text::Span;
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LangKind {
+pub enum LangKind {
     Diff,
     HashComment(&'static [&'static str]),
     SlashComment(&'static [&'static str]),
@@ -102,7 +102,7 @@ const GO_KEYWORDS: &[&str] = &[
 
 const JSON_KEYWORDS: &[&str] = &["true", "false", "null"];
 
-pub(super) fn classify_lang(lang: &str) -> LangKind {
+pub fn classify_lang(lang: &str) -> LangKind {
     match lang.trim().to_ascii_lowercase().as_str() {
         "diff" | "patch" => LangKind::Diff,
         "rust" | "rs" => LangKind::SlashComment(RUST_KEYWORDS),
@@ -118,7 +118,7 @@ pub(super) fn classify_lang(lang: &str) -> LangKind {
     }
 }
 
-pub(super) fn lang_badge_color(lang: &str, palette: &Palette) -> Color {
+pub fn lang_badge_color(lang: &str, palette: &Palette) -> Color {
     match lang.trim().to_ascii_lowercase().as_str() {
         "rust" | "rs" => palette.red,
         "python" | "py" | "python3" | "js" | "jsx" | "javascript" => palette.yellow,
@@ -130,7 +130,7 @@ pub(super) fn lang_badge_color(lang: &str, palette: &Palette) -> Color {
     }
 }
 
-pub(super) fn highlight_code_line_with_kind(
+pub fn highlight_code_line_with_kind(
     line: &str,
     kind: LangKind,
     palette: &Palette,
@@ -304,4 +304,25 @@ fn find_string_end(s: &str, quote: char) -> usize {
         }
     }
     s.len()
+}
+
+/// Highlight one line of free-form input that lives inside a fenced code
+/// block. Returns `None` when the line is not code (outside a fence), so the
+/// caller can fall back to plain styling.
+pub fn highlight_input_code_line(
+    line: &str,
+    lang: &str,
+    palette: &Palette,
+) -> Option<Vec<Span<'static>>> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("```") {
+        return Some(vec![Span::styled(
+            line.to_string(),
+            Style::default()
+                .fg(palette.magenta)
+                .add_modifier(Modifier::BOLD),
+        )]);
+    }
+    let kind = classify_lang(lang);
+    Some(highlight_code_line_with_kind(line, kind, palette, None))
 }

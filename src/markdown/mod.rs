@@ -13,6 +13,7 @@ use crate::theme::Palette;
 use callout::{parse_callout_header, CalloutTone};
 pub(crate) use highlight::highlight_diff_line;
 use highlight::{classify_lang, highlight_code_line_with_kind, lang_badge_color};
+pub use highlight::{highlight_input_code_line, LangKind};
 pub use icons::IconMode;
 use icons::{bullet_icon, checkbox_icon, heading_icon, lang_icon, CheckboxKind};
 use inline::parse_inline_spans;

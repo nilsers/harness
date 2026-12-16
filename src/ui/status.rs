@@ -24,15 +24,27 @@ pub(super) fn format_command_preview(cmd: &str, max_chars: usize) -> String {
     }
 }
 
-pub(super) fn append_status_lines(
-    lines: &mut Vec<Line<'static>>,
-    status: &AgentStatus,
-    started_at: Option<Instant>,
-    spinner_tick: usize,
-    live_tool_output: &VecDeque<String>,
-    live_tool_partial: &str,
-    palette: &Palette,
-) {
+/// Everything the status line needs from the app for one render pass.
+pub(super) struct StatusContext<'a> {
+    pub status: &'a AgentStatus,
+    pub started_at: Option<Instant>,
+    pub spinner_tick: usize,
+    pub live_tool_output: &'a VecDeque<String>,
+    pub live_tool_partial: &'a str,
+    pub palette: &'a Palette,
+    pub tokens_per_sec: Option<f64>,
+}
+
+pub(super) fn append_status_lines(lines: &mut Vec<Line<'static>>, ctx: StatusContext<'_>) {
+    let StatusContext {
+        status,
+        started_at,
+        spinner_tick,
+        live_tool_output,
+        live_tool_partial,
+        palette,
+        tokens_per_sec,
+    } = ctx;
     let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
     let elapsed_suffix = started_at
         .map(|t| t.elapsed().as_millis() as u64)
@@ -47,12 +59,17 @@ pub(super) fn append_status_lines(
                 .fg(palette.cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        AgentStatus::Streaming => Line::from(Span::styled(
-            format!("{spinner} Streaming...{elapsed_suffix}"),
-            Style::default()
-                .fg(palette.green)
-                .add_modifier(Modifier::BOLD),
-        )),
+        AgentStatus::Streaming => {
+            let rate_suffix = tokens_per_sec
+                .map(|rate| format!(" · {rate:.0} tok/s"))
+                .unwrap_or_default();
+            Line::from(Span::styled(
+                format!("{spinner} Streaming...{elapsed_suffix}{rate_suffix}"),
+                Style::default()
+                    .fg(palette.green)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        }
         AgentStatus::AwaitingApproval => Line::from(Span::styled(
             "? Awaiting Approval",
             Style::default()

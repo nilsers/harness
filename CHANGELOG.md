@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Help overlay with keybinding list (`?` opens it, scroll with j/k/PgUp/PgDn/Home/End) [#PENDING]
+- Input box shows char count and token estimate; estimate turns yellow above 2000 tokens [#PENDING]
+- Streaming status line shows live tok/s rate [#PENDING]
+- Toast notifications stack bottom-up (up to 4) instead of replacing each other [#PENDING]
+- Fenced code blocks in the input box get language-aware syntax highlighting [#PENDING]
+
+### Changed
+
+- Per-item expand/collapse is now a two-state override (expanded/collapsed) against the global default; hint text updated [#PENDING]
+- Sidebar width adapts to terminal size: 28 columns below 110, 36 columns at or above [#PENDING]
+- Preview truncation uses display width, so wide CJK characters no longer overflow [#PENDING]
+- Dark theme `user_bg` uses a darker blue-gray for better contrast [#PENDING]
+- Terminal resize keeps a near-bottom manual scroll pinned to the bottom [#PENDING]
+
 ## [0.26.0] – 2026-12-16
 
 ### Added
