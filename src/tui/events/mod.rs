@@ -9,18 +9,29 @@ use crate::agent::{run_turn, Agent, AgentEvent};
 use crate::llm::LlmClient;
 use crate::session::{build_session_title_prompt, TranscriptItem};
 
-use super::clipboard::CopyTarget;
-use super::commands::{apply_model_switch_to_app, handle_slash_command, matching_slash_commands};
+use super::commands::matching_slash_commands;
 use super::mention::{candidates_for, find_mention, MentionMatches};
 use super::state::{
-    AgentStatus, App, MouseClick, MouseSelection, ScrollState, SkillModalView, ToastLevel, VimMode,
+    AgentStatus, App, MouseClick, MouseSelection, SkillModalView, ToastLevel, VimMode,
 };
 
 mod agent;
+mod cancel;
+mod completions;
+mod main_key;
 mod modals;
 mod mouse;
 mod pickers;
+mod pickers_keys;
+mod rename;
 mod vim;
+
+use cancel::handle_cancel_key;
+use completions::handle_completion_keys;
+use main_key::handle_main_key;
+use pickers::handle_upgrade_selection_key;
+use pickers_keys::handle_picker_keys;
+use rename::handle_rename_keys;
 
 use mouse::classify_click;
 use vim::handle_vim_normal_key;
@@ -29,12 +40,6 @@ pub(crate) use agent::handle_agent_event;
 use agent::load_selected_session;
 use modals::{
     handle_approval_key, handle_help_modal_key, handle_search_key, handle_system_prompt_modal_key,
-    latest_collapsible_item,
-};
-use pickers::{
-    apply_session_picker_action, handle_effort_picker_key, handle_model_picker_key,
-    handle_session_picker_key, handle_skill_picker_key, handle_upgrade_selection_key,
-    SkillPickerAction,
 };
 
 pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
@@ -203,21 +208,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         && app.session_sidebar.is_none()
         && app.rename_mode.is_none()
     {
-        if let Some(handle) = active_task.take() {
-            handle.abort();
-            app.set_status(AgentStatus::Idle);
-            app.tool_started_at = None;
-            app.reasoning_started_at = None;
-            app.stream_started_at = None;
-            let agent_clone = Arc::clone(agent);
-            let tx_clone = event_tx.clone();
-            *active_task = Some(tokio::spawn(async move {
-                let mut guard = agent_clone.lock().await;
-                guard.repair_dangling_tool_calls();
-                let _ = tx_clone.send(AgentEvent::AssistantMessageDone);
-                let _ = tx_clone.send(AgentEvent::TurnFinished);
-            }));
-        }
+        handle_cancel_key(app, key, agent, event_tx, active_task).await;
         return;
     }
 
@@ -256,77 +247,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
-    if app.effort_selection.is_some() {
-        if let Some(chosen_effort) = handle_effort_picker_key(&mut app.effort_selection, key) {
-            if active_task.is_some() {
-                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
-                return;
-            }
-            agent.lock().await.set_reasoning_effort(chosen_effort);
-            app.reasoning_effort = chosen_effort;
-            app.persist_effort_pref(chosen_effort);
-            let label = chosen_effort.map(|e| e.as_str()).unwrap_or("default");
-            app.show_toast(format!("Reasoning effort: {label}"), ToastLevel::Success);
-        }
-        return;
-    }
-
-    if app.model_selection.is_some() {
-        if let Some(chosen_model) = handle_model_picker_key(&mut app.model_selection, key) {
-            if active_task.is_some() {
-                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
-                return;
-            }
-            let outcome = agent.lock().await.set_model(chosen_model.clone());
-            apply_model_switch_to_app(app, &chosen_model, outcome);
-        }
-        return;
-    }
-
-    if app.session_selection.is_some() {
-        let action = handle_session_picker_key(&mut app.session_selection, key);
-        apply_session_picker_action(app, action, agent, active_task, false).await;
-        return;
-    }
-
-    if app.session_sidebar.is_some() {
-        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('s') {
-            app.session_sidebar = None;
-            return;
-        }
-        let action = handle_session_picker_key(&mut app.session_sidebar, key);
-        apply_session_picker_action(app, action, agent, active_task, true).await;
-        return;
-    }
-
-    if app.skill_selection.is_some() {
-        let chosen = handle_skill_picker_key(&mut app.skill_selection, key);
-        match chosen {
-            SkillPickerAction::Reload => {
-                let registry = crate::skills::SkillRegistry::load(&app.workdir);
-                if let Some(ref mut sel) = app.skill_selection {
-                    sel.skills = registry.into_vec();
-                    sel.clamp_selection();
-                }
-                let count = app
-                    .skill_selection
-                    .as_ref()
-                    .map(|s| s.skills.len())
-                    .unwrap_or(0);
-                app.show_toast(format!("Reloaded {count} skill(s)"), ToastLevel::Info);
-            }
-            SkillPickerAction::Select(name) => {
-                app.skill_selection = None;
-                app.input = format!("/skills {name} ");
-                app.cursor = app.input.chars().count();
-                app.slash_selected = 0;
-                app.show_toast(
-                    format!("Skill '{name}' — add instructions or press Enter to run"),
-                    ToastLevel::Info,
-                );
-            }
-            SkillPickerAction::None => {}
-        }
+    if handle_picker_keys(app, key, agent, event_tx, active_task).await {
         return;
     }
 
@@ -335,67 +256,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
-    if let Some(session_id) = app.rename_mode.clone() {
-        match key.code {
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                app.insert_char('\n');
-            }
-            KeyCode::Enter => {
-                let new_title = app.input.trim().to_string();
-                if new_title.is_empty() {
-                    app.push_transcript(TranscriptItem::Error(
-                        "Title cannot be empty.".to_string(),
-                    ));
-                } else if let Some(ref store) = app.session_store {
-                    match store.rename(&session_id, &new_title) {
-                        Ok(()) => {
-                            if app.session.id == session_id {
-                                app.session.title = new_title.clone();
-                            }
-                            if active_task.is_none() {
-                                let snapshot = agent.lock().await.messages().to_vec();
-                                app.persist_session(snapshot);
-                            } else {
-                                app.refresh_recent_sessions();
-                            }
-                            app.show_toast(
-                                format!("Renamed session to \"{new_title}\""),
-                                ToastLevel::Success,
-                            );
-                        }
-                        Err(err) => {
-                            app.push_transcript(TranscriptItem::Error(err.to_string()));
-                        }
-                    }
-                } else {
-                    app.push_transcript(TranscriptItem::Error(
-                        "Session storage is unavailable.".to_string(),
-                    ));
-                }
-                app.rename_mode = None;
-                app.input.clear();
-                app.cursor = 0;
-                app.scroll_to_bottom();
-            }
-            KeyCode::Esc => {
-                app.rename_mode = None;
-                app.input.clear();
-                app.cursor = 0;
-            }
-            KeyCode::Backspace => app.backspace(),
-            KeyCode::Delete => app.delete_char(),
-            KeyCode::Left => app.cursor = app.cursor.saturating_sub(1),
-            KeyCode::Right => app.cursor = (app.cursor + 1).min(app.input.chars().count()),
-            KeyCode::Home => app.cursor = 0,
-            KeyCode::End => app.cursor = app.input.chars().count(),
-            KeyCode::Char(c)
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
-                app.insert_char(c);
-            }
-            _ => {}
-        }
+    if handle_rename_keys(app, key, agent, event_tx, active_task).await {
         return;
     }
 
@@ -406,293 +267,13 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         return;
     }
 
-    let slash_matches = if app.rename_mode.is_none() {
-        matching_slash_commands(&app.input)
-    } else {
-        Vec::new()
-    };
-    let mention_active = slash_matches.is_empty()
-        && app.rename_mode.is_none()
-        && find_mention(&app.input, app.cursor).is_some();
-    if mention_active {
-        match key.code {
-            KeyCode::Up | KeyCode::Down => {
-                app.mention_cache = None;
-                if let Some(mention) = refresh_mention(app) {
-                    let count = mention.candidates.len();
-                    if key.code == KeyCode::Up {
-                        app.mention_selected = if app.mention_selected == 0 {
-                            count - 1
-                        } else {
-                            app.mention_selected - 1
-                        };
-                    } else {
-                        app.mention_selected = (app.mention_selected + 1) % count;
-                    }
-                }
-                return;
-            }
-            KeyCode::Tab | KeyCode::Char(' ') => {
-                if let Some(mention) = refresh_mention(app) {
-                    let clamped = app.mention_selected.min(mention.candidates.len() - 1);
-                    let candidate = mention.candidates[clamped].clone();
-                    apply_mention_completion(app, &mention, &candidate);
-                }
-                return;
-            }
-            KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-                if let Some(mention) = refresh_mention(app) {
-                    let clamped = app.mention_selected.min(mention.candidates.len() - 1);
-                    let candidate = mention.candidates[clamped].clone();
-                    apply_mention_completion(app, &mention, &candidate);
-                }
-                return;
-            }
-            _ => {}
-        }
-    }
-    if !slash_matches.is_empty() {
-        let clamped_idx = app.slash_selected.min(slash_matches.len() - 1);
-        app.slash_selected = clamped_idx;
-        match key.code {
-            KeyCode::Tab => {
-                let spec = slash_matches[clamped_idx];
-                app.input = if spec.takes_args {
-                    format!("{} ", spec.name)
-                } else {
-                    spec.name.to_string()
-                };
-                app.cursor = app.input.chars().count();
-                app.slash_selected = 0;
-                return;
-            }
-            KeyCode::Up => {
-                app.slash_selected = if clamped_idx == 0 {
-                    slash_matches.len() - 1
-                } else {
-                    clamped_idx - 1
-                };
-                return;
-            }
-            KeyCode::Down => {
-                app.slash_selected = (clamped_idx + 1) % slash_matches.len();
-                return;
-            }
-            KeyCode::Enter => {
-                let spec = slash_matches[clamped_idx];
-                if app.input != spec.name {
-                    if spec.takes_args {
-                        app.input = format!("{} ", spec.name);
-                        app.cursor = app.input.chars().count();
-                        app.slash_selected = 0;
-                        return;
-                    }
-                    app.input = spec.name.to_string();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if key.code == KeyCode::Enter
-        && app.input.starts_with('/')
-        && is_complete_slash_command(&app.input)
-    {
-        let cmd_line = std::mem::take(&mut app.input);
-        app.cursor = 0;
-        app.slash_selected = 0;
-        handle_slash_command(app, &cmd_line, agent, event_tx, active_task).await;
+    if handle_completion_keys(app, key, agent, event_tx, active_task).await {
         return;
     }
 
-    match key.code {
-        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
-            app.insert_char('\n');
-        }
-        KeyCode::Enter => {
-            let input = std::mem::take(&mut app.input);
-            if input.trim().is_empty() {
-                app.cursor = 0;
-                return;
-            }
-            app.cursor = 0;
-            app.slash_selected = 0;
-            if active_task.is_some() || !matches!(app.status, AgentStatus::Idle) {
-                app.queued_messages.push_back(input);
-                return;
-            }
-            dispatch_user_prompt(app, input, agent, event_tx, active_task);
-        }
-        KeyCode::Esc if app.vim_mode == Some(VimMode::Insert) => {
-            app.vim_mode = Some(VimMode::Normal);
-        }
-        KeyCode::Esc => {
-            if app.input.is_empty() {
-                if let Some(queued) = app.queued_messages.pop_back() {
-                    app.cursor = queued.chars().count();
-                    app.input = queued;
-                }
-            }
-        }
-        KeyCode::BackTab => {
-            app.toggle_plan_mode();
-        }
-        KeyCode::Char('a') if key.modifiers == KeyModifiers::CONTROL => {
-            app.toggle_auto_approve();
-        }
-        KeyCode::Char('d') if key.modifiers == KeyModifiers::CONTROL => {
-            app.should_quit = true;
-        }
-        KeyCode::Char('e') if key.modifiers == KeyModifiers::CONTROL => {
-            app.expand_details = !app.expand_details;
-            app.expanded_items.clear();
-            let label = if app.expand_details {
-                "Expanded all thoughts & tool outputs"
-            } else {
-                "Collapsed thoughts & long tool outputs"
-            };
-            app.show_toast(label, ToastLevel::Info);
-        }
-        KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => {
-            if let Some(idx) = latest_collapsible_item(&app.transcript) {
-                app.toggle_item_expanded(idx);
-            } else {
-                app.show_toast("No collapsible block in transcript", ToastLevel::Info);
-            }
-        }
-        KeyCode::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
-            app.selection = None;
-            app.search.active = true;
-        }
-        KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => {
-            app.show_system_prompt_modal = !app.show_system_prompt_modal;
-            app.system_prompt_scroll = 0;
-        }
-        KeyCode::Char('?') if key.modifiers.is_empty() && app.input.is_empty() => {
-            app.show_help_modal = true;
-            app.help_scroll = 0;
-        }
-
-        KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {
-            app.toggle_session_sidebar();
-        }
-        KeyCode::Char('y') if key.modifiers == KeyModifiers::CONTROL => {
-            if let Some(sel) = app.selection.filter(|s| s.anchor != s.focus) {
-                let text = app.extract_selection_text(sel);
-                app.selection = None;
-                app.copy_text_with_label("selection", text);
-            } else {
-                app.copy_output(CopyTarget::All);
-            }
-        }
-        KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
-            app.delete_word_back();
-        }
-        KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
-            app.kill_to_start();
-        }
-        KeyCode::Char('k') if key.modifiers == KeyModifiers::CONTROL => {
-            app.kill_to_end();
-        }
-        KeyCode::Char('b') if key.modifiers == KeyModifiers::ALT => {
-            app.move_word_left();
-        }
-        KeyCode::Char('f') if key.modifiers == KeyModifiers::ALT => {
-            app.move_word_right();
-        }
-        KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL && c == 'j' => {
-            app.insert_char('\n');
-        }
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.insert_char(c);
-        }
-        KeyCode::Backspace => {
-            app.backspace();
-        }
-        KeyCode::Delete => {
-            app.delete_char();
-        }
-        KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
-            app.move_word_left();
-        }
-        KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
-            app.move_word_right();
-        }
-        KeyCode::Left => {
-            if app.cursor > 0 {
-                app.cursor -= 1;
-            }
-        }
-        KeyCode::Right => {
-            if app.cursor < app.input.chars().count() {
-                app.cursor += 1;
-            }
-        }
-        KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.scroll_to_top();
-        }
-        KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.scroll_to_bottom();
-        }
-        KeyCode::Home => {
-            if app.input.is_empty() && app.max_scroll > 0 {
-                app.scroll_to_top();
-            } else {
-                app.cursor = 0;
-            }
-        }
-        KeyCode::End => {
-            if app.input.is_empty() && matches!(app.scroll_state, ScrollState::Manual(_)) {
-                app.scroll_to_bottom();
-            } else {
-                app.cursor = app.input.chars().count();
-            }
-        }
-        KeyCode::PageUp => {
-            let step = app.half_page_lines();
-            app.scroll_up(step);
-        }
-        KeyCode::PageDown => {
-            let step = app.half_page_lines();
-            app.scroll_down(step);
-        }
-        KeyCode::Up => {
-            if app.move_cursor_vertical(-1) {
-                return;
-            }
-            if let Some(idx) = app.history_idx {
-                if idx > 0 {
-                    app.history_idx = Some(idx - 1);
-                    app.input = app.history[idx - 1].clone();
-                    app.cursor = app.input.chars().count();
-                }
-            } else if !app.history.is_empty() {
-                let last = app.history.len() - 1;
-                app.history_idx = Some(last);
-                app.input = app.history[last].clone();
-                app.cursor = app.input.chars().count();
-            }
-        }
-        KeyCode::Down => {
-            if app.move_cursor_vertical(1) {
-                return;
-            }
-            if let Some(idx) = app.history_idx {
-                if idx + 1 < app.history.len() {
-                    app.history_idx = Some(idx + 1);
-                    app.input = app.history[idx + 1].clone();
-                    app.cursor = app.input.chars().count();
-                } else {
-                    app.history_idx = None;
-                    app.input.clear();
-                    app.cursor = 0;
-                }
-            }
-        }
-        _ => {}
-    }
-    refresh_mention(app);
+    handle_main_key(app, key, agent, event_tx, active_task).await;
 }
+
 pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
     app: &mut App,
     mouse: MouseEvent,
