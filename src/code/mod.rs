@@ -16,10 +16,10 @@ use std::sync::Mutex;
 use anyhow::Result;
 
 pub use model::{
-    CodeBackend, CodeStatus, DefItem, DefResult, DefTarget, FileOutline, ImplEntry, ImplsResult,
-    LineSpan, OutlineItem, Provenance, RefFileGroup, RefOccurrence, RefRoleFilter, RefsResult,
-    RepoMap, RepoMapFile, SearchHit, SearchResult, ShowSelector, SymbolKind, SymbolSlice,
-    SyntaxCheckResult, SyntaxDiagnostic,
+    CodeBackend, CodeStatus, CustomIndexerInfo, DefItem, DefResult, DefTarget, DetectedIndexerInfo,
+    FileOutline, ImplEntry, ImplsResult, LineSpan, OutlineItem, Provenance, RefFileGroup,
+    RefOccurrence, RefRoleFilter, RefsResult, RepoMap, RepoMapFile, SearchHit, SearchResult,
+    ShowSelector, SymbolKind, SymbolSlice, SyntaxCheckResult, SyntaxDiagnostic,
 };
 pub use scip::{ScipLookup, ScipStatusInfo, ScipWorkspace};
 
@@ -193,6 +193,22 @@ impl CodeWorkspace {
             }
             None => (None, Vec::new()),
         };
+        let detected_indexers = scip::indexer::detect_indexers(&self.workdir)
+            .into_iter()
+            .map(|indexer| DetectedIndexerInfo {
+                language: indexer.language.to_string(),
+                binary: indexer.binary.to_string(),
+                available: indexer.available,
+                install_hint: indexer.install_hint.to_string(),
+            })
+            .collect();
+        let custom_indexers = scip::indexer::custom_indexers(&self.workdir)
+            .into_iter()
+            .map(|indexer| CustomIndexerInfo {
+                name: indexer.name,
+                command: indexer.command,
+            })
+            .collect();
         CodeStatus {
             workdir: self.workdir.display().to_string(),
             treesitter_languages: treesitter::bundled_language_names()
@@ -201,6 +217,8 @@ impl CodeWorkspace {
                 .collect(),
             scip: scip_summary,
             stale_documents,
+            detected_indexers,
+            custom_indexers,
         }
     }
 }
@@ -230,6 +248,13 @@ Use `harness code` for structural code navigation instead of reading whole files
 - `harness code impls <trait|type>` — implementations and type definitions.\n\
 - `harness code check <files>` — syntax diagnostics.\n",
     );
+    if !has_scip
+        && scip::indexer::detect_indexers(workdir)
+            .iter()
+            .any(|indexer| indexer.available)
+    {
+        out.push_str("\n\n- No SCIP index found, but an indexer binary is on `PATH`: run `harness code index` (pass `background: true` to the bash tool for large repos) to upgrade `[syntax-only]` to `[scip]`.");
+    }
     out.push_str(mode_line);
     out.push_str(
         "\n\

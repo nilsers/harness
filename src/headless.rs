@@ -882,7 +882,6 @@ pub fn run_code_subcommand(
     use crate::code::format as code_format;
     use crate::code::CodeWorkspace;
     use crate::config::CodeCommands;
-    use crate::tool::truncate_output;
 
     let ws = CodeWorkspace::with_options(
         workdir.to_path_buf(),
@@ -991,15 +990,51 @@ pub fn run_code_subcommand(
             }
             Err(err) => Err(format!("{err:#}")),
         },
+        CodeCommands::Index {
+            indexer,
+            timeout,
+            out,
+            list_indexers,
+        } => {
+            if *list_indexers {
+                let detected = crate::code::scip::indexer::detect_indexers(workdir);
+                let custom = crate::code::scip::indexer::custom_indexers(workdir);
+                let text = code_format::format_indexer_list(&detected, &custom);
+                return emit_code_text(&text, json, max_output_bytes);
+            }
+            let opts = crate::code::scip::indexer::IndexRunOptions {
+                indexer: indexer.clone(),
+                timeout_secs: *timeout,
+                out: out.clone(),
+            };
+            let runtime = match tokio::runtime::Runtime::new() {
+                Ok(runtime) => runtime,
+                Err(err) => return emit_code_err(&format!("{err:#}")),
+            };
+            match runtime.block_on(crate::code::scip::indexer::run_indexers(workdir, opts)) {
+                Ok(report) => {
+                    let text = code_format::format_index_run_report(&report);
+                    return emit_code_text(&text, json, max_output_bytes);
+                }
+                Err(err) => return emit_code_err(&format!("{err:#}")),
+            }
+        }
     };
     match result {
-        Ok(text) => {
-            println!("{}", truncate_output(&text, max_output_bytes));
-            0
-        }
-        Err(err) => {
-            eprintln!("code error: {err}");
-            1
-        }
+        Ok(text) => emit_code_text(&text, json, max_output_bytes),
+        Err(err) => emit_code_err(&err),
     }
+}
+
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+fn emit_code_text(text: &str, _json: bool, max_output_bytes: usize) -> i32 {
+    use crate::tool::truncate_output;
+    println!("{}", truncate_output(text, max_output_bytes));
+    0
+}
+
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+fn emit_code_err(err: &str) -> i32 {
+    eprintln!("code error: {err}");
+    1
 }

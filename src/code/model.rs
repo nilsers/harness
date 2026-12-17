@@ -179,6 +179,26 @@ pub struct CodeStatus {
     pub scip: Option<ScipStatusInfo>,
     /// Documents whose source changed since their index was built.
     pub stale_documents: Vec<String>,
+    /// Built-in indexers whose marker files match this workspace.
+    pub detected_indexers: Vec<DetectedIndexerInfo>,
+    /// Custom indexers from `.harness/scip.json`.
+    pub custom_indexers: Vec<CustomIndexerInfo>,
+}
+
+/// Summary of one detected built-in indexer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DetectedIndexerInfo {
+    pub language: String,
+    pub binary: String,
+    pub available: bool,
+    pub install_hint: String,
+}
+
+/// Summary of one custom `.harness/scip.json` indexer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CustomIndexerInfo {
+    pub name: String,
+    pub command: String,
 }
 
 /// One file entry in a repo map.

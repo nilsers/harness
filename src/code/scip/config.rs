@@ -88,9 +88,12 @@ pub enum ScipIndexEntry {
 pub struct ScipIndexerSpec {
     /// Command name, e.g. `ts SCIP index` or an absolute binary path.
     pub command: String,
-    /// Argument template; `{workdir}` expands to the workspace path.
+    /// Argument template; `{workdir}` and `{out}` expand.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Optional working directory relative to the workspace root.
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]

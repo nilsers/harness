@@ -11,7 +11,7 @@ mod tempfile_stub {
 
     impl TempDir {
         pub fn new(tag: &str) -> Self {
-            let mut path = std::env::temp_dir();
+            let mut path = base_tmp_dir();
             path.push(format!(
                 "harness-code-test-{}-{}-{}",
                 tag,
@@ -27,6 +27,10 @@ mod tempfile_stub {
             &self.path
         }
 
+        pub fn from_path(path: PathBuf) -> Self {
+            Self { path }
+        }
+
         pub fn write(&self, rel: &str, content: &str) {
             let full = self.path.join(rel);
             if let Some(parent) = full.parent() {
@@ -39,6 +43,17 @@ mod tempfile_stub {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = fs_remove(&self.path);
+        }
+    }
+
+    pub fn base_tmp_dir() -> PathBuf {
+        #[cfg(target_os = "macos")]
+        {
+            PathBuf::from("/tmp")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::env::temp_dir()
         }
     }
 
@@ -906,7 +921,7 @@ mod scip_tests {
         }
     }
 
-    fn encode_index(index: &ScipIndex) -> Vec<u8> {
+    pub(super) fn encode_index(index: &ScipIndex) -> Vec<u8> {
         let mut buf = Buf::new();
         let mut meta_buf = Buf::new();
         meta_buf
@@ -945,7 +960,7 @@ mod scip_tests {
         buf.0
     }
 
-    fn occ(
+    pub(super) fn occ(
         symbol: &str,
         roles: u32,
         start_line: u32,
@@ -979,7 +994,7 @@ mod scip_tests {
         }
     }
 
-    fn write_index(dir: &TempDir, rel: &str, index: &ScipIndex) {
+    pub(super) fn write_index(dir: &TempDir, rel: &str, index: &ScipIndex) {
         let bytes = encode_index(index);
         let full = dir.path().join(rel);
         if let Some(parent) = full.parent() {
@@ -988,7 +1003,7 @@ mod scip_tests {
         std::fs::write(full, bytes).ok();
     }
 
-    fn load_workspace_at(dir: &TempDir) -> ScipWorkspace {
+    pub(super) fn load_workspace_at(dir: &TempDir) -> ScipWorkspace {
         let discovered = match discover_index_files(dir.path(), None) {
             Ok(discovered) => discovered,
             Err(_) => panic!("discovery failed"),
@@ -1927,5 +1942,564 @@ mod phase5_tests {
         };
         assert!(config.enabled);
         assert!(!config.auto_index);
+    }
+}
+
+#[cfg(test)]
+mod phase6_tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::tempfile_stub::TempDir;
+    use crate::code::scip::config::default_cache_dir;
+    use crate::code::scip::indexer::{
+        custom_indexers, detect_indexers, run_indexers, IndexRunOptions, IndexRunReport,
+    };
+    use crate::code::scip::model::{
+        decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipOccurrence, ScipRange,
+        SymbolRoles,
+    };
+    use crate::code::CodeWorkspace;
+
+    fn unique_dir(tag: &str) -> TempDir {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = super::tempfile_stub::base_tmp_dir().join(format!(
+            "harness-phase6-{}-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            seq
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).ok();
+        TempDir::from_path(path)
+    }
+
+    fn def_occurrence(symbol: &str, line: u32) -> ScipOccurrence {
+        ScipOccurrence {
+            range: ScipRange {
+                start_line: line,
+                start_col: 0,
+                end_line: line,
+                end_col: 8,
+            },
+            symbol: symbol.to_string(),
+            roles: SymbolRoles(SymbolRoles::DEFINITION),
+            syntax_kind: 0,
+            enclosing_range: None,
+            override_ranges: Vec::new(),
+        }
+    }
+
+    fn index_bytes(symbol: &str, rel: &str, line: u32) -> Vec<u8> {
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.metadata.text_document_encoding = PositionEncoding::Utf8;
+        index.documents.push(ScipDocument {
+            relative_path: rel.to_string(),
+            occurrences: vec![def_occurrence(symbol, line)],
+            symbols: vec![],
+            language: "Rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+        });
+        encode_min_index(&index)
+    }
+
+    struct Buf(Vec<u8>);
+
+    impl Buf {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn varint(&mut self, mut value: u64) -> &mut Self {
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    self.0.push(byte);
+                    break;
+                }
+                self.0.push(byte | 0x80);
+            }
+            self
+        }
+
+        fn tag(&mut self, field: u32, wire_type: u8) -> &mut Self {
+            self.varint((u64::from(field) << 3) | u64::from(wire_type))
+        }
+
+        fn str_field(&mut self, field: u32, value: &str) -> &mut Self {
+            self.tag(field, 2);
+            self.varint(value.len() as u64);
+            self.0.extend_from_slice(value.as_bytes());
+            self
+        }
+
+        fn bytes_field(&mut self, field: u32, payload: &[u8]) -> &mut Self {
+            self.tag(field, 2);
+            self.varint(payload.len() as u64);
+            self.0.extend_from_slice(payload);
+            self
+        }
+
+        fn varint_field(&mut self, field: u32, value: u64) -> &mut Self {
+            self.tag(field, 0);
+            self.varint(value);
+            self
+        }
+
+        fn packed_i32(&mut self, field: u32, values: &[i32]) -> &mut Self {
+            let mut payload = Buf::new();
+            for value in values {
+                payload.varint(*value as u64);
+            }
+            self.bytes_field(field, &payload.0)
+        }
+    }
+
+    fn encode_min_index(index: &ScipIndex) -> Vec<u8> {
+        let mut buf = Buf::new();
+        let mut meta_buf = Buf::new();
+        meta_buf
+            .varint_field(1, u64::from(index.metadata.version))
+            .str_field(3, &index.metadata.project_root)
+            .varint_field(4, 1);
+        buf.bytes_field(1, &meta_buf.0);
+        for doc in &index.documents {
+            let mut doc_buf = Buf::new();
+            doc_buf.str_field(1, &doc.relative_path);
+            for occ in &doc.occurrences {
+                let mut occ_buf = Buf::new();
+                occ_buf.packed_i32(
+                    1,
+                    &[
+                        occ.range.start_line as i32,
+                        occ.range.start_col as i32,
+                        occ.range.end_line as i32,
+                        occ.range.end_col as i32,
+                    ],
+                );
+                occ_buf
+                    .str_field(2, &occ.symbol)
+                    .varint_field(3, occ.roles.0 as u64);
+                doc_buf.bytes_field(2, &occ_buf.0);
+            }
+            doc_buf.str_field(4, &doc.language);
+            doc_buf.varint_field(6, 1);
+            buf.bytes_field(2, &doc_buf.0);
+        }
+        buf.0
+    }
+
+    fn mock_indexer(dir: &std::path::Path, name: &str, exit_code: u32) {
+        let script = dir.join(name);
+        let body = "#!/bin/sh\n\
+dest=\"\"\n\
+prev=\"\"\n\
+last=\"\"\n\
+for arg in \"$@\"; do\n\
+  case \"$prev:\" in\n\
+    --output:|--output-file:) dest=\"$arg\" ;;\n\
+  esac\n\
+  case \"$arg\" in\n\
+    --index-output-path=*) dest=\"${arg#--index-output-path=}\" ;;\n\
+    -*) ;;\n\
+    *) last=\"$arg\" ;;\n\
+  esac\n\
+  prev=\"$arg\"\n\
+done\n\
+if [ -z \"$dest\" ]; then\n\
+  dest=\"$last\"\n\
+fi\n\
+payload=\"$HARNESS_MOCK_PAYLOAD\"\n\
+if [ -z \"$payload\" ]; then\n\
+  for cand in \"$(dirname \"$0\")/payload.scip\" \"$PWD/payload.scip\"; do\n\
+    if [ -f \"$cand\" ]; then\n\
+      payload=\"$cand\"\n\
+      break\n\
+    fi\n\
+  done\n\
+fi\n\
+if [ -n \"$dest\" ] && [ -n \"$payload\" ]; then\n\
+  cp \"$payload\" \"$dest\"\n\
+fi\n\
+echo \"mock: dest=[$dest] payload=[$payload] args=[$*]\" >&2\n\
+echo \"mock stdout\"\n\
+exit CODE\n"
+            .replace("CODE", &exit_code.to_string());
+        std::fs::write(&script, body).ok();
+        set_executable(&script);
+    }
+
+    fn set_executable(path: &std::path::Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+        }
+    }
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        match LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn with_path<T>(dir: &std::path::Path, body: impl FnOnce() -> T) -> T {
+        let _guard = env_lock();
+        let saved_path = std::env::var_os("PATH");
+        let saved_payload = std::env::var_os("HARNESS_MOCK_PAYLOAD");
+        let mut paths = vec![dir.to_path_buf()];
+        if let Some(saved_path) = &saved_path {
+            paths.extend(std::env::split_paths(saved_path));
+        }
+        match std::env::join_paths(&paths) {
+            Ok(joined) => std::env::set_var("PATH", joined),
+            Err(_) => panic!("PATH join failed"),
+        }
+        std::env::remove_var("HARNESS_MOCK_PAYLOAD");
+        let result = body();
+        match saved_path {
+            Some(saved_path) => std::env::set_var("PATH", saved_path),
+            None => std::env::remove_var("PATH"),
+        }
+        match saved_payload {
+            Some(saved_payload) => std::env::set_var("HARNESS_MOCK_PAYLOAD", saved_payload),
+            None => std::env::remove_var("HARNESS_MOCK_PAYLOAD"),
+        }
+        result
+    }
+
+    fn with_empty_path<T>(body: impl FnOnce() -> T) -> T {
+        let _guard = env_lock();
+        let saved_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", "");
+        let result = body();
+        match saved_path {
+            Some(saved_path) => std::env::set_var("PATH", saved_path),
+            None => std::env::remove_var("PATH"),
+        }
+        result
+    }
+
+    fn run(workdir: &std::path::Path, opts: IndexRunOptions) -> IndexRunReport {
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(runtime) => runtime,
+            Err(_) => panic!("tokio runtime unavailable"),
+        };
+        match runtime.block_on(run_indexers(workdir, opts)) {
+            Ok(report) => report,
+            Err(_) => panic!("run_indexers failed"),
+        }
+    }
+
+    fn tmp_files(dir: &std::path::Path) -> Vec<String> {
+        match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| name.contains(".tmp."))
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn detected_and_custom_indexer_lists_report_languages_and_hints() {
+        let dir = unique_dir("list");
+        dir.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+        dir.write("pyproject.toml", "[project]\nname = \"demo\"\n");
+        let empty_path = unique_dir("list-path");
+        let detected = {
+            let _keep = empty_path.path();
+            with_empty_path(|| detect_indexers(dir.path()))
+        };
+        assert_eq!(detected.len(), 2);
+        assert!(detected
+            .iter()
+            .any(|i| i.language == "rust" && i.binary == "rust-analyzer"));
+        assert!(detected
+            .iter()
+            .any(|i| i.language == "python" && i.binary == "scip-python"));
+        assert!(detected.iter().all(|i| !i.available));
+
+        dir.write(
+            ".harness/scip.json",
+            r#"{"indexers": [{"command": "myindexer"}]}"#,
+        );
+        let custom = custom_indexers(dir.path());
+        assert_eq!(custom.len(), 1);
+        assert_eq!(custom[0].name, "myindexer");
+
+        let list = crate::code::format::format_indexer_list(&detected, &custom);
+        assert!(list.contains("rust-analyzer"));
+        assert!(list.contains("scip-python"));
+        assert!(list.contains("myindexer"));
+        assert!(list.contains("missing"));
+
+        let report = IndexRunReport::default();
+        let text = crate::code::format::format_index_run_report(&report);
+        assert!(text.contains("no indexers matched"));
+    }
+
+    #[test]
+    fn builtin_mock_indexer_writes_valid_cache_index_atomically() {
+        let dir = unique_dir("builtin");
+        dir.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+        dir.write("src/main.rs", "fn main() {}\n");
+        let bin_dir = unique_dir("builtin-bin");
+        std::fs::write(
+            bin_dir.path().join("payload.scip"),
+            index_bytes("scheme h#./src/main.rs:main().", "src/main.rs", 0),
+        )
+        .ok();
+        mock_indexer(bin_dir.path(), "rust-analyzer", 0);
+        let hermetic = unique_dir("builtin-path");
+        let cache_dir = match default_cache_dir(dir.path()) {
+            Ok(cache) => cache,
+            Err(_) => panic!("cache dir unavailable"),
+        };
+        std::fs::create_dir_all(&cache_dir).ok();
+        std::fs::write(
+            cache_dir.join("payload.scip"),
+            index_bytes("scheme h#./src/main.rs:main().", "src/main.rs", 0),
+        )
+        .ok();
+        std::fs::copy(
+            bin_dir.path().join("rust-analyzer"),
+            hermetic.path().join("rust-analyzer"),
+        )
+        .ok();
+        set_executable(&hermetic.path().join("rust-analyzer"));
+
+        with_path(hermetic.path(), || {
+            std::env::set_var("HARNESS_MOCK_PAYLOAD", cache_dir.join("payload.scip"));
+            let report = run(
+                dir.path(),
+                IndexRunOptions {
+                    indexer: None,
+                    timeout_secs: 30,
+                    out: None,
+                },
+            );
+            assert!(report.any_success(), "report: {:?}", report.outcomes);
+            assert!(report.missing.is_empty());
+            assert_eq!(report.outcomes.len(), 1);
+            let outcome = &report.outcomes[0];
+            assert_eq!(outcome.name, "rust");
+            assert!(outcome.success);
+            let cached_path = cache_dir.join("rust.scip");
+            assert!(cached_path.is_file());
+            let bytes = match std::fs::read(&cached_path) {
+                Ok(bytes) => bytes,
+                Err(_) => panic!("cached index unreadable"),
+            };
+            match decode_index(&bytes) {
+                Ok(_) => {}
+                Err(_) => panic!("cached bytes did not decode"),
+            }
+            assert!(tmp_files(&cache_dir).is_empty());
+            let report_text = crate::code::format::format_index_run_report(&report);
+            assert!(report_text.contains("rust indexed"));
+        });
+    }
+
+    #[test]
+    fn custom_indexer_with_cwd_runs_in_subdirectory() {
+        let dir = unique_dir("custom");
+        dir.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+        dir.write("src/main.rs", "fn main() {}\n");
+        dir.write(
+            ".harness/scip.json",
+            r#"{"indexers": [{"command": "mock", "cwd": "src", "args": ["{workdir}/payload.scip"]}]}"#,
+        );
+        let bin_dir = unique_dir("custom-bin");
+        std::fs::write(
+            bin_dir.path().join("payload.scip"),
+            index_bytes("scheme h#./src/main.rs:main().", "src/main.rs", 0),
+        )
+        .ok();
+        mock_indexer(bin_dir.path(), "mock", 0);
+        let hermetic = unique_dir("custom-path");
+        std::fs::copy(bin_dir.path().join("mock"), hermetic.path().join("mock")).ok();
+        set_executable(&hermetic.path().join("mock"));
+
+        with_path(hermetic.path(), || {
+            std::env::set_var("HARNESS_MOCK_PAYLOAD", bin_dir.path().join("payload.scip"));
+            let out = dir.path().join("custom.scip");
+            let report = run(
+                dir.path(),
+                IndexRunOptions {
+                    indexer: Some("mock".to_string()),
+                    timeout_secs: 30,
+                    out: Some(out.clone()),
+                },
+            );
+            assert!(report.any_success(), "report: {:?}", report.outcomes);
+            assert!(out.is_file());
+            let bytes = match std::fs::read(&out) {
+                Ok(bytes) => bytes,
+                Err(_) => panic!("custom output unreadable"),
+            };
+            match decode_index(&bytes) {
+                Ok(_) => {}
+                Err(_) => panic!("custom output did not decode"),
+            }
+            assert!(tmp_files(dir.path()).is_empty());
+        });
+    }
+
+    #[test]
+    fn failing_mock_cleans_tmp_and_keeps_cached_index() {
+        let dir = unique_dir("fail");
+        dir.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+        dir.write("src/main.rs", "fn main() {}\n");
+        let bin_dir = unique_dir("fail-bin");
+        std::fs::write(
+            bin_dir.path().join("payload.scip"),
+            index_bytes("scheme h#./src/main.rs:main().", "src/main.rs", 0),
+        )
+        .ok();
+        mock_indexer(bin_dir.path(), "rust-analyzer", 3);
+        let hermetic = unique_dir("fail-path");
+        std::fs::copy(
+            bin_dir.path().join("rust-analyzer"),
+            hermetic.path().join("rust-analyzer"),
+        )
+        .ok();
+        set_executable(&hermetic.path().join("rust-analyzer"));
+
+        let cache_dir = match default_cache_dir(dir.path()) {
+            Ok(cache) => cache,
+            Err(_) => panic!("cache dir unavailable"),
+        };
+        std::fs::create_dir_all(&cache_dir).ok();
+        let cached_path = cache_dir.join("rust.scip");
+        let preserved = index_bytes("scheme h#./src/main.rs:preserved().", "src/main.rs", 5);
+        std::fs::write(&cached_path, &preserved).ok();
+
+        with_path(hermetic.path(), || {
+            std::env::set_var("HARNESS_MOCK_PAYLOAD", bin_dir.path().join("payload.scip"));
+            let report = run(
+                dir.path(),
+                IndexRunOptions {
+                    indexer: None,
+                    timeout_secs: 30,
+                    out: None,
+                },
+            );
+            assert!(!report.any_success());
+            assert_eq!(report.outcomes.len(), 1);
+            let message = report.outcomes[0].message.as_deref().unwrap_or("");
+            assert!(message.contains("status 3"), "message: {message}");
+            assert!(tmp_files(&cache_dir).is_empty());
+            let bytes = match std::fs::read(&cached_path) {
+                Ok(bytes) => bytes,
+                Err(_) => panic!("cached index vanished"),
+            };
+            assert_eq!(bytes, preserved, "cached index was clobbered");
+        });
+    }
+
+    #[test]
+    fn missing_binary_is_reported_as_diagnostic_not_error() {
+        let dir = unique_dir("missing");
+        dir.write("go.mod", "module demo\n");
+        let empty_path = unique_dir("missing-path");
+        let report = {
+            let _keep = empty_path.path();
+            with_empty_path(|| {
+                run(
+                    dir.path(),
+                    IndexRunOptions {
+                        indexer: None,
+                        timeout_secs: 30,
+                        out: None,
+                    },
+                )
+            })
+        };
+        assert!(!report.any_success());
+        assert!(report.outcomes.is_empty());
+        assert_eq!(report.missing.len(), 1);
+        assert_eq!(report.missing[0].language, "go");
+        assert_eq!(report.missing[0].binary, "scip-go");
+        let text = crate::code::format::format_index_run_report(&report);
+        assert!(text.contains("scip-go"));
+    }
+
+    #[test]
+    fn status_and_prompt_mention_available_indexer() {
+        let dir = unique_dir("status");
+        dir.write("package.json", "{}\n");
+        let bin_dir = unique_dir("status-bin");
+        std::fs::write(
+            bin_dir.path().join("scip-typescript"),
+            "#!/bin/sh\nexit 0\n",
+        )
+        .ok();
+        set_executable(&bin_dir.path().join("scip-typescript"));
+        let hermetic = unique_dir("status-path");
+        std::fs::copy(
+            bin_dir.path().join("scip-typescript"),
+            hermetic.path().join("scip-typescript"),
+        )
+        .ok();
+        set_executable(&hermetic.path().join("scip-typescript"));
+
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let status = ws.status();
+        assert!(!status.detected_indexers.is_empty());
+
+        with_path(hermetic.path(), || {
+            let status = ws.status();
+            let ts = status
+                .detected_indexers
+                .iter()
+                .find(|i| i.language == "typescript");
+            assert!(ts.is_some());
+            assert!(ts.map(|i| i.available) == Some(true));
+            let status_text = crate::code::format::format_status(&status);
+            assert!(status_text.contains("typescript"));
+            assert!(status_text.contains("available"));
+
+            let prompt = match ws.format_prompt_section() {
+                Some(prompt) => prompt,
+                None => panic!("prompt section unavailable"),
+            };
+            assert!(prompt.contains("harness code index"));
+            assert!(prompt.contains("background: true"));
+        });
+    }
+
+    #[test]
+    fn status_lists_indexers_even_when_binary_missing() {
+        let dir = unique_dir("status-missing");
+        dir.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+        let empty_path = unique_dir("status-missing-path");
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let status = {
+            let _keep = empty_path.path();
+            with_empty_path(|| ws.status())
+        };
+        let rust = status
+            .detected_indexers
+            .iter()
+            .find(|i| i.language == "rust");
+        assert!(rust.is_some());
+        assert!(rust.map(|i| i.available) == Some(false));
+        let status_text = crate::code::format::format_status(&status);
+        assert!(status_text.contains("rust-analyzer"));
+        assert!(status_text.contains("missing"));
     }
 }

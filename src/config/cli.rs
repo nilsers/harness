@@ -202,6 +202,21 @@ pub enum CodeCommands {
         /// Workspace-relative file paths
         files: Vec<String>,
     },
+    /// Run detected SCIP indexers and cache the produced index
+    Index {
+        /// Only run this indexer (language or binary name)
+        #[arg(long)]
+        indexer: Option<String>,
+        /// Per-indexer timeout in seconds
+        #[arg(long, default_value_t = crate::code::scip::DEFAULT_INDEX_TIMEOUT_SECS)]
+        timeout: u64,
+        /// Explicit output file (default: cache dir)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// List detected indexers without running them
+        #[arg(long, default_value_t = false)]
+        list_indexers: bool,
+    },
 }
 
 #[derive(Debug, Clone, Args)]

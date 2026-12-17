@@ -91,7 +91,7 @@ pub async fn execute_code(
     .await
 }
 
-pub(super) fn configure_sandboxed_command(cmd: &mut Command) {
+pub(crate) fn configure_sandboxed_command(cmd: &mut Command) {
     for var in sensitive_env_vars_to_scrub() {
         cmd.env_remove(var);
     }
@@ -101,7 +101,7 @@ pub(super) fn configure_sandboxed_command(cmd: &mut Command) {
     }
 }
 
-pub(super) async fn kill_process_group(child: &mut Child) {
+pub(crate) async fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         let _ = Command::new("kill")

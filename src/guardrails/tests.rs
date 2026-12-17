@@ -252,6 +252,8 @@ fn allows_readonly_harness_code_commands() {
 fn blocks_harness_code_mutations() {
     let blocked = [
         "harness code index",
+        "harness code index --list-indexers",
+        "harness code index --indexer rust",
         "harness code unknown",
         "harness code",
         "harness code map > out.txt",

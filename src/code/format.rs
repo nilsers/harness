@@ -125,6 +125,26 @@ pub fn format_status(status: &CodeStatus) -> String {
             status.stale_documents.join(", ")
         ));
     }
+    if !status.detected_indexers.is_empty() {
+        out.push_str("indexers:\n");
+        for indexer in &status.detected_indexers {
+            let state = if indexer.available {
+                "available"
+            } else {
+                "missing"
+            };
+            out.push_str(&format!(
+                "  {} (`{}`) [{state}]; install: {}\n",
+                indexer.language, indexer.binary, indexer.install_hint
+            ));
+        }
+    }
+    if !status.custom_indexers.is_empty() {
+        out.push_str("custom indexers:\n");
+        for indexer in &status.custom_indexers {
+            out.push_str(&format!("  {} (`{}`)\n", indexer.name, indexer.command));
+        }
+    }
     out
 }
 
@@ -258,6 +278,92 @@ pub fn format_impls(result: &ImplsResult) -> String {
     }
     if out.is_empty() {
         out = "no implementations found\n".to_string();
+    }
+    out
+}
+
+pub fn format_indexer_list(
+    detected: &[super::scip::indexer::DetectedIndexer],
+    custom: &[super::scip::indexer::CustomIndexer],
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    if detected.is_empty() && custom.is_empty() {
+        out.push_str("no indexers available for this workspace\n");
+        return out;
+    }
+    if !detected.is_empty() {
+        out.push_str("built-in indexers:\n");
+        for indexer in detected {
+            let status = if indexer.available {
+                "available"
+            } else {
+                "missing"
+            };
+            let _ = writeln!(
+                out,
+                "  {} ({}) [{}] {}",
+                indexer.language, indexer.binary, status, indexer.install_hint
+            );
+        }
+    }
+    if !custom.is_empty() {
+        out.push_str("custom indexers (.harness/scip.json):\n");
+        for indexer in custom {
+            let cwd = match &indexer.cwd {
+                Some(dir) => format!(" (cwd {dir})"),
+                None => String::new(),
+            };
+            let _ = writeln!(
+                out,
+                "  {} → {} {}{cwd}",
+                indexer.name,
+                indexer.command,
+                indexer.args.join(" ")
+            );
+        }
+    }
+    out.push_str(
+        "Run `harness code index` to index the workspace (add `--indexer <language>` to pick one).\n",
+    );
+    out
+}
+
+pub fn format_index_run_report(report: &super::scip::indexer::IndexRunReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for indexer in &report.missing {
+        let _ = writeln!(
+            out,
+            "skipped {} (`{}` not found on PATH; install with `{}`)\n",
+            indexer.language, indexer.binary, indexer.install_hint
+        );
+    }
+    for outcome in &report.outcomes {
+        if outcome.success {
+            let _ = writeln!(
+                out,
+                "{} indexed → {}\n",
+                outcome.name,
+                outcome
+                    .output
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            );
+        } else {
+            let message = outcome
+                .message
+                .as_deref()
+                .unwrap_or("indexer failed without a message");
+            let _ = writeln!(out, "{} failed: {}\n", outcome.name, message);
+        }
+    }
+    if report.missing.is_empty() && report.outcomes.is_empty() {
+        out.push_str("no indexers matched\n");
+    }
+    if !report.any_success() {
+        out.push_str("no SCIP index was produced\n");
     }
     out
 }
