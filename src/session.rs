@@ -360,6 +360,47 @@ pub fn format_hhmm(unix_secs: u64) -> String {
     format!("{hours:02}:{minutes:02} UTC")
 }
 
+pub fn format_date(unix_secs: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut days = (unix_secs / 86_400) as i64;
+    let mut year = 1970i64;
+    loop {
+        let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let days_in_year = if is_leap { 366 } else { 365 };
+        if days < days_in_year {
+            break;
+        }
+        days -= days_in_year;
+        year += 1;
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let month_days = [
+        31,
+        if is_leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 0usize;
+    for (i, &len) in month_days.iter().enumerate() {
+        if days < len as i64 {
+            month = i;
+            break;
+        }
+        days -= len as i64;
+    }
+    format!("{} {:02} {}", MONTHS[month], days + 1, year)
+}
+
 fn generate_session_id(now_secs: u64) -> String {
     let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -387,6 +428,15 @@ pub fn format_relative_age(updated_at: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_date_renders_utc_dates() {
+        assert_eq!(format_date(0), "Jan 01 1970");
+        assert_eq!(format_date(1_700_000_000), "Nov 14 2023");
+        assert_eq!(format_date(951_696_000), "Feb 28 2000");
+        assert_eq!(format_date(951_782_400), "Feb 29 2000");
+        assert_eq!(format_date(1_737_072_000), "Jan 17 2025");
+    }
 
     #[test]
     fn saves_loads_and_lists_sessions_newest_first() {

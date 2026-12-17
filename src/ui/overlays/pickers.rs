@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::session::{format_relative_age, Session};
+use crate::session::{format_date, Session};
 use crate::theme::Palette;
 use crate::tui::{
     EffortSelection, ModelSelection, SessionSelection, UpgradeSelection, EFFORT_OPTIONS,
@@ -322,21 +322,14 @@ pub(in crate::ui) fn render_session_selection(
                 Style::default()
             };
 
-            let age = format_relative_age(summary.updated_at);
+            let date = format_date(summary.updated_at);
             let short_id = summary.id.rsplit('-').next().unwrap_or(&summary.id);
             let title = if summary.title == Session::DEFAULT_TITLE {
                 "(no title)".to_string()
             } else {
                 summary.title.clone()
             };
-            let line = if sections[1].width >= 60 {
-                format!(
-                    "{marker} {short_id}  ({age}, {} msgs, {})  {}",
-                    summary.message_count, summary.model, title
-                )
-            } else {
-                format!("{marker} {short_id}  {title} ({age})")
-            };
+            let line = format!("{marker} {short_id}  {date}  {title}");
             lines.push(Line::from(Span::styled(line, style)));
         }
     }
