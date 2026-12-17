@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Workspace navigation: `.gitignore`-aware file enumeration, ranked repo map, definition search, cross-file reference lookup, and bidirectional structural impl/inheritance queries across all bundled grammars [36eb178]
+
 ## [1.1.0] – 2026-12-17
 
 ### Added
