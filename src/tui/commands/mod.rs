@@ -119,14 +119,14 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         name: "/jobs",
-        args: "[list|kill <id>]",
-        description: "List or kill background jobs",
+        args: "[list|log <id>|kill <id>]",
+        description: "List, inspect logs, or kill background jobs",
         takes_args: true,
     },
     SlashCommandSpec {
         name: "/debug",
-        args: "[on|off|<path>]",
-        description: "Toggle verbose debug logging to a file",
+        args: "[on|off|status|<path>]",
+        description: "Toggle verbose debug logging (~/.harness/logs/)",
         takes_args: true,
     },
     SlashCommandSpec {
@@ -197,8 +197,8 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         name: "/diff",
-        args: "[path]",
-        description: "Show changes since the last checkpoint",
+        args: "[turns] [path]",
+        description: "Show changes since the last checkpoint (or N turns ago)",
         takes_args: true,
     },
     SlashCommandSpec {

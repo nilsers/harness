@@ -59,6 +59,9 @@ pub fn enable(custom_path: Option<PathBuf>) -> Result<PathBuf> {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
                 .with_context(|| format!("Failed to create debug log dir {}", parent.display()))?;
+            if custom_path.is_none() {
+                prune_old_logs(parent, 20);
+            }
         }
     }
     let file = OpenOptions::new()
@@ -161,6 +164,35 @@ fn format_epoch_utc(secs: u64, millis: u32) -> String {
     let y = if m <= 2 { y + 1 } else { y };
 
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
+}
+
+fn prune_old_logs(dir: &std::path::Path, keep_newest: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut logs: Vec<(SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.starts_with("debug-") || !name_str.ends_with(".log") {
+                return None;
+            }
+            let modified = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(UNIX_EPOCH);
+            Some((modified, e.path()))
+        })
+        .collect();
+    if logs.len() <= keep_newest {
+        return;
+    }
+    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in logs.into_iter().skip(keep_newest) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]

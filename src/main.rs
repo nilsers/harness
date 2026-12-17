@@ -149,6 +149,49 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(SubCommand::Sessions(ref sessions_args)) = config.command {
+        let store = SessionStore::global()?;
+        match sessions_args.command {
+            None | Some(harness::config::SessionsCommands::List) => {
+                let list = store.list()?;
+                if list.is_empty() {
+                    println!("No saved sessions in ~/.harness/sessions.");
+                } else {
+                    for s in list {
+                        let age = format_relative_age(s.updated_at);
+                        println!(
+                            "{}  ({age}, {} msgs, {})  {}",
+                            s.id, s.message_count, s.model, s.title
+                        );
+                    }
+                }
+            }
+            Some(harness::config::SessionsCommands::Rename { ref id, ref title }) => {
+                match store.rename(id, title) {
+                    Ok(()) => println!("Session '{id}' renamed to '{title}'."),
+                    Err(err) => {
+                        eprintln!("Failed to rename session: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Some(harness::config::SessionsCommands::Delete { ref id }) => match store.load(id) {
+                Ok(session) => match store.delete(&session.id) {
+                    Ok(()) => println!("Deleted session '{}'.", session.id),
+                    Err(err) => {
+                        eprintln!("Failed to delete session: {err}");
+                        std::process::exit(1);
+                    }
+                },
+                Err(err) => {
+                    eprintln!("Failed to find session '{id}': {err}");
+                    std::process::exit(1);
+                }
+            },
+        }
+        return Ok(());
+    }
+
     let session_store = SessionStore::global().ok();
 
     if config.sessions {
@@ -173,7 +216,7 @@ async fn main() -> Result<()> {
         let parts: Vec<&str> = rename_spec.splitn(2, ' ').collect();
         if parts.len() != 2 {
             eprintln!("Usage: harness --rename '<session_id_or_prefix> <new title>'");
-            return Ok(());
+            std::process::exit(2);
         }
         let (id_or_prefix, new_title) = (parts[0], parts[1]);
         match store.rename(id_or_prefix, new_title) {
@@ -182,7 +225,7 @@ async fn main() -> Result<()> {
             }
             Err(err) => {
                 eprintln!("Failed to rename session: {}", err);
-                return Ok(());
+                std::process::exit(1);
             }
         }
         return Ok(());
@@ -325,6 +368,7 @@ async fn main() -> Result<()> {
                 compact_message_count: config.compact_message_count,
                 initial_session: initial_session.clone(),
                 session_store: session_store.clone(),
+                json_output: config.json,
             },
         )
         .await;

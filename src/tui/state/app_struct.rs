@@ -137,4 +137,5 @@ pub struct App {
     pub upgrade_rx:
         Option<tokio::sync::oneshot::Receiver<anyhow::Result<crate::upgrade::UpgradeOutcome>>>,
     pub model_list_rx: Option<tokio::sync::oneshot::Receiver<ModelListResult>>,
+    pub title_rx: Option<tokio::sync::oneshot::Receiver<(String, String)>>,
 }

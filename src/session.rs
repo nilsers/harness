@@ -286,10 +286,12 @@ impl SessionStore {
         if summaries.is_empty() {
             return Err(anyhow!("No saved sessions found."));
         }
-        let chosen = summaries
-            .iter()
-            .find(|s| s.workdir == workdir)
-            .unwrap_or(&summaries[0]);
+        let Some(chosen) = summaries.iter().find(|s| s.workdir == workdir) else {
+            return Err(anyhow!(
+                "No saved sessions found for {}.",
+                workdir.display()
+            ));
+        };
         read_session_file(&self.session_path(&chosen.id))
     }
 
@@ -355,7 +357,7 @@ pub fn format_hhmm(unix_secs: u64) -> String {
     let secs_in_day = unix_secs % 86_400;
     let hours = secs_in_day / 3_600;
     let minutes = (secs_in_day % 3_600) / 60;
-    format!("{hours:02}:{minutes:02}")
+    format!("{hours:02}:{minutes:02} UTC")
 }
 
 fn generate_session_id(now_secs: u64) -> String {

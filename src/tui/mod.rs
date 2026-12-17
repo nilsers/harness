@@ -390,6 +390,24 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                     needs_redraw = true;
                 }
             }
+            maybe_title = async {
+                match app.title_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                app.title_rx = None;
+                if let Ok((sid, title)) = maybe_title {
+                    if app.session.id == sid
+                        && app.session.title_source != crate::session::TitleSource::Manual
+                    {
+                        app.session.title = title;
+                        app.session.title_source = crate::session::TitleSource::Generated;
+                        app.refresh_recent_sessions();
+                        needs_redraw = true;
+                    }
+                }
+            }
             maybe_models = async {
                 match app.model_list_rx.as_mut() {
                     Some(rx) => rx.await,

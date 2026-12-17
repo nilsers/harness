@@ -101,6 +101,7 @@ pub(super) async fn new_cmd<C: LlmClient + 'static>(
     app.completion_tokens = 0;
     app.total_tokens = 0;
     app.context_tokens = 0;
+    app.session_cost = 0.0;
     app.refresh_recent_sessions();
     app.push_transcript(TranscriptItem::System(format!(
         "Started new session {}.",
@@ -153,6 +154,8 @@ pub(super) async fn clear_cmd<C: LlmClient + 'static>(
     app.completion_tokens = 0;
     app.total_tokens = 0;
     app.context_tokens = 0;
+    app.session_cost = 0.0;
+    app.session_dirty = true;
     app.scroll_to_bottom();
     app.push_transcript(TranscriptItem::System("Conversation cleared.".to_string()));
 }
@@ -247,18 +250,31 @@ pub(super) fn diff_cmd(app: &mut App, rest: &str) {
         return;
     };
     let checkpoints = store.checkpoints();
-    let Some(last) = checkpoints.last() else {
+    if checkpoints.is_empty() {
         app.push_transcript(TranscriptItem::Error(
             "No checkpoints recorded yet.".to_string(),
         ));
         app.scroll_to_bottom();
         return;
+    }
+    let trimmed = rest.trim();
+    let (turns_back, path_arg) = if trimmed.is_empty() {
+        (1usize, None)
+    } else {
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let first = parts.next().unwrap_or("");
+        if let Ok(n) = first.parse::<usize>() {
+            let p = parts.next().map(str::trim).filter(|s| !s.is_empty());
+            (n.max(1), p)
+        } else {
+            (1usize, Some(trimmed))
+        }
     };
-    let path = rest.trim();
-    let path_arg = if path.is_empty() { None } else { Some(path) };
-    match store.diff_since(&last.commit, path_arg) {
+    let idx = checkpoints.len().saturating_sub(turns_back);
+    let target_cp = &checkpoints[idx];
+    match store.diff_since(&target_cp.commit, path_arg) {
         Ok(diff) => {
-            let mut msg = format!("Changes since checkpoint \"{}\":\n", last.label);
+            let mut msg = format!("Changes since checkpoint \"{}\":\n", target_cp.label);
             if diff.changes.is_empty() {
                 msg.push_str("  (no changes)");
             } else {

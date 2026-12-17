@@ -22,6 +22,111 @@ pub struct HeadlessGoalConfig<'a> {
     pub compact_message_count: usize,
     pub initial_session: Option<Session>,
     pub session_store: Option<SessionStore>,
+    pub json_output: bool,
+}
+
+#[allow(clippy::print_stdout)]
+fn emit_json_event(ev: &AgentEvent) {
+    let payload = match ev {
+        AgentEvent::GoalStarted {
+            objective,
+            max_iterations,
+        } => serde_json::json!({
+            "type": "goal_started",
+            "objective": objective,
+            "max_iterations": max_iterations.map(|m| m.get()),
+        }),
+        AgentEvent::GoalIteration {
+            iteration,
+            max_iterations,
+        } => serde_json::json!({
+            "type": "goal_iteration",
+            "iteration": iteration,
+            "max_iterations": max_iterations.map(|m| m.get()),
+        }),
+        AgentEvent::GoalCompacting => serde_json::json!({ "type": "goal_compacting" }),
+        AgentEvent::ContextCompacted { before, after } => serde_json::json!({
+            "type": "context_compacted",
+            "before": before,
+            "after": after,
+        }),
+        AgentEvent::GoalVerifying => serde_json::json!({ "type": "goal_verifying" }),
+        AgentEvent::AssistantDelta(delta) => serde_json::json!({
+            "type": "assistant_delta",
+            "delta": delta,
+        }),
+        AgentEvent::AssistantMessage(text) => serde_json::json!({
+            "type": "assistant_message",
+            "text": text,
+        }),
+        AgentEvent::AssistantMessageDone => serde_json::json!({ "type": "assistant_message_done" }),
+        AgentEvent::Executing { kind, command } => serde_json::json!({
+            "type": "executing",
+            "tool": kind.display_name(),
+            "command": command,
+        }),
+        AgentEvent::ToolResult {
+            kind,
+            output,
+            summary,
+            ..
+        } => serde_json::json!({
+            "type": "tool_result",
+            "tool": kind.display_name(),
+            "exit_code": output.exit_code,
+            "timed_out": output.timed_out,
+            "stdout": output.stdout,
+            "stderr": output.stderr,
+            "summary": summary,
+        }),
+        AgentEvent::ToolDeclined { kind, .. } => serde_json::json!({
+            "type": "tool_declined",
+            "tool": kind.display_name(),
+        }),
+        AgentEvent::ToolBlockedInPlanMode {
+            kind,
+            command,
+            reason,
+        } => serde_json::json!({
+            "type": "tool_blocked_plan",
+            "tool": kind.display_name(),
+            "command": command,
+            "reason": reason,
+        }),
+        AgentEvent::GoalCompleted(summary) => serde_json::json!({
+            "type": "goal_completed",
+            "summary": summary,
+        }),
+        AgentEvent::GoalBlocked(reason) => serde_json::json!({
+            "type": "goal_blocked",
+            "reason": reason,
+        }),
+        AgentEvent::Error(err) => serde_json::json!({
+            "type": "error",
+            "error": err,
+        }),
+        AgentEvent::Checkpoint {
+            turn_idx,
+            context_tokens,
+        } => serde_json::json!({
+            "type": "checkpoint",
+            "turn_idx": turn_idx,
+            "context_tokens": context_tokens,
+        }),
+        AgentEvent::JobFinished {
+            id,
+            exit_code,
+            command,
+        } => serde_json::json!({
+            "type": "job_finished",
+            "id": id,
+            "exit_code": exit_code,
+            "command": command,
+        }),
+        AgentEvent::TurnFinished => serde_json::json!({ "type": "turn_finished" }),
+        _ => return,
+    };
+    println!("{payload}");
 }
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
@@ -37,6 +142,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         compact_message_count,
         initial_session,
         session_store,
+        json_output,
     } = config;
     let snapshot = agent.messages_snapshot();
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -44,7 +150,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
     let verify = verify_code.map(str::to_string);
     let mut herdr = HerdrReporter::from_env();
     herdr.report(HerdrSnapshot::state_only(HerdrState::Working));
-    let mut osc_status = if io::stdout().is_terminal() {
+    let mut osc_status = if !json_output && io::stdout().is_terminal() {
         Osc7501Reporter::enabled()
     } else {
         Osc7501Reporter::disabled()
@@ -68,14 +174,80 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
     });
 
     let mut streamed_any = false;
-    while let Some(ev) = rx.recv().await {
+    let mut stdout_needs_newline = false;
+    let mut interrupted = false;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+
+    loop {
+        let ev = tokio::select! {
+            biased;
+            _ = &mut ctrl_c => {
+                interrupted = true;
+                handle.abort();
+                break;
+            }
+            maybe_ev = rx.recv() => match maybe_ev {
+                Some(ev) => ev,
+                None => break,
+            }
+        };
+
+        if json_output {
+            match ev {
+                AgentEvent::RequestApproval {
+                    kind,
+                    command,
+                    reply,
+                    ..
+                } => {
+                    let payload = serde_json::json!({
+                        "type": "approval_declined_non_interactive",
+                        "tool": kind.display_name(),
+                        "command": command,
+                        "error": "Approval required in non-interactive/JSON mode; pass --yolo or remove --confirm.",
+                    });
+                    println!("{payload}");
+                    let _ = reply.send(ApprovalDecision::Decline);
+                }
+                AgentEvent::Checkpoint {
+                    turn_idx,
+                    context_tokens,
+                } => {
+                    emit_json_event(&AgentEvent::Checkpoint {
+                        turn_idx,
+                        context_tokens,
+                    });
+                    save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
+                }
+                AgentEvent::TurnFinished => {
+                    emit_json_event(&AgentEvent::TurnFinished);
+                    break;
+                }
+                other => {
+                    emit_json_event(&other);
+                }
+            }
+            continue;
+        }
+
         match ev {
             AgentEvent::GoalStarted {
                 objective,
                 max_iterations,
             } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 let label = max_iterations
-                    .map(|m| format!("max {m} iterations"))
+                    .map(|m| {
+                        if m.get() == 1 {
+                            "max 1 iteration".to_string()
+                        } else {
+                            format!("max {m} iterations")
+                        }
+                    })
                     .unwrap_or_else(|| "unlimited iterations".to_string());
                 println!("[goal] Starting ({label}): {objective}");
             }
@@ -83,6 +255,10 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 iteration,
                 max_iterations,
             } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 let iter_label = match max_iterations {
                     Some(max) => format!("{iteration}/{max}"),
                     None => format!("{iteration}"),
@@ -90,26 +266,46 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 println!("\n[goal] === Iteration {iter_label} ===");
             }
             AgentEvent::GoalCompacting => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("[goal] Compacting conversation history...");
             }
             AgentEvent::ContextCompacted { before, after } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("[context] Compacted {before} messages into {after}.");
             }
             AgentEvent::GoalVerifying => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("[goal] Running verification check...");
             }
             AgentEvent::AssistantDelta(delta) => {
                 print!("{delta}");
                 let _ = io::stdout().flush();
                 streamed_any = true;
+                stdout_needs_newline = !delta.ends_with('\n');
             }
             AgentEvent::AssistantMessageDone => {
                 if streamed_any {
-                    println!();
+                    if stdout_needs_newline {
+                        println!();
+                        stdout_needs_newline = false;
+                    }
                     streamed_any = false;
                 }
             }
             AgentEvent::AssistantMessage(text) => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("{text}");
             }
             AgentEvent::RequestApproval {
@@ -120,6 +316,18 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 background,
                 reply,
             } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
+                if !io::stdin().is_terminal() {
+                    eprintln!(
+                        "[{}] Approval required in non-interactive mode (declining). Pass --yolo or remove --confirm.",
+                        kind.display_name()
+                    );
+                    let _ = reply.send(ApprovalDecision::Decline);
+                    continue;
+                }
                 if let Some(warn) = warning {
                     println!("\n[HIGH RISK] {warn}");
                 }
@@ -143,21 +351,36 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 );
                 print!("Approve? [y/N/a(ll)]: ");
                 let _ = io::stdout().flush();
-                let mut line = String::new();
-                let decision = if io::stdin().read_line(&mut line).is_ok() {
-                    match line.trim().to_ascii_lowercase().as_str() {
+                let wait_dur = std::time::Duration::from_secs(timeout_secs.max(1));
+                let read_res = tokio::time::timeout(
+                    wait_dur,
+                    tokio::task::spawn_blocking(|| {
+                        let mut line = String::new();
+                        io::stdin().read_line(&mut line).map(|_| line)
+                    }),
+                )
+                .await;
+                let decision = match read_res {
+                    Ok(Ok(Ok(line))) => match line.trim().to_ascii_lowercase().as_str() {
                         "y" | "yes" => ApprovalDecision::Approve,
                         "a" | "all" => ApprovalDecision::ApproveAll,
                         _ => ApprovalDecision::Decline,
+                    },
+                    Err(_) => {
+                        eprintln!("\n[approval] Timed out after {timeout_secs}s; declining.");
+                        ApprovalDecision::Decline
                     }
-                } else {
-                    ApprovalDecision::Decline
+                    _ => ApprovalDecision::Decline,
                 };
                 herdr.report(HerdrSnapshot::state_only(HerdrState::Working));
                 osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
                 let _ = reply.send(decision);
             }
             AgentEvent::Executing { kind, command } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 let first_line = command.lines().next().unwrap_or("");
                 println!("[{}] {first_line}", kind.display_name());
             }
@@ -167,6 +390,10 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 summary,
                 ..
             } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 let status = if output.timed_out {
                     "TIMED OUT".to_string()
                 } else {
@@ -184,13 +411,20 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 } else {
                     if !output.stdout.is_empty() {
                         print!("{}", output.stdout);
+                        let _ = io::stdout().flush();
+                        stdout_needs_newline = !output.stdout.ends_with('\n');
                     }
                     if !output.stderr.is_empty() {
                         eprint!("{}", output.stderr);
+                        let _ = io::stderr().flush();
                     }
                 }
             }
             AgentEvent::ToolDeclined { kind, .. } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("[{}] Declined by user.", kind.display_name());
             }
             AgentEvent::ToolBlockedInPlanMode {
@@ -198,22 +432,42 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 command,
                 reason,
             } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("[{}] BLOCKED (PLAN): {reason}", kind.display_name());
                 println!("  Command: {command}");
             }
             AgentEvent::GoalCompleted(summary) => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("\n[goal] COMPLETED: {summary}");
             }
             AgentEvent::GoalBlocked(reason) => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 eprintln!("\n[goal] BLOCKED: {reason}");
             }
             AgentEvent::Error(err) => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 eprintln!("[error] {err}");
             }
             AgentEvent::Checkpoint {
                 turn_idx,
                 context_tokens,
             } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 println!("[checkpoint] turn {turn_idx}, context ~{context_tokens} tokens");
                 save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
             }
@@ -222,6 +476,10 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 exit_code,
                 command,
             } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
                 let code = exit_code
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "signal".to_string());
@@ -242,6 +500,18 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::UpgradeAvailable { .. }
             | AgentEvent::ProgressNudge { .. } => {}
         }
+    }
+
+    if interrupted {
+        if !json_output {
+            eprintln!("\n[goal] Interrupted (SIGINT); saving checkpoint.");
+        } else {
+            println!("{}", serde_json::json!({ "type": "interrupted" }));
+        }
+        save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
+        osc_status.clear(&mut io::stdout());
+        herdr.release().await;
+        return 130;
     }
 
     maybe_generate_headless_title(

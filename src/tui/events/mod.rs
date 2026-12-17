@@ -458,6 +458,8 @@ pub(crate) fn maybe_generate_session_title<C: LlmClient + 'static>(
     let agent_clone = Arc::clone(agent);
     let store = app.session_store.clone();
     let session_id = app.session.id.clone();
+    let (title_tx, title_rx) = tokio::sync::oneshot::channel();
+    app.title_rx = Some(title_rx);
     tokio::spawn(async move {
         let Some(raw) = ({
             let guard = agent_clone.lock().await;
@@ -481,6 +483,7 @@ pub(crate) fn maybe_generate_session_title<C: LlmClient + 'static>(
                         "session.title",
                         &format!("generated title '{title}' for session {session_id}"),
                     );
+                    let _ = title_tx.send((session_id, title));
                 }
             }
         }

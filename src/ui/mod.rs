@@ -394,6 +394,16 @@ fn render_topbar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         };
         spans.push(Span::styled(format!(" -- {label} -- "), badge_style(color)));
     }
+    let title = app.session.title.trim();
+    if !title.is_empty() && title != crate::session::Session::DEFAULT_TITLE {
+        let used_w = spans_width(&spans);
+        let avail = (area.width as usize).saturating_sub(used_w + 3);
+        if avail >= 8 {
+            let shown = format::truncate_preview(title, avail);
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(shown, muted_style()));
+        }
+    }
     frame.render_widget(Paragraph::new(Line::from(std::mem::take(&mut spans))), area);
 }
 
@@ -410,23 +420,20 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         .as_deref()
         .map(|b| format!(" ({b})"))
         .unwrap_or_default();
-    let left_line1 = format!(" {short_wd}{branch_part}");
-
-    let mut line1_spans: Vec<Span<'static>> = vec![Span::styled(left_line1, muted_style())];
-    if app.active_jobs > 0 {
-        line1_spans.push(Span::styled(
+    let jobs_span = (app.active_jobs > 0).then(|| {
+        Span::styled(
             format!(
                 " {} job{} ",
                 app.active_jobs,
                 if app.active_jobs == 1 { "" } else { "s" }
             ),
             badge_style(palette.green),
-        ));
-    }
-    if let Some(ref goal) = app.active_goal {
+        )
+    });
+    let goal_span = app.active_goal.as_ref().map(|goal| {
         let preview_cap = if total_w >= 90 { 28 } else { 14 };
         let preview: String = goal.objective.chars().take(preview_cap).collect();
-        let goal_span = Span::styled(
+        Span::styled(
             format!(
                 " GOAL {}{}: {} ",
                 goal.iteration,
@@ -436,16 +443,33 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
                 preview
             ),
             badge_style(palette.yellow),
-        );
+        )
+    });
+    let reserved = jobs_span.as_ref().map(|s| s.width() + 1).unwrap_or(0)
+        + goal_span.as_ref().map(|s| s.width() + 2).unwrap_or(0);
+    let left_raw = format!("{short_wd}{branch_part}");
+    let left_budget = total_w.saturating_sub(reserved + 2);
+    let left_line1 = if left_budget >= 6 {
+        format!(" {}", format::truncate_preview(&left_raw, left_budget))
+    } else {
+        format!(" {left_raw}")
+    };
+
+    let mut line1_spans: Vec<Span<'static>> = vec![Span::styled(left_line1, muted_style())];
+    if let Some(js) = jobs_span {
+        line1_spans.push(Span::raw(" "));
+        line1_spans.push(js);
+    }
+    if let Some(gs) = goal_span {
         let left_w = spans_width(&line1_spans);
-        let right_w = goal_span.width();
+        let right_w = gs.width();
         let gap = total_w.saturating_sub(left_w + right_w + 1);
         if gap > 0 {
             line1_spans.push(Span::raw(" ".repeat(gap)));
         } else {
             line1_spans.push(Span::raw(" "));
         }
-        line1_spans.push(goal_span);
+        line1_spans.push(gs);
     }
     frame.render_widget(Paragraph::new(Line::from(line1_spans)), rows[0]);
 

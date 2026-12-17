@@ -41,6 +41,12 @@ pub(super) async fn plan_cmd<C: LlmClient + 'static>(
             return;
         }
         app.enter_plan_mode();
+        app.turn_count += 1;
+        app.turn_started_at = Some(std::time::Instant::now());
+        if let Some(ref mut store) = app.snapshots {
+            let label: String = format!("/plan {rest}").chars().take(200).collect();
+            store.checkpoint_turn(&label);
+        }
         app.push_transcript(TranscriptItem::User(format!("/plan {rest}")));
         app.scroll_to_bottom();
         app.set_status(AgentStatus::Thinking);
@@ -81,6 +87,15 @@ pub(super) async fn execute_cmd<C: LlmClient + 'static>(
     };
     let prompt = crate::plan::build_execute_plan_prompt(notes.as_deref());
     app.exit_plan_mode();
+    app.turn_count += 1;
+    app.turn_started_at = Some(std::time::Instant::now());
+    if let Some(ref mut store) = app.snapshots {
+        let label: String = format!("/execute {}", rest.trim())
+            .chars()
+            .take(200)
+            .collect();
+        store.checkpoint_turn(&label);
+    }
     app.push_transcript(TranscriptItem::User(format!("/execute {}", rest.trim())));
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
@@ -123,6 +138,12 @@ pub(super) async fn goal_cmd<C: LlmClient + 'static>(
         app.request_title_generation();
     }
     app.session_dirty = true;
+    app.turn_count += 1;
+    app.turn_started_at = Some(std::time::Instant::now());
+    if let Some(ref mut store) = app.snapshots {
+        let label: String = format!("/goal {objective}").chars().take(200).collect();
+        store.checkpoint_turn(&label);
+    }
     app.push_transcript(TranscriptItem::User(format!("/goal {objective}")));
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
@@ -476,8 +497,14 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
         app.request_title_generation();
     }
     app.session_dirty = true;
+    app.turn_count += 1;
+    app.turn_started_at = Some(std::time::Instant::now());
+    if let Some(ref mut store) = app.snapshots {
+        let label: String = original_input.chars().take(200).collect();
+        store.checkpoint_turn(&label);
+    }
 
-    app.push_transcript(TranscriptItem::User(format!("/skills {}", skill_name)));
+    app.push_transcript(TranscriptItem::User(original_input));
     app.push_transcript(TranscriptItem::System(format!(
         "Invoked skill '{}' [{}] ({})",
         skill.name, scope_label, path_display

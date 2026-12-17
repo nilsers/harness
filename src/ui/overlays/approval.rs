@@ -104,19 +104,32 @@ pub(in crate::ui) fn render_approval_modal(
         render_vertical_scrollbar(frame, sections[0], max_scroll, clamped_scroll as usize);
     }
 
-    let approve_label = if warning.is_some() {
-        " [y] Approve "
-    } else {
-        " [y/Enter] Approve "
+    let narrow = sections[1].width < 52;
+    let approve_label = match (warning.is_some(), narrow) {
+        (true, true) => " [y] OK ",
+        (true, false) => " [y] Approve ",
+        (false, true) => " [y/↵] OK ",
+        (false, false) => " [y/Enter] Approve ",
     };
+    let decline_label = if narrow {
+        " [n] No "
+    } else {
+        " [n/Esc] Decline "
+    };
+    let all_label = if narrow {
+        " [a] All "
+    } else {
+        " [a] Approve All "
+    };
+    let sep = if narrow { " " } else { "  " };
     let actions = vec![
         Line::raw(""),
         Line::from(vec![
             Span::styled(approve_label, badge_style(palette.green)),
-            Span::raw("  "),
-            Span::styled(" [n/Esc] Decline ", badge_style(palette.red)),
-            Span::raw("  "),
-            Span::styled(" [a] Approve All ", badge_style(palette.cyan)),
+            Span::raw(sep),
+            Span::styled(decline_label, badge_style(palette.red)),
+            Span::raw(sep),
+            Span::styled(all_label, badge_style(palette.cyan)),
         ]),
     ];
     frame.render_widget(Paragraph::new(actions), sections[1]);

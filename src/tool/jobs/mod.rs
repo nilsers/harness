@@ -5,7 +5,8 @@ pub mod meta;
 pub mod registry;
 
 pub use job_log::{
-    format_list, job_log_len, kill_job_in, poll_job_log, run_job_command, DEFAULT_JOB_TIMEOUT_SECS,
+    format_list, job_log_len, kill_job_in, poll_job_log, read_job_log_in, run_job_command,
+    DEFAULT_JOB_TIMEOUT_SECS,
 };
 pub use meta::{
     jobs_dir, list_jobs_in, refresh_job_meta, refresh_job_meta_settled, JobCommand, JobState,

@@ -64,14 +64,41 @@ impl FromStr for ReasoningEffort {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum SubCommand {
+    /// Run a configured component or script from .harness/components.json or .harness/bin/
     Run(RunArgs),
     /// Inspect and control background jobs started with bash `background: true`
     Jobs(JobsArgs),
+    /// Manage saved sessions (`list`, `rename`, `delete`)
+    Sessions(SessionsArgs),
     /// Check for and install the latest harness release from GitHub
     #[command(visible_alias = "update")]
     Upgrade(UpgradeArgs),
-    /// Manage MCP servers and OAuth credentials (`list`, `login`, `logout`)
+    /// Manage MCP servers, trust, and OAuth credentials (`list`, `login`, `logout`, `trust`, `untrust`)
     Mcp(McpArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SessionsArgs {
+    #[command(subcommand)]
+    pub command: Option<SessionsCommands>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum SessionsCommands {
+    /// List saved sessions
+    List,
+    /// Rename a saved session by ID or unique prefix
+    Rename {
+        /// Session ID or unique prefix
+        id: String,
+        /// New title for the session
+        title: String,
+    },
+    /// Delete a saved session by ID or unique prefix
+    Delete {
+        /// Session ID or unique prefix
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -108,14 +135,18 @@ pub struct UpgradeArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
+    /// List available components and exit
     #[arg(long, default_value_t = false)]
     pub list: bool,
 
+    /// Disable output filtering and print raw command output
     #[arg(long, default_value_t = false)]
     pub raw: bool,
 
+    /// Name of the component to execute
     pub name: Option<String>,
 
+    /// Extra arguments passed through to the component (after `--`)
     #[arg(last = true)]
     pub extra_args: Vec<String>,
 }
@@ -164,19 +195,34 @@ pub struct Config {
     #[command(subcommand)]
     pub command: Option<SubCommand>,
     /// Connect to a local MLX server (http://127.0.0.1:8080/v1) instead of OpenAI
-    #[arg(long, default_value_t = false)]
+    #[arg(long, default_value_t = false, help_heading = "Model & Provider")]
     pub mlx: bool,
 
     /// API key for the OpenAI-compatible endpoint
-    #[arg(long, env = "OPENAI_API_KEY", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "OPENAI_API_KEY",
+        hide_env_values = true,
+        help_heading = "Model & Provider"
+    )]
     pub api_key: Option<String>,
 
     /// Base URL for an OpenAI-compatible API endpoint
-    #[arg(long, env = "OPENAI_BASE_URL", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "OPENAI_BASE_URL",
+        hide_env_values = true,
+        help_heading = "Model & Provider"
+    )]
     pub base_url: Option<String>,
 
     /// Model name to use (overrides saved preference and default)
-    #[arg(long, env = "OPENAI_MODEL", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "OPENAI_MODEL",
+        hide_env_values = true,
+        help_heading = "Model & Provider"
+    )]
     pub model: Option<String>,
 
     /// Reasoning effort level for supported reasoning models
@@ -184,33 +230,33 @@ pub struct Config {
         long,
         env = "OPENAI_REASONING_EFFORT",
         hide_env_values = true,
-        value_enum
+        value_enum,
+        help_heading = "Model & Provider"
     )]
     pub reasoning_effort: Option<ReasoningEffort>,
 
     /// Working directory for tools and project configuration (defaults to current directory)
-    #[arg(long)]
+    #[arg(long, global = true, help_heading = "Execution & Safety")]
     pub workdir: Option<PathBuf>,
 
     /// Default per-tool execution timeout in seconds
-    #[arg(long, default_value_t = 30)]
+    #[arg(long, default_value_t = 30, help_heading = "Execution & Safety")]
     pub timeout: u64,
 
-    /// Maximum tool rounds per turn; 0 means unlimited.
-    /// Defaults to 1000.
-    #[arg(long)]
+    /// Maximum tool rounds per turn; 0 means unlimited (defaults to 1000)
+    #[arg(long, help_heading = "Execution & Safety")]
     pub max_turns: Option<usize>,
 
     /// Maximum goal iterations; 0 means unlimited
-    #[arg(long, default_value_t = 30)]
+    #[arg(long, default_value_t = 30, help_heading = "Goal Mode")]
     pub max_goal_iterations: usize,
 
     /// Per-stream tool output limit in bytes (defaults to scaling with the model's context window, up to 32768)
-    #[arg(long)]
+    #[arg(long, help_heading = "Context & Compaction")]
     pub max_output_bytes: Option<usize>,
 
     /// Prompt for approval before executing every tool command (default is auto-approve with high-risk guardrails)
-    #[arg(long, default_value_t = false)]
+    #[arg(long, default_value_t = false, help_heading = "Execution & Safety")]
     pub confirm: bool,
 
     /// Run without approval prompts or risk guardrails (overrides --confirm)
@@ -218,47 +264,65 @@ pub struct Config {
         long,
         default_value_t = false,
         env = "HARNESS_YOLO",
-        hide_env_values = true
+        hide_env_values = true,
+        help_heading = "Execution & Safety"
     )]
     pub yolo: bool,
 
     /// Disable streaming responses from the LLM
-    #[arg(long, default_value_t = false)]
+    #[arg(long, default_value_t = false, help_heading = "Model & Provider")]
     pub no_stream: bool,
 
     /// Custom system prompt (replaces the built-in system prompt)
-    #[arg(long)]
+    #[arg(long, help_heading = "Model & Provider")]
     pub system_prompt: Option<String>,
 
     /// Skip loading ~/.harness/AGENTS.md and project AGENTS.md into the system prompt
-    #[arg(long = "no-agents-md", action = clap::ArgAction::SetFalse)]
+    #[arg(
+        long = "no-agents-md",
+        action = clap::ArgAction::SetFalse,
+        help_heading = "Execution & Safety"
+    )]
     pub agents_md: bool,
 
     #[arg(long, hide = true)]
     pub global_agents_md: Option<std::path::PathBuf>,
 
     /// Run headlessly in autonomous goal mode toward the given objective
-    #[arg(long)]
+    #[arg(long, help_heading = "Goal Mode")]
     pub goal: Option<String>,
 
     /// Shell command executed via bash to verify completion after <GOAL_COMPLETE>
-    #[arg(long)]
+    #[arg(long, help_heading = "Goal Mode")]
     pub verify: Option<String>,
 
+    /// Emit newline-delimited JSON (NDJSON) events in headless `--goal` mode
+    #[arg(long, default_value_t = false, help_heading = "Goal Mode")]
+    pub json: bool,
+
     /// Override the active model's context window size in tokens
-    #[arg(long, env = "HARNESS_CONTEXT_WINDOW", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "HARNESS_CONTEXT_WINDOW",
+        hide_env_values = true,
+        help_heading = "Context & Compaction"
+    )]
     pub context_window: Option<u64>,
 
     /// Token threshold for proactive compaction (defaults to 80% of the model's context window; 0 disables token trigger)
-    #[arg(long)]
+    #[arg(long, help_heading = "Context & Compaction")]
     pub compact_tokens: Option<u64>,
 
     /// Message count threshold for proactive history compaction
-    #[arg(long, default_value_t = 24)]
+    #[arg(long, default_value_t = 24, help_heading = "Context & Compaction")]
     pub compact_message_count: usize,
 
     /// Per-model compaction token thresholds in `model=tokens` form (repeatable; 0 disables token trigger)
-    #[arg(long = "compact-tokens-model", value_name = "MODEL=TOKENS")]
+    #[arg(
+        long = "compact-tokens-model",
+        value_name = "MODEL=TOKENS",
+        help_heading = "Context & Compaction"
+    )]
     pub compact_tokens_models: Vec<String>,
 
     /// Append progress-update guidance to the system prompt and send bounded silence reminders
@@ -267,24 +331,31 @@ pub struct Config {
         default_value_t = true,
         env = "HARNESS_PROGRESS_UPDATES",
         hide_env_values = true,
-        action = clap::ArgAction::Set
+        value_name = "BOOL",
+        action = clap::ArgAction::Set,
+        help_heading = "Execution & Safety"
     )]
     pub progress_updates: bool,
 
     /// Maximum completion tokens per LLM response
-    #[arg(long)]
+    #[arg(long, help_heading = "Model & Provider")]
     pub max_tokens: Option<u64>,
 
     /// Resume the most recent session for the current working directory
-    #[arg(short = 'c', long = "continue", default_value_t = false)]
+    #[arg(
+        short = 'c',
+        long = "continue",
+        default_value_t = false,
+        help_heading = "Sessions"
+    )]
     pub continue_session: bool,
 
     /// Resume a saved session by ID or unique prefix
-    #[arg(long)]
+    #[arg(long, help_heading = "Sessions")]
     pub resume: Option<String>,
 
-    /// List saved sessions and exit
-    #[arg(long, default_value_t = false)]
+    /// List saved sessions and exit (alias for `harness sessions list`)
+    #[arg(long, default_value_t = false, help_heading = "Sessions")]
     pub sessions: bool,
 
     /// Color theme for the TUI (ansi, dark, or light)
@@ -293,29 +364,44 @@ pub struct Config {
         env = "HARNESS_THEME",
         hide_env_values = true,
         value_enum,
-        default_value = "ansi"
+        default_value = "ansi",
+        help_heading = "Appearance & Logging"
     )]
     pub theme: crate::theme::Theme,
 
     /// Icon set for Markdown rendering (nerd or unicode)
-    #[arg(long, env = "HARNESS_ICONS", hide_env_values = true, value_enum)]
+    #[arg(
+        long,
+        env = "HARNESS_ICONS",
+        hide_env_values = true,
+        value_enum,
+        help_heading = "Appearance & Logging"
+    )]
     pub icons: Option<crate::markdown::IconMode>,
 
     /// Rename a saved session ('<id_or_prefix> <new title>') and exit
-    #[arg(long)]
+    #[arg(long, help_heading = "Sessions")]
     pub rename: Option<String>,
 
     /// Enable verbose debug logging to ~/.harness/logs/
     #[arg(
         long,
+        global = true,
         env = "HARNESS_DEBUG",
         hide_env_values = true,
-        default_value_t = false
+        default_value_t = false,
+        help_heading = "Appearance & Logging"
     )]
     pub debug: bool,
 
     /// Write verbose debug logs to a specific file path
-    #[arg(long, env = "HARNESS_DEBUG_LOG", hide_env_values = true)]
+    #[arg(
+        long,
+        global = true,
+        env = "HARNESS_DEBUG_LOG",
+        hide_env_values = true,
+        help_heading = "Appearance & Logging"
+    )]
     pub debug_log: Option<PathBuf>,
 
     /// Disable the background startup check for newer releases
@@ -323,16 +409,27 @@ pub struct Config {
         long,
         env = "HARNESS_NO_UPDATE_CHECK",
         hide_env_values = true,
-        default_value_t = false
+        default_value_t = false,
+        help_heading = "Appearance & Logging"
     )]
     pub no_update_check: bool,
 
     /// Path to an additional MCP server config file (merged on top of ~/.harness/mcp.json and .harness/mcp.json)
-    #[arg(long, env = "HARNESS_MCP_CONFIG", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "HARNESS_MCP_CONFIG",
+        hide_env_values = true,
+        help_heading = "MCP"
+    )]
     pub mcp_config: Option<PathBuf>,
 
     /// Comma-separated list of MCP server names to enable (default: all configured)
-    #[arg(long, env = "HARNESS_MCP", hide_env_values = true)]
+    #[arg(
+        long,
+        env = "HARNESS_MCP",
+        hide_env_values = true,
+        help_heading = "MCP"
+    )]
     pub mcp_servers: Option<String>,
 }
 

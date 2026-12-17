@@ -105,6 +105,7 @@ fn no_agents_md_flag_disables_reading() {
         global_agents_md: None,
         goal: None,
         verify: None,
+        json: false,
         max_goal_iterations: 30,
         context_window: None,
         compact_tokens: None,
@@ -333,4 +334,32 @@ fn validates_jobs_subcommand_actions_and_missing_id() {
         panic!("expected jobs subcommand");
     };
     assert!(crate::headless::try_build_jobs_command(&args).is_err());
+}
+
+#[test]
+fn parses_sessions_subcommand_global_workdir_and_json_flag() {
+    let list_cfg = Config::parse_from(["harness", "sessions", "list"]);
+    assert!(matches!(
+        list_cfg.command,
+        Some(SubCommand::Sessions(SessionsArgs {
+            command: Some(SessionsCommands::List)
+        }))
+    ));
+
+    let rename_cfg = Config::parse_from(["harness", "sessions", "rename", "abc123", "My Title"]);
+    match rename_cfg.command {
+        Some(SubCommand::Sessions(SessionsArgs {
+            command: Some(SessionsCommands::Rename { id, title }),
+        })) => {
+            assert_eq!(id, "abc123");
+            assert_eq!(title, "My Title");
+        }
+        other => panic!("expected sessions rename, got {other:?}"),
+    }
+
+    let global_wd = Config::parse_from(["harness", "mcp", "list", "--workdir", "/tmp/work"]);
+    assert_eq!(global_wd.workdir, Some(PathBuf::from("/tmp/work")));
+
+    let json_cfg = Config::parse_from(["harness", "--goal", "test", "--json"]);
+    assert!(json_cfg.json);
 }

@@ -161,7 +161,7 @@ pub async fn run_job_command(cmd: JobCommand<'_>) -> String {
     }
 }
 
-async fn read_job_log_in(dir: &Path, id: u64, tail: usize) -> String {
+pub async fn read_job_log_in(dir: &Path, id: u64, tail: usize) -> String {
     match log_path_of_in(dir, id) {
         Some(path) => match tail_bytes(&path, tail) {
             Some(text) if !text.trim().is_empty() => format!("--- job {id} output ---\n{text}"),

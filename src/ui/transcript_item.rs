@@ -404,12 +404,30 @@ pub(super) fn append_transcript_item(
             lines.push(Line::raw(""));
         }
         TranscriptItem::System(text) => {
+            let looks_like_diff = text.lines().any(|l| {
+                l.starts_with("@@ ")
+                    || l.starts_with("diff --git ")
+                    || l.starts_with("+++ ")
+                    || l.starts_with("--- ")
+            });
             for (idx, l) in text.lines().enumerate() {
                 let prefix = if idx == 0 { "⚡ " } else { "   " };
-                lines.push(Line::from(Span::styled(
-                    format!("{prefix}{l}"),
-                    muted_style(),
-                )));
+                if looks_like_diff
+                    && (l.starts_with('+')
+                        || l.starts_with('-')
+                        || l.starts_with("@@ ")
+                        || l.starts_with("diff --git "))
+                {
+                    lines.push(Line::from(vec![
+                        Span::styled(prefix, muted_style()),
+                        highlight_diff_line(l, palette),
+                    ]));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        format!("{prefix}{l}"),
+                        muted_style(),
+                    )));
+                }
             }
             lines.push(Line::raw(""));
         }

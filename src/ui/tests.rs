@@ -919,7 +919,7 @@ fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
         .unwrap();
     let rendered = buffer_to_string(&terminal);
 
-    assert!(rendered.contains("Check status") && rendered.contains("[14:32]"));
+    assert!(rendered.contains("Check status") && rendered.contains("[14:32 UTC]"));
     assert!(rendered.contains("⚠ ERROR"));
     assert!(rendered.contains("Connection refused"));
     assert!(rendered.contains("Try: Verify your LLM server"));

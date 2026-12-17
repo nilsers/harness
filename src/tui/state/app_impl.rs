@@ -147,6 +147,7 @@ impl App {
             upgrade_selection: None,
             upgrade_rx: None,
             model_list_rx: None,
+            title_rx: None,
         }
     }
 

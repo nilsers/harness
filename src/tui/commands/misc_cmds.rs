@@ -335,6 +335,17 @@ pub(super) async fn mcp_cmd(
 
 pub(super) fn debug_cmd(app: &mut App, rest: &str) {
     let arg = rest.trim();
+    if arg.eq_ignore_ascii_case("status") {
+        let msg = if let Some(path) = debug_log::log_path() {
+            format!("Debug mode ON — logging to {}", path.display())
+        } else {
+            "Debug mode OFF (default log directory: ~/.harness/logs/). Use `/debug on` or `/debug <path>`."
+                .to_string()
+        };
+        app.push_transcript(TranscriptItem::System(msg));
+        app.scroll_to_bottom();
+        return;
+    }
     let enable_target: Option<Option<std::path::PathBuf>> = if arg.is_empty() {
         if app.debug_mode {
             None
@@ -390,12 +401,22 @@ pub(super) fn debug_cmd(app: &mut App, rest: &str) {
         },
         None => {
             if app.debug_mode {
+                let prev_path = debug_log::log_path();
                 debug_log::disable();
                 app.debug_mode = false;
-                app.push_transcript(TranscriptItem::System("Debug mode OFF.".to_string()));
+                let msg = match prev_path {
+                    Some(p) => format!("Debug mode OFF (last log: {}).", p.display()),
+                    None => "Debug mode OFF.".to_string(),
+                };
+                app.push_transcript(TranscriptItem::System(msg));
                 app.scroll_to_bottom();
                 app.show_toast("Debug mode OFF", ToastLevel::Info);
             } else {
+                app.push_transcript(TranscriptItem::System(
+                    "Debug mode is OFF (logs are stored in ~/.harness/logs/). Use `/debug on` to enable."
+                        .to_string(),
+                ));
+                app.scroll_to_bottom();
                 app.show_toast("Debug mode is already OFF", ToastLevel::Info);
             }
         }
@@ -544,6 +565,17 @@ pub(super) async fn jobs_cmd(app: &mut App, rest: &str) {
             "No background jobs.".to_string()
         } else {
             list
+        }
+    } else if let Some(id) = arg
+        .strip_prefix("log ")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
+        let out = jobs::read_job_log_in(&dir, id, 4096).await;
+        if out.is_empty() {
+            format!("job {id} has no log output yet.")
+        } else {
+            out
         }
     } else if let Some(id) = arg
         .strip_prefix("kill ")

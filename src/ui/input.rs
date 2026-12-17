@@ -162,7 +162,7 @@ pub(super) fn render_input(
         } else {
             "Message Harness… (/ for commands, Ctrl+J or Shift+Enter newline, multi-line paste supported)"
         };
-        let ph: String = placeholder.chars().take(available).collect();
+        let ph = super::format::truncate_preview(placeholder, available);
         vec![Line::from(Span::styled(ph, muted_style()))]
     } else {
         let fence_flags = classify_input_fences(&app.input);
