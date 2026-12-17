@@ -43,9 +43,11 @@ pub(super) async fn plan_cmd<C: LlmClient + 'static>(
         app.enter_plan_mode();
         app.turn_count += 1;
         app.turn_started_at = Some(std::time::Instant::now());
-        if let Some(ref mut store) = app.snapshots {
+        if let Some(store) = app.snapshots.clone() {
             let label: String = format!("/plan {rest}").chars().take(200).collect();
-            store.checkpoint_turn(&label);
+            tokio::task::spawn_blocking(move || {
+                store.checkpoint_turn(&label);
+            });
         }
         app.push_transcript(TranscriptItem::User(format!("/plan {rest}")));
         app.scroll_to_bottom();
@@ -89,12 +91,14 @@ pub(super) async fn execute_cmd<C: LlmClient + 'static>(
     app.exit_plan_mode();
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());
-    if let Some(ref mut store) = app.snapshots {
+    if let Some(store) = app.snapshots.clone() {
         let label: String = format!("/execute {}", rest.trim())
             .chars()
             .take(200)
             .collect();
-        store.checkpoint_turn(&label);
+        tokio::task::spawn_blocking(move || {
+            store.checkpoint_turn(&label);
+        });
     }
     app.push_transcript(TranscriptItem::User(format!("/execute {}", rest.trim())));
     app.scroll_to_bottom();
@@ -140,9 +144,11 @@ pub(super) async fn goal_cmd<C: LlmClient + 'static>(
     app.session_dirty = true;
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());
-    if let Some(ref mut store) = app.snapshots {
+    if let Some(store) = app.snapshots.clone() {
         let label: String = format!("/goal {objective}").chars().take(200).collect();
-        store.checkpoint_turn(&label);
+        tokio::task::spawn_blocking(move || {
+            store.checkpoint_turn(&label);
+        });
     }
     app.push_transcript(TranscriptItem::User(format!("/goal {objective}")));
     app.scroll_to_bottom();
@@ -499,9 +505,11 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
     app.session_dirty = true;
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());
-    if let Some(ref mut store) = app.snapshots {
+    if let Some(store) = app.snapshots.clone() {
         let label: String = original_input.chars().take(200).collect();
-        store.checkpoint_turn(&label);
+        tokio::task::spawn_blocking(move || {
+            store.checkpoint_turn(&label);
+        });
     }
 
     app.push_transcript(TranscriptItem::User(original_input));

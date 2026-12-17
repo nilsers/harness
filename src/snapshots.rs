@@ -12,9 +12,13 @@
 //! separate index file), so already-committed files are not stored again.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(5);
+const NON_GIT_MAX_ENTRIES: usize = 2_000;
 
 const SNAPSHOT_VERSION: u64 = 1;
 
@@ -115,7 +119,18 @@ pub struct SnapshotStore {
 
 impl SnapshotStore {
     pub fn for_workdir(workdir: &Path) -> Option<Self> {
-        Self::at(workdir, &PathBuf::from(std::env::var_os("HOME")?))
+        let resolved = workdir.canonicalize().ok()?;
+        if is_perforce_or_large_non_git(&resolved) {
+            crate::debug_log::log(
+                "snapshots",
+                &format!(
+                    "skipping shadow-git snapshots for non-git/Perforce workspace {}",
+                    resolved.display()
+                ),
+            );
+            return None;
+        }
+        Self::at(&resolved, &PathBuf::from(std::env::var_os("HOME")?))
     }
 
     pub fn at(workdir: &Path, home: &Path) -> Option<Self> {
@@ -182,14 +197,7 @@ impl SnapshotStore {
             .arg("--git-dir")
             .arg(&self.git_dir)
             .args(args);
-        let output = cmd
-            .output()
-            .map_err(|e| format!("failed to spawn git: {e}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-        }
+        run_git_with_timeout(cmd, GIT_CMD_TIMEOUT)
     }
 
     fn ensure_repo(&self) -> Result<(), String> {
@@ -261,14 +269,7 @@ impl SnapshotStore {
             .arg("--git-dir")
             .arg(&self.git_dir)
             .args(args);
-        let output = cmd
-            .output()
-            .map_err(|e| format!("failed to spawn git: {e}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-        }
+        run_git_with_timeout(cmd, GIT_CMD_TIMEOUT)
     }
 
     fn commit_all(&self, message: &str) -> Result<String, String> {
@@ -505,6 +506,95 @@ fn parse_name_status(out: &str) -> Vec<FileChange> {
     changes
 }
 
+fn run_git_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to spawn git: {e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(format!(
+                        "snapshot git command timed out after {}s",
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => break Err(format!("failed waiting on git: {e}")),
+        }
+    };
+
+    let stdout_bytes = out_handle.join().unwrap_or_default();
+    let stderr_bytes = err_handle.join().unwrap_or_default();
+    let status = status?;
+    if status.success() {
+        Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&stderr_bytes).trim().to_string())
+    }
+}
+
+fn is_perforce_or_large_non_git(workdir: &Path) -> bool {
+    let mut has_p4_marker = false;
+    for ancestor in workdir.ancestors() {
+        if ancestor.join(".git").exists() {
+            return false;
+        }
+        if ancestor.join(".p4config").exists() || ancestor.join(".p4ignore").exists() {
+            has_p4_marker = true;
+        }
+    }
+    if has_p4_marker
+        || std::env::var_os("P4CLIENT").is_some()
+        || std::env::var_os("P4PORT").is_some()
+    {
+        return true;
+    }
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(workdir.to_path_buf());
+    let mut count = 0usize;
+    while let Some(dir) = queue.pop_front() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            count += 1;
+            if count > NON_GIT_MAX_ENTRIES {
+                return true;
+            }
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_dir() {
+                    queue.push_back(entry.path());
+                }
+            }
+        }
+    }
+    false
+}
+
 fn stable_folder_key(resolved: &Path) -> String {
     use std::hash::{DefaultHasher, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -613,5 +703,20 @@ mod tests {
         assert_eq!(changes[0].path, "src/main.rs");
         assert_eq!(changes[0].status, FileStatus::Modified);
         assert_eq!(changes[1].status, FileStatus::Added);
+    }
+
+    #[test]
+    fn skips_perforce_workspace_without_git() {
+        let tmp = tmp_root("p4");
+        let workdir = tmp.join("proj");
+        let _ = fs::write(workdir.join(".p4config"), "P4CLIENT=my_ws\n");
+        assert!(is_perforce_or_large_non_git(&workdir));
+        assert!(SnapshotStore::for_workdir(&workdir).is_none());
+
+        // If a .git directory is also present, git snapshots remain allowed.
+        let _ = fs::create_dir_all(workdir.join(".git"));
+        assert!(!is_perforce_or_large_non_git(&workdir));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

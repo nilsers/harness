@@ -70,7 +70,7 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app.push_transcript(TranscriptItem::User(input.clone()));
     let needs_title = app.session.title_source == crate::session::TitleSource::None;
     app.session.set_title_from_prompt_if_default(&input);
-    if let Some(store) = app.snapshots.as_ref() {
+    if let Some(store) = app.snapshots.clone() {
         let label = input
             .trim()
             .lines()
@@ -79,7 +79,9 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
             .chars()
             .take(200)
             .collect::<String>();
-        store.checkpoint_turn(&label);
+        tokio::task::spawn_blocking(move || {
+            store.checkpoint_turn(&label);
+        });
     }
     if needs_title {
         app.request_title_generation();
@@ -461,10 +463,23 @@ pub(crate) fn maybe_generate_session_title<C: LlmClient + 'static>(
     let (title_tx, title_rx) = tokio::sync::oneshot::channel();
     app.title_rx = Some(title_rx);
     tokio::spawn(async move {
-        let Some(raw) = ({
+        let client = {
             let guard = agent_clone.lock().await;
-            guard.side_channel_completion(&prompt).await
-        }) else {
+            Arc::clone(&guard.client)
+        };
+        let messages = vec![
+            crate::llm::Message::system(
+                "You generate concise session titles. Reply with only the title.",
+            ),
+            crate::llm::Message::user(&prompt),
+        ];
+        let Some(raw) = client
+            .chat_completion(&messages, &[])
+            .await
+            .ok()
+            .and_then(|resp| resp.choices.into_iter().next())
+            .and_then(|c| c.message.content)
+        else {
             return;
         };
         let Some(store) = store else {

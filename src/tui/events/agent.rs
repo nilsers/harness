@@ -270,8 +270,12 @@ Press Enter or 'u' in the popup to upgrade.",
             app.mark_unread_if_manual();
         }
         AgentEvent::TurnFinished => {
-            if let Some(store) = app.snapshots.as_ref() {
-                store.finish_turn();
+            if let Some(store) = app.snapshots.clone() {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn_blocking(move || {
+                        store.finish_turn();
+                    });
+                }
             }
             notify_turn_finished(app);
             app.set_status(AgentStatus::Idle);
