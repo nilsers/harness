@@ -1,0 +1,93 @@
+use std::num::NonZeroUsize;
+
+use tokio::sync::oneshot;
+
+use crate::llm::Usage;
+use crate::model_limits::ModelBudgets;
+use crate::tool::{ToolOutput, ToolRoute};
+
+use super::mode::ApprovalDecision;
+use super::progress;
+
+#[derive(Debug)]
+pub enum AgentEvent {
+    Thinking,
+    AssistantDelta(String),
+    ReasoningDelta(String),
+    AssistantMessageDone,
+    AssistantMessage(String),
+    RequestApproval {
+        kind: ToolRoute,
+        command: String,
+        timeout_secs: u64,
+        warning: Option<String>,
+        background: Option<u64>,
+        reply: oneshot::Sender<ApprovalDecision>,
+    },
+    Executing {
+        kind: ToolRoute,
+        command: String,
+    },
+    ToolOutputChunk(String),
+    ToolResult {
+        kind: ToolRoute,
+        command: String,
+        output: ToolOutput,
+        summary: Option<String>,
+    },
+    ToolDeclined {
+        kind: ToolRoute,
+        command: String,
+    },
+    ToolBlockedInPlanMode {
+        kind: ToolRoute,
+        command: String,
+        reason: String,
+    },
+    UsageUpdated(Usage),
+    ContextUpdated {
+        budgets: ModelBudgets,
+        context_tokens: u64,
+    },
+    AutoApproveChanged(bool),
+    ProgressNudge {
+        reminder: progress::Reminder,
+        sent: usize,
+    },
+    GoalStarted {
+        objective: String,
+        max_iterations: Option<NonZeroUsize>,
+    },
+    GoalIteration {
+        iteration: usize,
+        max_iterations: Option<NonZeroUsize>,
+    },
+    GoalCompacting,
+    ContextCompacted {
+        before: usize,
+        after: usize,
+    },
+    GoalVerifying,
+    GoalCompleted(String),
+    GoalBlocked(String),
+    UpgradeAvailable {
+        current: String,
+        latest: String,
+    },
+    Message(String),
+    Checkpoint {
+        turn_idx: usize,
+        context_tokens: u64,
+    },
+    TurnFinished,
+    JobFinished {
+        id: u64,
+        exit_code: Option<i32>,
+        command: String,
+    },
+    McpAuthFinished {
+        name: String,
+        result: std::result::Result<usize, String>,
+    },
+    Error(String),
+}

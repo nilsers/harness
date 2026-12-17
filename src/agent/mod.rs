@@ -1,244 +1,37 @@
+use crate::debug_log;
 pub(super) mod compaction;
+mod events;
+mod goal;
 mod loop_detector;
+mod mode;
+mod pairing;
 pub mod progress;
 #[cfg(test)]
 mod tests;
 mod turn;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroUsize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::components::ComponentRegistry;
-use crate::config::{
-    Config, ReasoningEffort, DEFAULT_MAX_TURNS, DEFAULT_OPENAI_MODEL, GOAL_MAX_TURNS,
-};
-use crate::debug_log;
-use crate::goal::{
-    build_goal_initial_prompt, build_goal_nudge_prompt, build_post_compaction_prompt,
-    build_verification_failed_prompt, parse_goal_signal, GoalOutcome, GoalSignal,
-};
+use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
 use crate::hooks::HookRegistry;
-use crate::llm::{LlmClient, Message, Usage};
+use crate::llm::{LlmClient, Message};
 use crate::mcp::McpManager;
 use crate::model_limits::{
-    parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ContextWindowSource,
-    ModelBudgets, MIN_CONTEXT_WINDOW,
+    parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ModelBudgets,
+    MIN_CONTEXT_WINDOW,
 };
-use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolOutput, ToolRoute};
-use compaction::estimate_tools_tokens;
-
-use compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
+use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolRoute};
+use compaction::{estimate_tools_tokens, CompactionMode};
 use progress::ProgressTracker;
-use turn::TurnOutcome;
 
-const IDLE_GOAL_ROUNDS: usize = 3;
-const GOAL_JOB_WAIT_SECS: u64 = 300;
-
-/// Append progress-update guidance to the system prompt when enabled.
-fn append_progress_section(system_prompt: String, enabled: bool) -> String {
-    if enabled {
-        format!("{system_prompt}\n\n{}", progress::PROMPT_SECTION)
-    } else {
-        system_prompt
-    }
-}
-
-/// Parse repeated `model=tokens` compaction overrides; invalid entries are skipped
-/// (logged to debug) so one bad flag value cannot abort startup.
-fn parse_model_compact_overrides(entries: &[String]) -> Vec<(String, u64)> {
-    let mut out = Vec::new();
-    for entry in entries {
-        let entry = entry.trim();
-        let Some((model, tokens)) = entry.split_once('=') else {
-            debug_log::log(
-                "agent.config",
-                &format!("ignoring malformed --compact-tokens-model entry '{entry}'"),
-            );
-            continue;
-        };
-        let model = model.trim();
-        let tokens = tokens.trim();
-        if model.is_empty() {
-            debug_log::log(
-                "agent.config",
-                &format!("ignoring --compact-tokens-model entry with empty model: '{entry}'"),
-            );
-            continue;
-        }
-        match tokens.parse::<u64>() {
-            Ok(n) => out.push((model.to_string(), n)),
-            Err(_) => {
-                debug_log::log(
-                    "agent.config",
-                    &format!(
-                        "ignoring --compact-tokens-model entry with non-numeric tokens: '{entry}'"
-                    ),
-                );
-            }
-        }
-    }
-    out
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModelSwitchOutcome {
-    pub budgets: ModelBudgets,
-    pub context_tokens: u64,
-    pub exceeds_compact_threshold: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApprovalDecision {
-    Approve,
-    Decline,
-    ApproveAll,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum ExecutionMode {
-    Auto = 0,
-    Confirm = 1,
-    Plan = 2,
-    Yolo = 3,
-}
-
-impl ExecutionMode {
-    pub fn is_auto(self) -> bool {
-        self == ExecutionMode::Auto
-    }
-
-    pub fn is_plan(self) -> bool {
-        self == ExecutionMode::Plan
-    }
-
-    pub fn is_yolo(self) -> bool {
-        self == ExecutionMode::Yolo
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SharedExecutionMode(Arc<AtomicU8>);
-
-impl SharedExecutionMode {
-    pub fn new(mode: ExecutionMode) -> Self {
-        Self(Arc::new(AtomicU8::new(mode as u8)))
-    }
-
-    pub fn get(&self) -> ExecutionMode {
-        match self.0.load(Ordering::Relaxed) {
-            0 => ExecutionMode::Auto,
-            1 => ExecutionMode::Confirm,
-            2 => ExecutionMode::Plan,
-            3 => ExecutionMode::Yolo,
-            _ => ExecutionMode::Auto,
-        }
-    }
-
-    pub fn set(&self, mode: ExecutionMode) {
-        self.0.store(mode as u8, Ordering::Relaxed);
-    }
-
-    pub fn is_plan(&self) -> bool {
-        self.get().is_plan()
-    }
-
-    pub fn is_auto(&self) -> bool {
-        self.get().is_auto()
-    }
-
-    pub fn is_yolo(&self) -> bool {
-        self.get().is_yolo()
-    }
-}
-
-#[derive(Debug)]
-pub enum AgentEvent {
-    Thinking,
-    AssistantDelta(String),
-    ReasoningDelta(String),
-    AssistantMessageDone,
-    AssistantMessage(String),
-    RequestApproval {
-        kind: ToolRoute,
-        command: String,
-        timeout_secs: u64,
-        warning: Option<String>,
-        background: Option<u64>,
-        reply: oneshot::Sender<ApprovalDecision>,
-    },
-    Executing {
-        kind: ToolRoute,
-        command: String,
-    },
-    ToolOutputChunk(String),
-    ToolResult {
-        kind: ToolRoute,
-        command: String,
-        output: ToolOutput,
-        summary: Option<String>,
-    },
-    ToolDeclined {
-        kind: ToolRoute,
-        command: String,
-    },
-    ToolBlockedInPlanMode {
-        kind: ToolRoute,
-        command: String,
-        reason: String,
-    },
-    UsageUpdated(Usage),
-    ContextUpdated {
-        budgets: ModelBudgets,
-        context_tokens: u64,
-    },
-    AutoApproveChanged(bool),
-    ProgressNudge {
-        reminder: progress::Reminder,
-        sent: usize,
-    },
-    GoalStarted {
-        objective: String,
-        max_iterations: Option<NonZeroUsize>,
-    },
-    GoalIteration {
-        iteration: usize,
-        max_iterations: Option<NonZeroUsize>,
-    },
-    GoalCompacting,
-    ContextCompacted {
-        before: usize,
-        after: usize,
-    },
-    GoalVerifying,
-    GoalCompleted(String),
-    GoalBlocked(String),
-    UpgradeAvailable {
-        current: String,
-        latest: String,
-    },
-    Message(String),
-    Checkpoint {
-        turn_idx: usize,
-        context_tokens: u64,
-    },
-    TurnFinished,
-    JobFinished {
-        id: u64,
-        exit_code: Option<i32>,
-        command: String,
-    },
-    McpAuthFinished {
-        name: String,
-        result: std::result::Result<usize, String>,
-    },
-    Error(String),
-}
+pub use events::AgentEvent;
+pub use goal::run_goal;
+pub use mode::{ApprovalDecision, ExecutionMode, ModelSwitchOutcome, SharedExecutionMode};
+pub use turn::run_turn;
 
 pub struct Agent<C: LlmClient> {
     pub(super) client: Arc<C>,
@@ -612,107 +405,6 @@ impl<C: LlmClient> Agent<C> {
             + estimate_tools_tokens(&self.current_tool_definitions);
     }
 
-    pub fn repair_dangling_tool_calls(&mut self) {
-        let mut referenced: BTreeSet<String> = BTreeSet::new();
-        for msg in &self.messages {
-            if msg.role == "assistant" {
-                if let Some(calls) = msg.tool_calls.as_ref() {
-                    for call in calls {
-                        referenced.insert(call.id.clone());
-                    }
-                }
-            }
-        }
-
-        let kept: Vec<Message> = self
-            .messages
-            .iter()
-            .filter(|msg| {
-                if msg.role != "tool" {
-                    return true;
-                }
-                match msg.tool_call_id.as_deref() {
-                    Some(id) if !referenced.contains(id) => {
-                        debug_log::log(
-                            "agent.repair",
-                            &format!("removed orphaned tool message id={id}"),
-                        );
-                        false
-                    }
-                    _ => true,
-                }
-            })
-            .cloned()
-            .collect();
-
-        let mut messages = kept;
-        let mut responded: BTreeSet<String> = BTreeSet::new();
-        for msg in &messages {
-            if msg.role == "tool" {
-                if let Some(id) = msg.tool_call_id.as_deref() {
-                    responded.insert(id.to_string());
-                }
-            }
-        }
-
-        let mut missing: Vec<String> = referenced
-            .iter()
-            .filter(|id| !responded.contains(*id))
-            .cloned()
-            .collect();
-        if missing.is_empty() {
-            self.messages = messages;
-            return;
-        }
-        missing.sort();
-
-        let mut insert_pos = 1usize;
-        for (idx, msg) in messages.iter().enumerate().skip(1) {
-            let is_tool_round = msg.role == "tool"
-                || msg
-                    .tool_calls
-                    .as_ref()
-                    .is_some_and(|calls| !calls.is_empty());
-            if is_tool_round {
-                insert_pos = idx + 1;
-            }
-        }
-        insert_pos = insert_pos.min(messages.len());
-
-        let mut inserts: Vec<Message> = missing
-            .iter()
-            .map(|id| Message::tool(id, "Execution cancelled by user."))
-            .collect();
-        inserts.extend(messages[insert_pos..].iter().cloned());
-        messages.truncate(insert_pos);
-        messages.append(&mut inserts);
-        self.messages = messages;
-    }
-
-    pub async fn run_turn(&mut self, user_input: &str, events: mpsc::UnboundedSender<AgentEvent>) {
-        let policy = CompactionPolicy {
-            compact_tokens: self.budgets.compact_tokens,
-            compact_message_count: self.compact_message_count,
-        };
-        if self.needs_compaction_for_incoming(policy, user_input) {
-            self.compact_conversation(&events).await;
-        }
-        let max_turns = NonZeroUsize::new(self.max_turns.unwrap_or(DEFAULT_MAX_TURNS));
-        if let TurnOutcome::Aborted(reason) = self
-            .run_turn_inner(
-                user_input,
-                max_turns,
-                policy,
-                CompactionMode::MidTurnInteractive { user_input },
-                &events,
-            )
-            .await
-        {
-            let _ = events.send(AgentEvent::Error(reason));
-        }
-        let _ = events.send(AgentEvent::TurnFinished);
-    }
-
     pub async fn compact_conversation(
         &mut self,
         events: &mpsc::UnboundedSender<AgentEvent>,
@@ -730,170 +422,49 @@ impl<C: LlmClient> Agent<C> {
             false
         }
     }
+}
 
-    pub async fn run_goal(
-        &mut self,
-        objective: &str,
-        verify_code: Option<&str>,
-        max_iterations: Option<NonZeroUsize>,
-        compact_tokens: u64,
-        compact_message_count: usize,
-        events: mpsc::UnboundedSender<AgentEvent>,
-    ) -> GoalOutcome {
-        let max_label = max_iterations
-            .map(|m| m.to_string())
-            .unwrap_or_else(|| "unlimited".to_string());
-        debug_log::log(
-            "agent.goal",
-            &format!("starting goal max_iterations={max_label} objective={objective}"),
-        );
-        let _ = events.send(AgentEvent::GoalStarted {
-            objective: objective.to_string(),
-            max_iterations,
-        });
+fn append_progress_section(system_prompt: String, enabled: bool) -> String {
+    if enabled {
+        format!("{system_prompt}\n\n{}", progress::PROMPT_SECTION)
+    } else {
+        system_prompt
+    }
+}
 
-        let mut prompt = build_goal_initial_prompt(objective, verify_code);
-        let goal_turn_limit = NonZeroUsize::new(self.max_turns.unwrap_or(GOAL_MAX_TURNS));
-        let mut idle_rounds = 0usize;
-        let mut iteration = 0usize;
-        loop {
-            match max_iterations {
-                Some(limit) if iteration >= limit.get() => break,
-                _ => iteration += 1,
-            }
+/// Parse repeated `model=tokens` compaction overrides; invalid entries are skipped
+/// (logged to debug) so one bad flag value cannot abort startup.
+fn parse_model_compact_overrides(entries: &[String]) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.trim();
+        let Some((model, tokens)) = entry.split_once('=') else {
             debug_log::log(
-                "agent.goal",
-                &format!(
-                    "iteration {iteration}{}",
-                    max_iterations.map(|m| format!("/{m}")).unwrap_or_default()
-                ),
+                "agent.config",
+                &format!("ignoring malformed --compact-tokens-model entry '{entry}'"),
             );
-            let _ = events.send(AgentEvent::GoalIteration {
-                iteration,
-                max_iterations,
-            });
-
-            let effective_compact_tokens = if compact_tokens > 0
-                && self.budgets.source == ContextWindowSource::RuntimeLearned
-            {
-                compact_tokens.min(self.budgets.compact_tokens)
-            } else {
-                compact_tokens
-            };
-            let goal_policy = CompactionPolicy {
-                compact_tokens: effective_compact_tokens,
-                compact_message_count,
-            };
-            if self.needs_compaction_for_incoming(goal_policy, &prompt) {
-                let _ = events.send(AgentEvent::GoalCompacting);
-                if let CompactionOutcome::Compacted { summary } = self
-                    .compact_with_mode(
-                        CompactionMode::GoalBetweenIterations { objective },
-                        true,
-                        &events,
-                    )
-                    .await
-                {
-                    prompt = build_post_compaction_prompt(objective, &summary, verify_code);
-                }
-            }
-
-            match self
-                .run_turn_inner(
-                    &prompt,
-                    goal_turn_limit,
-                    goal_policy,
-                    CompactionMode::GoalMidTurn {
-                        objective,
-                        verify_code,
-                    },
-                    &events,
-                )
-                .await
-            {
-                TurnOutcome::Aborted(reason) => {
-                    let _ = events.send(AgentEvent::TurnFinished);
-                    return GoalOutcome::Blocked(reason);
-                }
-                TurnOutcome::DoomLoop(reason) => {
-                    let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
-                    let _ = events.send(AgentEvent::TurnFinished);
-                    return GoalOutcome::Blocked(reason);
-                }
-                TurnOutcome::Completed(result) => match parse_goal_signal(&result.text) {
-                    Some(GoalSignal::Complete(summary)) => {
-                        if let Some(code) = verify_code {
-                            let _ = events.send(AgentEvent::GoalVerifying);
-                            let verify_out = match self
-                                .python
-                                .execute(code, self.default_timeout, self.budgets.max_output_bytes)
-                                .await
-                            {
-                                Ok(out) => out,
-                                Err(err) => ToolOutput {
-                                    exit_code: None,
-                                    timed_out: false,
-                                    stdout: String::new(),
-                                    stderr: format!("Verification error: {err:#}"),
-                                },
-                            };
-                            if verify_out.exit_code == Some(0) && !verify_out.timed_out {
-                                let _ = events.send(AgentEvent::GoalCompleted(summary.clone()));
-                                let _ = events.send(AgentEvent::TurnFinished);
-                                return GoalOutcome::Completed(summary);
-                            }
-                            prompt = build_verification_failed_prompt(&verify_out);
-                        } else {
-                            let _ = events.send(AgentEvent::GoalCompleted(summary.clone()));
-                            let _ = events.send(AgentEvent::TurnFinished);
-                            return GoalOutcome::Completed(summary);
-                        }
-                    }
-                    Some(GoalSignal::Blocked(reason)) => {
-                        let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
-                        let _ = events.send(AgentEvent::TurnFinished);
-                        return GoalOutcome::Blocked(reason);
-                    }
-                    None => {
-                        if self.jobs.has_running() {
-                            let waiting = self.jobs.active().map(|j| j.id).collect::<Vec<_>>();
-                            let label = waiting
-                                .iter()
-                                .map(|id| id.to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            debug_log::log(
-                                "agent.goal",
-                                &format!("awaiting background jobs [{label}] before nudging"),
-                            );
-                            self.jobs
-                                .wait_all(Duration::from_secs(GOAL_JOB_WAIT_SECS))
-                                .await;
-                            continue;
-                        }
-                        if result.used_tools {
-                            idle_rounds = 0;
-                        } else {
-                            idle_rounds += 1;
-                            if idle_rounds >= IDLE_GOAL_ROUNDS {
-                                let reason = format!(
-                                    "Goal stalled: {idle_rounds} consecutive iterations used no tools and emitted no completion signal."
-                                );
-                                let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
-                                let _ = events.send(AgentEvent::TurnFinished);
-                                return GoalOutcome::Blocked(reason);
-                            }
-                        }
-                        prompt = build_goal_nudge_prompt(iteration, max_iterations, objective);
-                    }
-                },
+            continue;
+        };
+        let model = model.trim();
+        let tokens = tokens.trim();
+        if model.is_empty() {
+            debug_log::log(
+                "agent.config",
+                &format!("ignoring --compact-tokens-model entry with empty model: '{entry}'"),
+            );
+            continue;
+        }
+        match tokens.parse::<u64>() {
+            Ok(n) => out.push((model.to_string(), n)),
+            Err(_) => {
+                debug_log::log(
+                    "agent.config",
+                    &format!(
+                        "ignoring --compact-tokens-model entry with non-numeric tokens: '{entry}'"
+                    ),
+                );
             }
         }
-
-        let _ = events.send(AgentEvent::GoalBlocked(format!(
-            "Reached maximum iterations ({max_label}) without completing the goal."
-        )));
-        let _ = events.send(AgentEvent::TurnFinished);
-        GoalOutcome::MaxIterationsReached
     }
+    out
 }

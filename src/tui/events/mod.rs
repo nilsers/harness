@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
-use crate::agent::{Agent, AgentEvent};
+use crate::agent::{run_turn, Agent, AgentEvent};
 use crate::llm::LlmClient;
 use crate::session::{build_session_title_prompt, TranscriptItem};
 
@@ -88,7 +88,7 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     let tx_clone = event_tx.clone();
     let handle = tokio::spawn(async move {
         let mut guard = agent_clone.lock().await;
-        guard.run_turn(&input, tx_clone).await;
+        run_turn(&mut *guard, &input, &tx_clone).await;
     });
     *active_task = Some(handle);
 }

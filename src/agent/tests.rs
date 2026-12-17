@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::goal::run_goal;
+use super::turn::run_turn;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -132,7 +134,7 @@ async fn mid_turn_proactive_compaction_resumes_work() {
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    agent.run_turn("Do multi-step work", tx).await;
+    run_turn(&mut agent, "Do multi-step work", &tx).await;
     let events = drain_events(&mut rx);
 
     let compacted_count = events
@@ -182,7 +184,7 @@ async fn mid_turn_reactive_overflow_compacts_and_retries() {
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    agent.run_turn("Run echo and report", tx).await;
+    run_turn(&mut agent, "Run echo and report", &tx).await;
     let events = drain_events(&mut rx);
 
     assert!(
@@ -226,7 +228,7 @@ async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    agent.run_turn("Multi-step task", tx).await;
+    run_turn(&mut agent, "Multi-step task", &tx).await;
     let events = drain_events(&mut rx);
 
     assert!(events
@@ -274,7 +276,7 @@ async fn compaction_resets_context_tokens_but_preserves_cumulative_max_tokens_bu
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    agent.run_turn("Budget test", tx).await;
+    run_turn(&mut agent, "Budget test", &tx).await;
     let events = drain_events(&mut rx);
 
     let compacted_count = events
@@ -312,9 +314,16 @@ async fn goal_mode_mid_turn_compaction_preserves_objective_and_completes() {
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    let outcome = agent
-        .run_goal("Build widget", None, NonZeroUsize::new(3), 1_000, 0, tx)
-        .await;
+    let outcome = run_goal(
+        &mut agent,
+        "Build widget",
+        None,
+        NonZeroUsize::new(3),
+        1_000,
+        0,
+        tx,
+    )
+    .await;
     let events = drain_events(&mut rx);
 
     assert_eq!(
@@ -377,7 +386,7 @@ async fn preflight_tool_output_tokens_trigger_compaction_before_next_llm_call() 
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    agent.run_turn("Generate output", tx).await;
+    run_turn(&mut agent, "Generate output", &tx).await;
     let events = drain_events(&mut rx);
 
     assert_eq!(
@@ -431,7 +440,7 @@ async fn reasoning_tokens_do_not_trigger_false_compaction() {
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    agent.run_turn("Solve hard problem", tx).await;
+    run_turn(&mut agent, "Solve hard problem", &tx).await;
     let events = drain_events(&mut rx);
 
     assert_eq!(
@@ -463,7 +472,7 @@ async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_bud
     assert_eq!(agent.budgets().context_window, 131_072);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    agent.run_turn("Test server KV cap learning", tx).await;
+    run_turn(&mut agent, "Test server KV cap learning", &tx).await;
     let events = drain_events(&mut rx);
 
     assert_eq!(agent.budgets().context_window, 8_192);
@@ -517,7 +526,7 @@ async fn unlimited_max_turns_respects_max_tokens_budget() {
     let mut agent = Agent::new(client, &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    agent.run_turn("Keep working", tx).await;
+    run_turn(&mut agent, "Keep working", &tx).await;
     let events = drain_events(&mut rx);
 
     assert!(
@@ -544,7 +553,7 @@ async fn goal_turns_use_raised_default_limit() {
     assert_eq!(agent.max_turns, None);
     let (tx, _rx) = mpsc::unbounded_channel();
 
-    let outcome = agent.run_goal("Long goal", None, None, 1_000, 0, tx).await;
+    let outcome = run_goal(&mut agent, "Long goal", None, None, 1_000, 0, tx).await;
     assert_eq!(outcome, GoalOutcome::Completed("finished goal".to_string()));
 }
 
@@ -562,9 +571,7 @@ async fn goal_stops_after_consecutive_idle_rounds() {
     let mut agent = Agent::new(client, &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
-    let outcome = agent
-        .run_goal("Stall objective", None, None, 1_000, 0, tx)
-        .await;
+    let outcome = run_goal(&mut agent, "Stall objective", None, None, 1_000, 0, tx).await;
     let events = drain_events(&mut rx);
 
     match outcome {
@@ -591,9 +598,7 @@ async fn unlimited_goal_loops_until_complete() {
     let mut agent = Agent::new(client, &cfg, mode);
     let (tx, _rx) = mpsc::unbounded_channel();
 
-    let outcome = agent
-        .run_goal("Unlimited objective", None, None, 1_000, 0, tx)
-        .await;
+    let outcome = run_goal(&mut agent, "Unlimited objective", None, None, 1_000, 0, tx).await;
     assert_eq!(
         outcome,
         GoalOutcome::Completed("finished unlimited goal".to_string())
@@ -755,7 +760,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
     );
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    agent.run_turn("Keep going", tx).await;
+    run_turn(&mut agent, "Keep going", &tx).await;
     let events = drain_events(&mut rx);
 
     let compacted: Vec<_> = events
@@ -833,7 +838,7 @@ async fn rolling_summary_survives_repeated_compactions() {
     ]);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    agent.run_turn("Next task", tx).await;
+    run_turn(&mut agent, "Next task", &tx).await;
     let events = drain_events(&mut rx);
 
     assert!(events
@@ -967,7 +972,7 @@ for line in sys.stdin:
     let mut agent = Agent::new(client.clone(), &cfg, mode).with_mcp_manager(manager);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    agent.run_turn("Call the MCP echo tool", tx).await;
+    run_turn(&mut agent, "Call the MCP echo tool", &tx).await;
     let events = drain_events(&mut rx);
 
     let result = events.iter().find_map(|e| match e {
@@ -1079,7 +1084,7 @@ for line in sys.stdin:
         Agent::new(client.clone(), &cfg, mode.clone()).with_mcp_manager(Arc::clone(&manager));
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    agent.run_turn("Research in plan mode", tx).await;
+    run_turn(&mut agent, "Research in plan mode", &tx).await;
     let events = drain_events(&mut rx);
 
     assert!(events.iter().any(|e| matches!(
@@ -1113,9 +1118,12 @@ for line in sys.stdin:
         }
         saw_approval
     });
-    agent2.run_turn("Call guarded MCP server", tx2).await;
+    run_turn(&mut agent2, "Call guarded MCP server", &tx2).await;
+    drop(tx2);
+    let saw = tokio::time::timeout(std::time::Duration::from_secs(3), responder).await;
+    assert!(saw.is_ok(), "responder should finish after the turn");
     assert!(
-        responder.await.unwrap(),
+        matches!(saw, Ok(Ok(true))),
         "requires_approval: true must prompt even in ExecutionMode::Auto"
     );
     agent2.mcp_shutdown_for_test().await;
@@ -1142,7 +1150,7 @@ async fn yolo_mode_executes_high_risk_command_without_approval() {
     let mut agent = Agent::new(client, &cfg, mode);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    agent.run_turn("Clean scratch", tx).await;
+    run_turn(&mut agent, "Clean scratch", &tx).await;
     let events = drain_events(&mut rx);
 
     assert!(
@@ -1177,9 +1185,12 @@ async fn auto_mode_prompts_for_outside_workspace_destructive_command() {
         }
         saw_approval
     });
-    agent.run_turn("Remove outside temp dir", tx).await;
+    run_turn(&mut agent, "Remove outside temp dir", &tx).await;
+    drop(tx);
+    let saw = tokio::time::timeout(std::time::Duration::from_secs(3), responder).await;
+    assert!(saw.is_ok(), "responder should finish after the turn");
     assert!(
-        responder.await.unwrap(),
+        matches!(saw, Ok(Ok(true))),
         "destructive command outside the workspace must prompt even in Auto mode"
     );
 }
@@ -1204,7 +1215,7 @@ async fn auto_mode_runs_workspace_destructive_command_without_approval() {
     let mut agent = Agent::new(client, &cfg, mode);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    agent.run_turn("Clean build", tx).await;
+    run_turn(&mut agent, "Clean build", &tx).await;
     let events = drain_events(&mut rx);
 
     assert!(

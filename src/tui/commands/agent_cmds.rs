@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 
-use crate::agent::{Agent, AgentEvent, ExecutionMode};
+use crate::agent::{run_goal, run_turn, Agent, AgentEvent, ExecutionMode};
 use crate::config::ReasoningEffort;
 use crate::llm::LlmClient;
 use crate::session::TranscriptItem;
@@ -50,7 +50,7 @@ pub(super) async fn plan_cmd<C: LlmClient + 'static>(
         let tx_clone = event_tx.clone();
         let handle = tokio::spawn(async move {
             let mut guard = agent_clone.lock().await;
-            guard.run_turn(&task, tx_clone).await;
+            run_turn(&mut *guard, &task, &tx_clone).await;
         });
         *active_task = Some(handle);
     }
@@ -89,7 +89,7 @@ pub(super) async fn execute_cmd<C: LlmClient + 'static>(
     let tx_clone = event_tx.clone();
     let handle = tokio::spawn(async move {
         let mut guard = agent_clone.lock().await;
-        guard.run_turn(&prompt, tx_clone).await;
+        run_turn(&mut *guard, &prompt, &tx_clone).await;
     });
     *active_task = Some(handle);
 }
@@ -134,16 +134,16 @@ pub(super) async fn goal_cmd<C: LlmClient + 'static>(
     let tx_clone = event_tx.clone();
     let handle = tokio::spawn(async move {
         let mut guard = agent_clone.lock().await;
-        let _ = guard
-            .run_goal(
-                &objective,
-                None,
-                max_goal_iterations,
-                compact_tokens,
-                compact_message_count,
-                tx_clone,
-            )
-            .await;
+        let _ = run_goal(
+            &mut *guard,
+            &objective,
+            None,
+            max_goal_iterations,
+            compact_tokens,
+            compact_message_count,
+            tx_clone,
+        )
+        .await;
     });
     *active_task = Some(handle);
 }
@@ -494,7 +494,7 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
     let tx_clone = event_tx.clone();
     let handle = tokio::spawn(async move {
         let mut guard = agent_clone.lock().await;
-        guard.run_turn(&llm_prompt, tx_clone).await;
+        run_turn(&mut *guard, &llm_prompt, &tx_clone).await;
     });
     *active_task = Some(handle);
 }

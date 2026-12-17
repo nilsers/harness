@@ -1,0 +1,186 @@
+use std::num::NonZeroUsize;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+use crate::config::GOAL_MAX_TURNS;
+use crate::debug_log;
+use crate::goal::{
+    build_goal_initial_prompt, build_goal_nudge_prompt, build_post_compaction_prompt,
+    build_verification_failed_prompt, parse_goal_signal, GoalOutcome, GoalSignal,
+};
+use crate::model_limits::ContextWindowSource;
+use crate::tool::ToolOutput;
+
+use super::compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
+use super::turn::{run_turn_inner, TurnOutcome};
+use super::{Agent, AgentEvent};
+use crate::llm::LlmClient;
+
+const IDLE_GOAL_ROUNDS: usize = 3;
+const GOAL_JOB_WAIT_SECS: u64 = 300;
+
+pub async fn run_goal<C: LlmClient>(
+    agent: &mut Agent<C>,
+    objective: &str,
+    verify_code: Option<&str>,
+    max_iterations: Option<NonZeroUsize>,
+    compact_tokens: u64,
+    compact_message_count: usize,
+    events: mpsc::UnboundedSender<AgentEvent>,
+) -> GoalOutcome {
+    let max_label = max_iterations
+        .map(|m| m.to_string())
+        .unwrap_or_else(|| "unlimited".to_string());
+    debug_log::log(
+        "agent.goal",
+        &format!("starting goal max_iterations={max_label} objective={objective}"),
+    );
+    let _ = events.send(AgentEvent::GoalStarted {
+        objective: objective.to_string(),
+        max_iterations,
+    });
+
+    let mut prompt = build_goal_initial_prompt(objective, verify_code);
+    let goal_turn_limit = NonZeroUsize::new(agent.max_turns.unwrap_or(GOAL_MAX_TURNS));
+    let mut idle_rounds = 0usize;
+    let mut iteration = 0usize;
+    loop {
+        match max_iterations {
+            Some(limit) if iteration >= limit.get() => break,
+            _ => iteration += 1,
+        }
+        debug_log::log(
+            "agent.goal",
+            &format!(
+                "iteration {iteration}{}",
+                max_iterations.map(|m| format!("/{m}")).unwrap_or_default()
+            ),
+        );
+        let _ = events.send(AgentEvent::GoalIteration {
+            iteration,
+            max_iterations,
+        });
+
+        let effective_compact_tokens =
+            if compact_tokens > 0 && agent.budgets.source == ContextWindowSource::RuntimeLearned {
+                compact_tokens.min(agent.budgets.compact_tokens)
+            } else {
+                compact_tokens
+            };
+        let goal_policy = CompactionPolicy {
+            compact_tokens: effective_compact_tokens,
+            compact_message_count,
+        };
+        if agent.needs_compaction_for_incoming(goal_policy, &prompt) {
+            let _ = events.send(AgentEvent::GoalCompacting);
+            if let CompactionOutcome::Compacted { summary } = agent
+                .compact_with_mode(
+                    CompactionMode::GoalBetweenIterations { objective },
+                    true,
+                    &events,
+                )
+                .await
+            {
+                prompt = build_post_compaction_prompt(objective, &summary, verify_code);
+            }
+        }
+
+        match run_turn_inner(
+            agent,
+            &prompt,
+            goal_turn_limit,
+            goal_policy,
+            CompactionMode::GoalMidTurn {
+                objective,
+                verify_code,
+            },
+            &events,
+        )
+        .await
+        {
+            TurnOutcome::Aborted(reason) => {
+                let _ = events.send(AgentEvent::TurnFinished);
+                return GoalOutcome::Blocked(reason);
+            }
+            TurnOutcome::DoomLoop(reason) => {
+                let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
+                let _ = events.send(AgentEvent::TurnFinished);
+                return GoalOutcome::Blocked(reason);
+            }
+            TurnOutcome::Completed(result) => match parse_goal_signal(&result.text) {
+                Some(GoalSignal::Complete(summary)) => {
+                    if let Some(code) = verify_code {
+                        let _ = events.send(AgentEvent::GoalVerifying);
+                        let verify_out = match agent
+                            .python
+                            .execute(code, agent.default_timeout, agent.budgets.max_output_bytes)
+                            .await
+                        {
+                            Ok(out) => out,
+                            Err(err) => ToolOutput {
+                                exit_code: None,
+                                timed_out: false,
+                                stdout: String::new(),
+                                stderr: format!("Verification error: {err:#}"),
+                            },
+                        };
+                        if verify_out.exit_code == Some(0) && !verify_out.timed_out {
+                            let _ = events.send(AgentEvent::GoalCompleted(summary.clone()));
+                            let _ = events.send(AgentEvent::TurnFinished);
+                            return GoalOutcome::Completed(summary);
+                        }
+                        prompt = build_verification_failed_prompt(&verify_out);
+                    } else {
+                        let _ = events.send(AgentEvent::GoalCompleted(summary.clone()));
+                        let _ = events.send(AgentEvent::TurnFinished);
+                        return GoalOutcome::Completed(summary);
+                    }
+                }
+                Some(GoalSignal::Blocked(reason)) => {
+                    let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
+                    let _ = events.send(AgentEvent::TurnFinished);
+                    return GoalOutcome::Blocked(reason);
+                }
+                None => {
+                    if agent.jobs.has_running() {
+                        let waiting = agent.jobs.active().map(|j| j.id).collect::<Vec<_>>();
+                        let label = waiting
+                            .iter()
+                            .map(|id| id.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        debug_log::log(
+                            "agent.goal",
+                            &format!("awaiting background jobs [{label}] before nudging"),
+                        );
+                        agent
+                            .jobs
+                            .wait_all(Duration::from_secs(GOAL_JOB_WAIT_SECS))
+                            .await;
+                        continue;
+                    }
+                    if result.used_tools {
+                        idle_rounds = 0;
+                    } else {
+                        idle_rounds += 1;
+                        if idle_rounds >= IDLE_GOAL_ROUNDS {
+                            let reason = format!(
+                                    "Goal stalled: {idle_rounds} consecutive iterations used no tools and emitted no completion signal."
+                                );
+                            let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
+                            let _ = events.send(AgentEvent::TurnFinished);
+                            return GoalOutcome::Blocked(reason);
+                        }
+                    }
+                    prompt = build_goal_nudge_prompt(iteration, max_iterations, objective);
+                }
+            },
+        }
+    }
+
+    let _ = events.send(AgentEvent::GoalBlocked(format!(
+        "Reached maximum iterations ({max_label}) without completing the goal."
+    )));
+    let _ = events.send(AgentEvent::TurnFinished);
+    GoalOutcome::MaxIterationsReached
+}

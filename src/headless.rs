@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
-use crate::agent::{Agent, AgentEvent, ApprovalDecision};
+use crate::agent::{run_goal, Agent, AgentEvent, ApprovalDecision};
 use crate::config::DEFAULT_OPENAI_MODEL;
 use crate::goal::GoalOutcome;
 use crate::herdr::{format_approval_message, HerdrReporter, HerdrSnapshot, HerdrState};
@@ -54,16 +54,16 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
 
     let title_client = Arc::clone(&agent.client);
     let handle = tokio::spawn(async move {
-        agent
-            .run_goal(
-                &obj,
-                verify.as_deref(),
-                max_iterations,
-                compact_tokens,
-                compact_message_count,
-                tx,
-            )
-            .await
+        run_goal(
+            &mut agent,
+            &obj,
+            verify.as_deref(),
+            max_iterations,
+            compact_tokens,
+            compact_message_count,
+            tx,
+        )
+        .await
     });
 
     let mut streamed_any = false;
