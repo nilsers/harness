@@ -407,7 +407,7 @@ fn build_quote_bars(
             Some((c_depth, c_color)) if level == c_depth => c_color,
             _ => depth_colors[(level - 1) % depth_colors.len()],
         };
-        spans.push(Span::styled("▎ ", Style::default().fg(color)));
+        spans.push(Span::styled("▋ ", Style::default().fg(color)));
     }
     spans
 }

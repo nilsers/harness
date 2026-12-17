@@ -76,18 +76,30 @@ fn lookup_callout(kind: &str) -> Option<CalloutSpec> {
             nerd_icon: "󰌶 ",
             unicode_icon: "✦ ",
             default_title: "Tip",
-            tone: CalloutTone::Hint,
+            tone: CalloutTone::Success,
+        }),
+        "HINT" => Some(CalloutSpec {
+            nerd_icon: "󰌶 ",
+            unicode_icon: "✦ ",
+            default_title: "Hint",
+            tone: CalloutTone::Success,
         }),
         "IMPORTANT" => Some(CalloutSpec {
             nerd_icon: "󰅾 ",
             unicode_icon: "★ ",
             default_title: "Important",
-            tone: CalloutTone::Quote,
+            tone: CalloutTone::Hint,
         }),
         "WARNING" => Some(CalloutSpec {
             nerd_icon: "󰀪 ",
             unicode_icon: "⚠ ",
             default_title: "Warning",
+            tone: CalloutTone::Warn,
+        }),
+        "ATTENTION" => Some(CalloutSpec {
+            nerd_icon: "󰀪 ",
+            unicode_icon: "⚠ ",
+            default_title: "Attention",
             tone: CalloutTone::Warn,
         }),
         "CAUTION" => Some(CalloutSpec {
@@ -108,34 +120,88 @@ fn lookup_callout(kind: &str) -> Option<CalloutSpec> {
             default_title: "Todo",
             tone: CalloutTone::Info,
         }),
-        "ABSTRACT" | "SUMMARY" | "TLDR" => Some(CalloutSpec {
+        "ABSTRACT" => Some(CalloutSpec {
             nerd_icon: "󰨸 ",
             unicode_icon: "▤ ",
             default_title: "Abstract",
-            tone: CalloutTone::Hint,
+            tone: CalloutTone::Info,
         }),
-        "SUCCESS" | "CHECK" | "DONE" => Some(CalloutSpec {
+        "SUMMARY" => Some(CalloutSpec {
+            nerd_icon: "󰨸 ",
+            unicode_icon: "▤ ",
+            default_title: "Summary",
+            tone: CalloutTone::Info,
+        }),
+        "TLDR" => Some(CalloutSpec {
+            nerd_icon: "󰨸 ",
+            unicode_icon: "▤ ",
+            default_title: "Tldr",
+            tone: CalloutTone::Info,
+        }),
+        "SUCCESS" => Some(CalloutSpec {
             nerd_icon: "󰄬 ",
             unicode_icon: "✓ ",
             default_title: "Success",
             tone: CalloutTone::Success,
         }),
-        "QUESTION" | "HELP" | "FAQ" => Some(CalloutSpec {
+        "CHECK" => Some(CalloutSpec {
+            nerd_icon: "󰄬 ",
+            unicode_icon: "✓ ",
+            default_title: "Check",
+            tone: CalloutTone::Success,
+        }),
+        "DONE" => Some(CalloutSpec {
+            nerd_icon: "󰄬 ",
+            unicode_icon: "✓ ",
+            default_title: "Done",
+            tone: CalloutTone::Success,
+        }),
+        "QUESTION" => Some(CalloutSpec {
             nerd_icon: "󰘥 ",
             unicode_icon: "? ",
             default_title: "Question",
             tone: CalloutTone::Warn,
         }),
-        "FAILURE" | "FAIL" | "MISSING" => Some(CalloutSpec {
+        "HELP" => Some(CalloutSpec {
+            nerd_icon: "󰘥 ",
+            unicode_icon: "? ",
+            default_title: "Help",
+            tone: CalloutTone::Warn,
+        }),
+        "FAQ" => Some(CalloutSpec {
+            nerd_icon: "󰘥 ",
+            unicode_icon: "? ",
+            default_title: "Faq",
+            tone: CalloutTone::Warn,
+        }),
+        "FAILURE" => Some(CalloutSpec {
             nerd_icon: "󰅖 ",
             unicode_icon: "✗ ",
             default_title: "Failure",
             tone: CalloutTone::Error,
         }),
-        "DANGER" | "ERROR" => Some(CalloutSpec {
+        "FAIL" => Some(CalloutSpec {
+            nerd_icon: "󰅖 ",
+            unicode_icon: "✗ ",
+            default_title: "Fail",
+            tone: CalloutTone::Error,
+        }),
+        "MISSING" => Some(CalloutSpec {
+            nerd_icon: "󰅖 ",
+            unicode_icon: "✗ ",
+            default_title: "Missing",
+            tone: CalloutTone::Error,
+        }),
+        "DANGER" => Some(CalloutSpec {
             nerd_icon: "󱐌 ",
             unicode_icon: "⚡ ",
             default_title: "Danger",
+            tone: CalloutTone::Error,
+        }),
+        "ERROR" => Some(CalloutSpec {
+            nerd_icon: "󱐌 ",
+            unicode_icon: "⚡ ",
+            default_title: "Error",
             tone: CalloutTone::Error,
         }),
         "BUG" => Some(CalloutSpec {
@@ -148,12 +214,18 @@ fn lookup_callout(kind: &str) -> Option<CalloutSpec> {
             nerd_icon: "󰉹 ",
             unicode_icon: "▸ ",
             default_title: "Example",
-            tone: CalloutTone::Quote,
+            tone: CalloutTone::Hint,
         }),
-        "QUOTE" | "CITE" => Some(CalloutSpec {
+        "QUOTE" => Some(CalloutSpec {
             nerd_icon: "󱆨 ",
             unicode_icon: "❝ ",
             default_title: "Quote",
+            tone: CalloutTone::Quote,
+        }),
+        "CITE" => Some(CalloutSpec {
+            nerd_icon: "󱆨 ",
+            unicode_icon: "❝ ",
+            default_title: "Cite",
             tone: CalloutTone::Quote,
         }),
         _ => None,

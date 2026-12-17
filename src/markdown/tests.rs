@@ -151,7 +151,7 @@ fn renders_callouts_with_bare_continuation_and_nested_blockquotes() {
         "> [!WARNING]+ Watch Out\n> Line one\n>\n> Line two\n\n> Outer\n> > Nested\n>> Compact";
     let lines = render_markdown(md, 80, &palette, IconMode::Unicode);
 
-    assert_eq!(line_text(&lines[0]), "▎ ⚠ Watch Out");
+    assert_eq!(line_text(&lines[0]), "▋ ⚠ Watch Out");
     assert_eq!(lines[0].spans[0].style.fg, Some(palette.yellow));
     assert_eq!(lines[0].spans[1].style.fg, Some(palette.yellow));
     assert!(lines[0].spans[1]
@@ -160,20 +160,78 @@ fn renders_callouts_with_bare_continuation_and_nested_blockquotes() {
         .contains(Modifier::BOLD));
 
     // Body and bare '>' continuation inherit warning color
-    assert_eq!(line_text(&lines[1]), "▎ Line one");
+    assert_eq!(line_text(&lines[1]), "▋ Line one");
     assert_eq!(lines[1].spans[0].style.fg, Some(palette.yellow));
-    assert_eq!(line_text(&lines[2]), "▎ ");
+    assert_eq!(line_text(&lines[2]), "▋ ");
     assert_eq!(lines[2].spans[0].style.fg, Some(palette.yellow));
-    assert_eq!(line_text(&lines[3]), "▎ Line two");
+    assert_eq!(line_text(&lines[3]), "▋ Line two");
     assert_eq!(lines[3].spans[0].style.fg, Some(palette.yellow));
 
     // Blank line resets callout; normal blockquotes use depth cycle
-    assert_eq!(line_text(&lines[5]), "▎ Outer");
+    assert_eq!(line_text(&lines[5]), "▋ Outer");
     assert_eq!(lines[5].spans[0].style.fg, Some(palette.cyan));
-    assert_eq!(line_text(&lines[6]), "▎ ▎ Nested");
+    assert_eq!(line_text(&lines[6]), "▋ ▋ Nested");
     assert_eq!(lines[6].spans[0].style.fg, Some(palette.cyan));
     assert_eq!(lines[6].spans[1].style.fg, Some(palette.blue));
-    assert_eq!(line_text(&lines[7]), "▎ ▎ Compact");
+    assert_eq!(line_text(&lines[7]), "▋ ▋ Compact");
+}
+
+#[test]
+fn renders_new_callout_kinds_with_individual_titles_and_aligned_tones() {
+    let palette = Palette::ansi();
+    let md = "> [!HINT]\n\n> [!ATTENTION]\n\n> [!SUMMARY]\n\n> [!TLDR]\n\n> [!CHECK]\n\n> [!DONE]\n\n> [!HELP]\n\n> [!FAQ]\n\n> [!FAIL]\n\n> [!MISSING]\n\n> [!ERROR]\n\n> [!CITE]\n\n> [!TIP]\n\n> [!IMPORTANT]\n\n> [!EXAMPLE]\n\n> [!ABSTRACT]";
+    let lines = render_markdown(md, 80, &palette, IconMode::Unicode);
+
+    let titles: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .skip(1)
+                .map(|s| s.content.trim())
+                .filter(|t| !t.is_empty())
+                .collect::<String>()
+        })
+        .collect();
+
+    for (needle, expected) in [
+        ("Hint", "✦ Hint"),
+        ("Attention", "⚠ Attention"),
+        ("Summary", "▤ Summary"),
+        ("Tldr", "▤ Tldr"),
+        ("Check", "✓ Check"),
+        ("Done", "✓ Done"),
+        ("Help", "? Help"),
+        ("Faq", "? Faq"),
+        ("Fail", "✗ Fail"),
+        ("Missing", "✗ Missing"),
+        ("Error", "⚡ Error"),
+        ("Cite", "❝ Cite"),
+        ("Tip", "✦ Tip"),
+        ("Important", "★ Important"),
+        ("Example", "▸ Example"),
+        ("Abstract", "▤ Abstract"),
+    ] {
+        let _ = needle;
+        assert!(
+            titles.contains(&expected.to_string()),
+            "missing title {expected:?}, got {titles:?}"
+        );
+    }
+
+    let title_color = |needle: &str| -> Option<ratatui::style::Color> {
+        lines
+            .iter()
+            .find(|l| line_text(l).contains(needle))
+            .and_then(|l| l.spans.get(1))
+            .and_then(|s| s.style.fg)
+    };
+    assert_eq!(title_color("✦ Hint"), Some(palette.green));
+    assert_eq!(title_color("⚠ Attention"), Some(palette.yellow));
+    assert_eq!(title_color("▤ Summary"), Some(palette.blue));
+    assert_eq!(title_color("✦ Tip"), Some(palette.green));
+    assert_eq!(title_color("★ Important"), Some(palette.cyan));
+    assert_eq!(title_color("▸ Example"), Some(palette.cyan));
 }
 
 #[test]
