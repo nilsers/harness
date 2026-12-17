@@ -5,7 +5,7 @@ use ratatui::text::Span;
 
 use crate::theme::Palette;
 
-use super::icons::{link_icon, IconMode, LinkIconKind};
+use super::icons::{footnote_icon, link_icon, IconMode, LinkIconKind};
 
 pub(super) fn parse_inline_spans(
     text: &str,
@@ -212,6 +212,48 @@ pub(super) fn parse_inline_spans(
             }
         }
 
+        if rest.starts_with('<') {
+            if let Some(close_rel) = rest.find('>') {
+                let inner = &rest[1..close_rel];
+                if !inner.is_empty()
+                    && !inner.contains('<')
+                    && !inner.contains(char::is_whitespace)
+                    && !inner.contains('[')
+                {
+                    if let Some(kind) = autolink_kind(inner) {
+                        flush_plain(&mut plain, &mut spans);
+                        let icon = link_icon(kind, icons);
+                        let link_style = base_style
+                            .fg(palette.blue)
+                            .add_modifier(Modifier::UNDERLINED);
+                        spans.push(Span::styled(format!("{icon}{inner}"), link_style));
+                        i += close_rel + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if rest.starts_with("[^") && rest.len() > 3 {
+            if let Some(close_bracket) = rest.find(']') {
+                let label = &rest[2..close_bracket];
+                let valid = !label.is_empty()
+                    && !label.contains('[')
+                    && !label.contains(']')
+                    && !label.contains(char::is_whitespace);
+                if valid {
+                    flush_plain(&mut plain, &mut spans);
+                    let footnote_style = base_style.fg(palette.cyan).add_modifier(Modifier::BOLD);
+                    spans.push(Span::styled(
+                        format!("{}{}", footnote_icon(icons), to_superscript(label)),
+                        footnote_style,
+                    ));
+                    i += close_bracket + 1;
+                    continue;
+                }
+            }
+        }
+
         let ch = rest.chars().next().unwrap();
         plain.push(ch);
         i += ch.len_utf8();
@@ -249,4 +291,80 @@ fn classify_url(url: &str) -> LinkIconKind {
     } else {
         LinkIconKind::Hyperlink
     }
+}
+
+fn autolink_kind(inner: &str) -> Option<LinkIconKind> {
+    let lower = inner.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        Some(LinkIconKind::Web)
+    } else if is_email(inner) {
+        Some(LinkIconKind::Email)
+    } else {
+        None
+    }
+}
+
+fn is_email(inner: &str) -> bool {
+    let Some((local, domain)) = inner.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || domain.is_empty() || domain.contains('@') {
+        return false;
+    }
+    let Some((label, tld)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    !label.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn to_superscript(label: &str) -> String {
+    let mut out = String::new();
+    for ch in label.chars() {
+        match ch {
+            '0'..='9' => out.push(match ch {
+                '0' => '⁰',
+                '1' => '¹',
+                '2' => '²',
+                '3' => '³',
+                '4' => '⁴',
+                '5' => '⁵',
+                '6' => '⁶',
+                '7' => '⁷',
+                '8' => '⁸',
+                '9' => '⁹',
+                _ => '·',
+            }),
+            'a'..='z' => out.push(match ch {
+                'a' => 'ᵃ',
+                'b' => 'ᵇ',
+                'c' => 'ᶜ',
+                'd' => 'ᵈ',
+                'e' => 'ᵉ',
+                'f' => 'ᶠ',
+                'g' => 'ᵍ',
+                'h' => 'ʰ',
+                'i' => 'ⁱ',
+                'j' => 'ʲ',
+                'k' => 'ᵏ',
+                'l' => 'ˡ',
+                'm' => 'ᵐ',
+                'n' => 'ⁿ',
+                'o' => 'ᵒ',
+                'p' => 'ᵖ',
+                'r' => 'ʳ',
+                's' => 'ˢ',
+                't' => 'ᵗ',
+                'u' => 'ᵘ',
+                'v' => 'ᵛ',
+                'w' => 'ʷ',
+                'x' => 'ˣ',
+                'y' => 'ʸ',
+                'z' => 'ᶻ',
+                _ => '·',
+            }),
+            'A'..='Z' => out.push('·'),
+            _ => out.push('·'),
+        }
+    }
+    out
 }

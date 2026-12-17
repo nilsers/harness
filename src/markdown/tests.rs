@@ -485,3 +485,62 @@ fn parses_parenthesis_ordered_list_markers() {
     assert_eq!(lines[0].spans[0].style.fg, Some(palette.magenta));
     assert_eq!(lines[1].spans[0].content.as_ref(), "2) ");
 }
+
+#[test]
+fn renders_autolinks_with_icons_and_concealed_brackets() {
+    let palette = Palette::ansi();
+    let md =
+        "Visit <https://example.com> or mail <user@example.com>, but <not a link> stays plain.";
+    let nerd = render_markdown(md, 120, &palette, IconMode::Nerd);
+    assert_eq!(
+        line_text(&nerd[0]),
+        "Visit 󰖟 https://example.com or mail 󰀓 user@example.com, but <not a link> stays plain."
+    );
+    let web_span = nerd[0]
+        .spans
+        .iter()
+        .find(|s| s.content.contains("https://example.com"));
+    assert!(web_span.is_some_and(|s| s.style.add_modifier.contains(Modifier::UNDERLINED)));
+
+    let uni = render_markdown(md, 120, &palette, IconMode::Unicode);
+    assert_eq!(
+        line_text(&uni[0]),
+        "Visit ↗ https://example.com or mail ✉ user@example.com, but <not a link> stays plain."
+    );
+}
+
+#[test]
+fn renders_footnote_references_with_icon_and_superscript() {
+    let palette = Palette::ansi();
+    let lines = render_markdown(
+        "Some claim[^1] and a note[^note2] here.",
+        80,
+        &palette,
+        IconMode::Nerd,
+    );
+    let rendered = line_text(&lines[0]);
+    assert_eq!(rendered, "Some claim󰯔 ¹ and a note󰯔 ⁿᵒᵗᵉ² here.");
+    let foot_span = lines[0].spans.iter().find(|s| s.content.contains('¹'));
+    assert!(foot_span.is_some_and(|s| s.style.fg == Some(palette.cyan)));
+
+    let uni = render_markdown("Ref[^42]", 40, &palette, IconMode::Unicode);
+    assert_eq!(line_text(&uni[0]), "Ref¶ ⁴²");
+}
+
+#[test]
+fn footnote_and_autolink_parsing_respects_utf8_boundaries() {
+    let palette = Palette::ansi();
+    let lines = render_markdown(
+        "Café [^café] and <https://exämple.com>",
+        80,
+        &palette,
+        IconMode::Nerd,
+    );
+    let rendered = line_text(&lines[0]);
+    assert!(rendered.contains("Café"));
+    assert!(rendered.contains("https://exämple.com"), "got {rendered:?}");
+    assert!(
+        !rendered.contains("<https://"),
+        "brackets must be concealed"
+    );
+}

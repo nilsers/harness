@@ -114,6 +114,13 @@ pub fn lang_icon(lang: &str, mode: IconMode) -> &'static str {
     }
 }
 
+pub fn footnote_icon(mode: IconMode) -> &'static str {
+    match mode {
+        IconMode::Nerd => "󰯔 ",
+        IconMode::Unicode => "¶ ",
+    }
+}
+
 pub fn link_icon(kind: LinkIconKind, mode: IconMode) -> &'static str {
     match (kind, mode) {
         (LinkIconKind::Web, IconMode::Nerd) => "󰖟 ",
