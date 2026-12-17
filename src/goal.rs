@@ -15,7 +15,30 @@ pub enum GoalOutcome {
     MaxIterationsReached,
 }
 
+pub fn display_summary(summary: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in summary.lines() {
+        let trimmed = line.trim_start();
+        let rest = trimmed
+            .strip_prefix("[!SUMMARY]+")
+            .or_else(|| trimmed.strip_prefix("[!SUMMARY]-"))
+            .or_else(|| trimmed.strip_prefix("[!SUMMARY]"));
+        if let Some(rest) = rest {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                lines.push(rest);
+            }
+        } else {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
 pub fn parse_goal_signal(text: &str) -> Option<GoalSignal> {
+    if let Some(body) = extract_summary_callout(text) {
+        return Some(GoalSignal::Complete(body));
+    }
     if let Some(body) = extract_tag(text, "GOAL_COMPLETE") {
         return Some(GoalSignal::Complete(body));
     }
@@ -23,6 +46,27 @@ pub fn parse_goal_signal(text: &str) -> Option<GoalSignal> {
         return Some(GoalSignal::Blocked(body));
     }
     None
+}
+
+fn extract_summary_callout(text: &str) -> Option<String> {
+    let mut block: Option<String> = None;
+    let mut started = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if !started && trimmed.starts_with("[!SUMMARY]") {
+            started = true;
+            block = Some(line.to_string());
+        } else if started {
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some(b) = block.as_mut() {
+                b.push('\n');
+                b.push_str(line);
+            }
+        }
+    }
+    block.map(|b| b.trim().to_string())
 }
 
 fn extract_tag(text: &str, tag: &str) -> Option<String> {
@@ -56,7 +100,7 @@ pub fn build_goal_initial_prompt(objective: &str, verify_code: Option<&str>) -> 
          Instructions:\n\
          - Work autonomously using `bash` (files/processes) and `execute_code` (stateful Python 3) until the objective is completely achieved and verified. Chain and batch related commands (e.g., using `&&`, `;`, pipes, or subshells) together within a single `bash` call rather than issuing separate tool calls for each step.\n\
          - Test and verify your work before finishing.\n\
-         - When finished and verified, include `<GOAL_COMPLETE>brief summary of what was achieved</GOAL_COMPLETE>` in your response.\n\
+         - When finished and verified, report the outcome as a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (the title after `[!SUMMARY]` becomes the callout heading, e.g. `[!SUMMARY] Goal achieved`).\n\
          - Only if you are genuinely blocked and cannot proceed, include `<GOAL_BLOCKED>reason</GOAL_BLOCKED>`."
     )
 }
@@ -73,14 +117,13 @@ pub fn build_goal_nudge_prompt(
     format!(
         "Goal iteration {iter_label} — the goal is not marked complete yet.\n\
          Objective: {objective}\n\
-         Continue working toward the goal, chaining and batching related commands within single `bash` calls when possible. Verify your results using `bash` or `execute_code`, and emit \
-         `<GOAL_COMPLETE>summary</GOAL_COMPLETE>` once done (or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if stuck)."
+         Continue working toward the goal, chaining and batching related commands within single `bash` calls when possible. Verify your results using `bash` or `execute_code`, and once done report a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if stuck)."
     )
 }
 
 pub fn build_verification_failed_prompt(output: &ToolOutput) -> String {
     format!(
-        "Verification check FAILED after your <GOAL_COMPLETE> signal. Do not stop yet — fix the issue and verify again.\n\
+        "Verification check FAILED after your goal completion signal. Do not stop yet — fix the issue and verify again.\n\
          Verification output:\n{}",
         output.format_for_llm()
     )
@@ -129,4 +172,35 @@ mod tests {
     fn returns_none_when_no_signal_present() {
         assert_eq!(parse_goal_signal("Still working on step 2..."), None);
     }
+}
+
+#[test]
+fn parses_summary_callout_completion() {
+    let text = "Done!\n\n[!SUMMARY] Implemented solver and verified 100%.\nAll tests pass.";
+    assert_eq!(
+        parse_goal_signal(text),
+        Some(GoalSignal::Complete(
+            "[!SUMMARY] Implemented solver and verified 100%.\nAll tests pass.".to_string()
+        ))
+    );
+}
+
+#[test]
+fn summary_callout_with_inline_title() {
+    let text = "[!SUMMARY]+ Goal reached";
+    assert_eq!(
+        parse_goal_signal(text),
+        Some(GoalSignal::Complete("[!SUMMARY]+ Goal reached".to_string()))
+    );
+}
+
+#[test]
+fn summary_callout_signal_is_preferred_over_legacy_tag() {
+    let text = "[!SUMMARY] callout summary\n\n<GOAL_COMPLETE>legacy tag summary</GOAL_COMPLETE>";
+    assert_eq!(
+        parse_goal_signal(text),
+        Some(GoalSignal::Complete(
+            "[!SUMMARY] callout summary".to_string()
+        ))
+    );
 }

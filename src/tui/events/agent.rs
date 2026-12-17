@@ -193,7 +193,10 @@ pub(crate) fn handle_agent_event(
         AgentEvent::GoalCompleted(summary) => {
             app.set_status(AgentStatus::Idle);
             app.active_goal = None;
-            app.push_transcript(TranscriptItem::System(format!("Goal completed: {summary}")));
+            app.push_transcript(TranscriptItem::System(format!(
+                "Goal completed: {}",
+                crate::goal::display_summary(&summary)
+            )));
             app.mark_unread_if_manual();
         }
         AgentEvent::GoalBlocked(reason) => {

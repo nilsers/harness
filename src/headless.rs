@@ -95,7 +95,7 @@ fn emit_json_event(ev: &AgentEvent) {
         }),
         AgentEvent::GoalCompleted(summary) => serde_json::json!({
             "type": "goal_completed",
-            "summary": summary,
+            "summary": crate::goal::display_summary(summary),
         }),
         AgentEvent::GoalBlocked(reason) => serde_json::json!({
             "type": "goal_blocked",
@@ -444,7 +444,10 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                     println!();
                     stdout_needs_newline = false;
                 }
-                println!("\n[goal] COMPLETED: {summary}");
+                println!(
+                    "\n[goal] COMPLETED: {}",
+                    crate::goal::display_summary(&summary)
+                );
             }
             AgentEvent::GoalBlocked(reason) => {
                 if stdout_needs_newline {
