@@ -417,6 +417,7 @@ pub fn outline(workdir: &Path, rel_path: &str, limit: usize) -> Result<FileOutli
         path,
         items: items.into_iter().take(limit).collect(),
         truncated_count,
+        stale: false,
     })
 }
 

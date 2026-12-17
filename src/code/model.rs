@@ -70,6 +70,9 @@ pub struct FileOutline {
     pub items: Vec<OutlineItem>,
     /// Number of definitions beyond the returned limit.
     pub truncated_count: usize,
+    /// Source changed since the SCIP index was built.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 /// How a `show` target selects a symbol or line.

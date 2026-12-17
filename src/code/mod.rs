@@ -4,6 +4,7 @@
 pub mod files;
 pub mod format;
 pub mod model;
+pub mod scip;
 pub mod treesitter;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub use model::{
     SearchHit, SearchResult, ShowSelector, SymbolKind, SymbolSlice, SyntaxCheckResult,
     SyntaxDiagnostic,
 };
+pub use scip::{ScipLookup, ScipStatusInfo, ScipWorkspace};
 
 /// Façade over the code intelligence backends for one workspace directory.
 pub struct CodeWorkspace {
@@ -91,7 +93,12 @@ impl CodeWorkspace {
                 .iter()
                 .map(|name| name.to_string())
                 .collect(),
-            scip_indexed: false,
+            scip_indexed: self.scip_workspace().ok().flatten().is_some(),
         }
+    }
+
+    /// Loaded SCIP workspace, or `None` when no index exists for the scope.
+    pub fn scip_workspace(&self) -> Result<Option<ScipWorkspace>> {
+        scip::load_workspace(&self.workdir, None)
     }
 }

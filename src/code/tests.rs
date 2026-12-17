@@ -705,3 +705,748 @@ fn impls_resolve_both_directions_across_languages() {
         .iter()
         .any(|e| e.subject == "Sub" && e.target == "Base"));
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4: SCIP wire decoder, config discovery, and query engine tests.
+// ---------------------------------------------------------------------------
+
+mod scip_tests {
+    use super::tempfile_stub::TempDir;
+    use crate::code::scip::config::{discover_index_files, ScipConfig, ScipIndexEntry};
+    use crate::code::scip::model::{
+        decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipMetadata, ScipOccurrence,
+        ScipRange, ScipRelationship, ScipSymbolDocumentation, ScipSymbolInfo, ScipSymbolKind,
+        ScipToolInfo, SymbolRoles,
+    };
+    use crate::code::scip::proto::WireReader;
+    use crate::code::scip::query::{RoleFilter, ScipLookup, ScipWorkspace};
+
+    struct Buf(Vec<u8>);
+
+    impl Buf {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn varint(&mut self, mut value: u64) -> &mut Self {
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    self.0.push(byte);
+                    break;
+                }
+                self.0.push(byte | 0x80);
+            }
+            self
+        }
+
+        fn tag(&mut self, field: u32, wire_type: u8) -> &mut Self {
+            self.varint((u64::from(field) << 3) | u64::from(wire_type))
+        }
+
+        fn str_field(&mut self, field: u32, value: &str) -> &mut Self {
+            self.tag(field, 2);
+            self.varint(value.len() as u64);
+            self.0.extend_from_slice(value.as_bytes());
+            self
+        }
+
+        fn bytes_field(&mut self, field: u32, payload: &[u8]) -> &mut Self {
+            self.tag(field, 2);
+            self.varint(payload.len() as u64);
+            self.0.extend_from_slice(payload);
+            self
+        }
+
+        fn varint_field(&mut self, field: u32, value: u64) -> &mut Self {
+            self.tag(field, 0);
+            self.varint(value);
+            self
+        }
+
+        fn fixed64_field(&mut self, field: u32, value: u64) -> &mut Self {
+            self.tag(field, 1);
+            self.0.extend_from_slice(&value.to_le_bytes());
+            self
+        }
+
+        fn fixed32_field(&mut self, field: u32, value: u32) -> &mut Self {
+            self.tag(field, 5);
+            self.0.extend_from_slice(&value.to_le_bytes());
+            self
+        }
+
+        fn packed_i32(&mut self, field: u32, values: &[i32]) -> &mut Self {
+            let mut payload = Buf::new();
+            for value in values {
+                payload.varint(*value as u64);
+            }
+            self.bytes_field(field, &payload.0)
+        }
+    }
+
+    fn encode_occurrence(occ: &ScipOccurrence, range_3: bool) -> Vec<u8> {
+        let mut buf = Buf::new();
+        if range_3 {
+            buf.packed_i32(
+                1,
+                &[
+                    occ.range.start_line as i32,
+                    occ.range.start_col as i32,
+                    occ.range.end_line as i32,
+                ],
+            );
+        } else {
+            buf.packed_i32(
+                1,
+                &[
+                    occ.range.start_line as i32,
+                    occ.range.start_col as i32,
+                    occ.range.end_line as i32,
+                    occ.range.end_col as i32,
+                ],
+            );
+        }
+        buf.str_field(2, &occ.symbol)
+            .varint_field(3, occ.roles.0 as u64)
+            .varint_field(4, u64::from(occ.syntax_kind));
+        if let Some(enclosing) = &occ.enclosing_range {
+            buf.packed_i32(
+                5,
+                &[
+                    enclosing.start_line as i32,
+                    enclosing.start_col as i32,
+                    enclosing.end_line as i32,
+                    enclosing.end_col as i32,
+                ],
+            );
+        }
+        buf.0
+    }
+
+    fn encode_document(doc: &ScipDocument, range_3: bool) -> Vec<u8> {
+        let mut buf = Buf::new();
+        buf.str_field(1, &doc.relative_path);
+        for occ in &doc.occurrences {
+            let payload = encode_occurrence(occ, range_3);
+            buf.bytes_field(2, &payload);
+        }
+        for info in &doc.symbols {
+            let mut info_buf = Buf::new();
+            info_buf.str_field(1, &info.symbol);
+            if !info.documentation.text.is_empty() {
+                let mut doc_buf = Buf::new();
+                doc_buf.str_field(1, &info.documentation.text);
+                info_buf.bytes_field(2, &doc_buf.0);
+            }
+            for rel in &info.relationships {
+                let mut rel_buf = Buf::new();
+                rel_buf
+                    .str_field(1, &rel.symbol)
+                    .varint_field(2, u64::from(rel.is_reference))
+                    .varint_field(3, u64::from(rel.is_implementation))
+                    .varint_field(4, u64::from(rel.is_type_definition))
+                    .varint_field(5, u64::from(rel.is_definition));
+                info_buf.bytes_field(3, &rel_buf.0);
+            }
+            info_buf.varint_field(4, kind_number(info.kind));
+            info_buf.str_field(5, &info.display_name);
+            if !info.signature_documentation.text.is_empty() {
+                let mut sig_buf = Buf::new();
+                sig_buf.str_field(1, &info.signature_documentation.text);
+                info_buf.bytes_field(6, &sig_buf.0);
+            }
+            info_buf.str_field(7, &info.enclosing_symbol);
+            buf.bytes_field(3, &info_buf.0);
+        }
+        buf.str_field(4, &doc.language);
+        match doc.position_encoding {
+            PositionEncoding::Unspecified => {}
+            PositionEncoding::Utf8 => {
+                buf.varint_field(6, 1);
+            }
+            PositionEncoding::Utf16 => {
+                buf.varint_field(6, 2);
+            }
+            PositionEncoding::Utf32 => {
+                buf.varint_field(6, 3);
+            }
+        }
+        buf.0
+    }
+
+    fn kind_number(kind: ScipSymbolKind) -> u64 {
+        match kind {
+            ScipSymbolKind::Unspecified => 0,
+            ScipSymbolKind::Array => 1,
+            ScipSymbolKind::Singleton => 2,
+            ScipSymbolKind::Object => 3,
+            ScipSymbolKind::Property => 4,
+            ScipSymbolKind::Method => 5,
+            ScipSymbolKind::Function => 6,
+            ScipSymbolKind::Constructor => 7,
+            ScipSymbolKind::Field => 8,
+            ScipSymbolKind::Variable => 9,
+            ScipSymbolKind::Class => 10,
+            ScipSymbolKind::Interface => 11,
+            ScipSymbolKind::MethodInterface => 12,
+            ScipSymbolKind::VirtualInterface => 13,
+            ScipSymbolKind::TypeAlias => 14,
+            ScipSymbolKind::Enum => 15,
+            ScipSymbolKind::EnumMember => 16,
+            ScipSymbolKind::Constant => 17,
+            ScipSymbolKind::Struct => 18,
+            ScipSymbolKind::Event => 19,
+            ScipSymbolKind::Union => 20,
+            ScipSymbolKind::TypeParameter => 21,
+            ScipSymbolKind::Parameter => 22,
+            ScipSymbolKind::Other(n) => u64::from(n),
+        }
+    }
+
+    fn encode_index(index: &ScipIndex) -> Vec<u8> {
+        let mut buf = Buf::new();
+        let mut meta_buf = Buf::new();
+        meta_buf
+            .varint_field(1, u64::from(index.metadata.version))
+            .str_field(3, &index.metadata.project_root);
+        match index.metadata.text_document_encoding {
+            PositionEncoding::Unspecified => {}
+            PositionEncoding::Utf8 => {
+                meta_buf.varint_field(4, 1);
+            }
+            PositionEncoding::Utf16 => {
+                meta_buf.varint_field(4, 2);
+            }
+            PositionEncoding::Utf32 => {
+                meta_buf.varint_field(4, 3);
+            }
+        }
+        if let Some(tool) = &index.metadata.tool {
+            let mut tool_buf = Buf::new();
+            tool_buf
+                .str_field(1, &tool.name)
+                .str_field(2, &tool.version);
+            for arg in &tool.arguments {
+                tool_buf.str_field(3, arg);
+            }
+            meta_buf.bytes_field(2, &tool_buf.0);
+        }
+        buf.bytes_field(1, &meta_buf.0);
+        for doc in &index.documents {
+            let payload = encode_document(doc, true);
+            buf.bytes_field(2, &payload);
+        }
+        for symbol in &index.external_symbols {
+            buf.str_field(3, symbol);
+        }
+        buf.0
+    }
+
+    fn occ(
+        symbol: &str,
+        roles: u32,
+        start_line: u32,
+        start_col: u32,
+        end_line: u32,
+    ) -> ScipOccurrence {
+        ScipOccurrence {
+            range: ScipRange {
+                start_line,
+                start_col,
+                end_line,
+                end_col: end_line + 1,
+            },
+            symbol: symbol.to_string(),
+            roles: SymbolRoles(roles),
+            syntax_kind: 0,
+            enclosing_range: None,
+            override_ranges: Vec::new(),
+        }
+    }
+
+    fn info(symbol: &str, kind: ScipSymbolKind, display: &str) -> ScipSymbolInfo {
+        ScipSymbolInfo {
+            symbol: symbol.to_string(),
+            documentation: ScipSymbolDocumentation::default(),
+            relationships: Vec::new(),
+            kind,
+            display_name: display.to_string(),
+            signature_documentation: ScipSymbolDocumentation::default(),
+            enclosing_symbol: String::new(),
+        }
+    }
+
+    fn write_index(dir: &TempDir, rel: &str, index: &ScipIndex) {
+        let bytes = encode_index(index);
+        let full = dir.path().join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        std::fs::write(full, bytes).ok();
+    }
+
+    fn load_workspace_at(dir: &TempDir) -> ScipWorkspace {
+        let discovered = match discover_index_files(dir.path(), None) {
+            Ok(discovered) => discovered,
+            Err(_) => panic!("discovery failed"),
+        };
+        let workspace = match ScipWorkspace::load(dir.path(), &discovered) {
+            Ok(Some(workspace)) => workspace,
+            Ok(None) => panic!("expected a loaded workspace"),
+            Err(_) => panic!("workspace load failed"),
+        };
+        workspace
+    }
+
+    #[test]
+    fn decode_index_round_trip() {
+        let symbol = "scheme github.com/harness#./src/lib.rs:MyStruct";
+        let index = ScipIndex {
+            metadata: ScipMetadata {
+                version: 1,
+                tool: Some(ScipToolInfo {
+                    name: "harness-test".to_string(),
+                    version: "0.1".to_string(),
+                    arguments: vec!["--lang".to_string(), "rust".to_string()],
+                }),
+                project_root: "/proj".to_string(),
+                text_document_encoding: PositionEncoding::Utf8,
+            },
+            documents: vec![ScipDocument {
+                relative_path: "src/lib.rs".to_string(),
+                occurrences: vec![occ(symbol, SymbolRoles::DEFINITION, 0, 0, 2)],
+                symbols: vec![ScipSymbolInfo {
+                    documentation: ScipSymbolDocumentation {
+                        text: "A struct.".to_string(),
+                    },
+                    signature_documentation: ScipSymbolDocumentation {
+                        text: "pub struct MyStruct".to_string(),
+                    },
+                    ..info(symbol, ScipSymbolKind::Struct, "MyStruct")
+                }],
+                language: "Rust".to_string(),
+                position_encoding: PositionEncoding::Utf8,
+            }],
+            external_symbols: vec!["scheme github.com/harness#./other.rs:Other".to_string()],
+        };
+
+        let decoded = match decode_index(&encode_index(&index)) {
+            Ok(decoded) => decoded,
+            Err(_) => panic!("decode failed"),
+        };
+        assert_eq!(decoded.metadata.version, 1);
+        let tool = match decoded.metadata.tool {
+            Some(tool) => tool,
+            None => panic!("missing tool info"),
+        };
+        assert_eq!(tool.name, "harness-test");
+        assert_eq!(tool.arguments, vec!["--lang", "rust"]);
+        assert_eq!(decoded.metadata.project_root, "/proj");
+        assert_eq!(
+            decoded.metadata.text_document_encoding,
+            PositionEncoding::Utf8
+        );
+        assert_eq!(decoded.documents.len(), 1);
+        let doc = &decoded.documents[0];
+        assert_eq!(doc.relative_path, "src/lib.rs");
+        assert_eq!(doc.language, "Rust");
+        assert_eq!(doc.occurrences.len(), 1);
+        assert!(doc.occurrences[0].roles.is_definition());
+        assert_eq!(doc.occurrences[0].range.end_col, 3);
+        assert_eq!(doc.symbols.len(), 1);
+        assert_eq!(doc.symbols[0].documentation.text, "A struct.");
+        assert_eq!(
+            doc.symbols[0].signature_documentation.text,
+            "pub struct MyStruct"
+        );
+        assert_eq!(decoded.external_symbols.len(), 1);
+    }
+
+    #[test]
+    fn decode_handles_four_element_ranges() {
+        let mut buf = Buf::new();
+        let mut doc_buf = Buf::new();
+        doc_buf.str_field(1, "a.rs");
+        let mut occ_buf = Buf::new();
+        occ_buf.packed_i32(1, &[2, 4, 6, 8]).str_field(2, "sym");
+        doc_buf.bytes_field(2, &occ_buf.0);
+        buf.bytes_field(2, &doc_buf.0);
+
+        let decoded = match decode_index(&buf.0) {
+            Ok(decoded) => decoded,
+            Err(_) => panic!("decode failed"),
+        };
+        let range = decoded.documents[0].occurrences[0].range;
+        assert_eq!(
+            (
+                range.start_line,
+                range.start_col,
+                range.end_line,
+                range.end_col
+            ),
+            (2, 4, 6, 8)
+        );
+    }
+
+    #[test]
+    fn decode_skips_unknown_wire_fields() {
+        let mut buf = Buf::new();
+        buf.varint_field(90, 42)
+            .fixed64_field(91, 7)
+            .fixed32_field(92, 9);
+        buf.bytes_field(93, b"junk");
+        let mut doc_buf = Buf::new();
+        doc_buf.str_field(1, "a.rs");
+        buf.bytes_field(2, &doc_buf.0);
+
+        let decoded = match decode_index(&buf.0) {
+            Ok(decoded) => decoded,
+            Err(_) => panic!("decode failed"),
+        };
+        assert_eq!(decoded.documents.len(), 1);
+        assert_eq!(decoded.documents[0].relative_path, "a.rs");
+    }
+
+    #[test]
+    fn decode_rejects_corrupt_input() {
+        assert!(decode_index(&[0x08]).is_err());
+        assert!(decode_index(&[0x0a, 0x50, b'a']).is_err());
+        assert!(decode_index(&[0x0b]).is_err());
+        assert!(decode_index(&[0x0a, 0x02, 0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn wire_reader_rejects_deep_nesting() {
+        // Innermost payload is a valid message (field 2, len 1), so every
+        // nesting level up to 30 must be decoded, exceeding the depth cap.
+        let mut payload = vec![0x12, 0x01, 0x00];
+        for _ in 0..30 {
+            let mut outer = vec![0x0a];
+            outer.push(payload.len() as u8);
+            outer.extend_from_slice(&payload);
+            payload = outer;
+        }
+        let mut top = vec![0x0a];
+        top.push(payload.len() as u8);
+        top.extend_from_slice(&payload);
+        assert!(decode_index(&top).is_err());
+
+        let mut reader = WireReader::new(&payload);
+        assert!(reader.read_tag().is_ok());
+    }
+
+    #[test]
+    fn local_symbols_are_scoped_per_document() {
+        let dir = TempDir::new("scip-local");
+        dir.write("a.rs", "fn main() {}\n");
+        dir.write("b.rs", "fn main() {}\n");
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.documents.push(ScipDocument {
+            relative_path: "a.rs".to_string(),
+            occurrences: vec![occ("local 0 0 main", SymbolRoles::DEFINITION, 0, 3, 0)],
+            symbols: vec![info("local 0 0 main", ScipSymbolKind::Function, "main")],
+            language: "Rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+        });
+        index.documents.push(ScipDocument {
+            relative_path: "b.rs".to_string(),
+            occurrences: vec![occ("local 0 1 main", SymbolRoles::DEFINITION, 0, 3, 0)],
+            symbols: vec![info("local 0 1 main", ScipSymbolKind::Function, "main")],
+            language: "Rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+        });
+        write_index(&dir, ".harness/scip/index.scip", &index);
+
+        let workspace = load_workspace_at(&dir);
+        match workspace.outline("a.rs", 10) {
+            ScipLookup::Found(outline) => assert_eq!(outline.items.len(), 1),
+            ScipLookup::NotIndexed => panic!("a.rs should be indexed"),
+        }
+        match workspace.references("local 0 0 main", RoleFilter::All, 10) {
+            ScipLookup::Found(result) => {
+                let total: usize = result.groups.iter().map(|g| g.occurrences.len()).sum();
+                assert_eq!(total, 1);
+                assert_eq!(result.groups[0].path, "a.rs");
+            }
+            ScipLookup::NotIndexed => panic!("expected found"),
+        }
+    }
+
+    #[test]
+    fn utf16_and_multibyte_columns_match() {
+        let dir = TempDir::new("scip-utf16");
+        let line = "fn main() { let \u{1F600} = 1; }";
+        dir.write("a.rs", line);
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.documents.push(ScipDocument {
+            relative_path: "a.rs".to_string(),
+            occurrences: vec![ScipOccurrence {
+                range: ScipRange {
+                    start_line: 0,
+                    start_col: 16,
+                    end_line: 0,
+                    end_col: 18,
+                },
+                symbol: "local 0 0 emoji".to_string(),
+                roles: SymbolRoles(SymbolRoles::READ_ACCESS),
+                syntax_kind: 0,
+                enclosing_range: None,
+                override_ranges: Vec::new(),
+            }],
+            symbols: vec![info("local 0 0 emoji", ScipSymbolKind::Variable, "emoji")],
+            language: "Rust".to_string(),
+            position_encoding: PositionEncoding::Utf16,
+        });
+        write_index(&dir, ".harness/scip/index.scip", &index);
+
+        let workspace = load_workspace_at(&dir);
+        // 1-based user column 17 maps to UTF-16 column 16, the emoji itself.
+        match workspace.references("a.rs:1:17", RoleFilter::All, 10) {
+            ScipLookup::Found(result) => {
+                assert_eq!(result.groups.len(), 1);
+                let occurrence = &result.groups[0].occurrences[0];
+                assert_eq!(occurrence.line, 1);
+                assert_eq!(occurrence.column, 17);
+                assert!(
+                    occurrence.excerpt.starts_with('\u{1F600}'),
+                    "got {:?}",
+                    occurrence.excerpt
+                );
+            }
+            ScipLookup::NotIndexed => panic!("expected found"),
+        }
+    }
+
+    #[test]
+    fn multi_index_polyglot_with_root_prefix() {
+        let dir = TempDir::new("scip-polyglot");
+        dir.write("pkg-a/src/a.py", "def alpha():\n    pass\n");
+        dir.write("pkg-b/src/b.ts", "function beta() {}\n");
+
+        let mut index_a = ScipIndex::default();
+        index_a.metadata.version = 1;
+        index_a.documents.push(ScipDocument {
+            relative_path: "pkg-a/src/a.py".to_string(),
+            occurrences: vec![occ(
+                "scheme github.com/h#./pkg-a/src/a.py:alpha().",
+                SymbolRoles::DEFINITION,
+                0,
+                4,
+                1,
+            )],
+            symbols: vec![info(
+                "scheme github.com/h#./pkg-a/src/a.py:alpha().",
+                ScipSymbolKind::Function,
+                "alpha()",
+            )],
+            language: "Python".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+        });
+        let mut index_b = ScipIndex::default();
+        index_b.metadata.version = 1;
+        index_b.documents.push(ScipDocument {
+            relative_path: "pkg-b/src/b.ts".to_string(),
+            occurrences: vec![occ(
+                "scheme github.com/h#./pkg-b/src/b.ts:beta().",
+                SymbolRoles::DEFINITION,
+                0,
+                9,
+                0,
+            )],
+            symbols: vec![info(
+                "scheme github.com/h#./pkg-b/src/b.ts:beta().",
+                ScipSymbolKind::Function,
+                "beta()",
+            )],
+            language: "TypeScript".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+        });
+
+        write_index(&dir, "index_a.scip", &index_a);
+        write_index(&dir, "index_b.scip", &index_b);
+
+        let config_json = r#"{
+            "enabled": true,
+            "auto_index": false,
+            "indexes": ["index_a.scip", {"path": "index_b.scip", "root_prefix": "pkg-b/"}],
+            "indexers": []
+        }"#;
+        std::fs::create_dir_all(dir.path().join(".harness")).ok();
+        std::fs::write(dir.path().join(".harness").join("scip.json"), config_json).ok();
+
+        let discovered = match discover_index_files(dir.path(), None) {
+            Ok(discovered) => discovered,
+            Err(_) => panic!("discovery failed"),
+        };
+        assert_eq!(discovered.len(), 2);
+        let workspace = match ScipWorkspace::load(dir.path(), &discovered) {
+            Ok(Some(workspace)) => workspace,
+            _ => panic!("expected a loaded workspace"),
+        };
+
+        // index_a has no root_prefix, so the document keeps its indexed path.
+        match workspace.outline("pkg-a/src/a.py", 10) {
+            ScipLookup::Found(outline) => assert_eq!(outline.items.len(), 1),
+            ScipLookup::NotIndexed => panic!("pkg-a/src/a.py should be indexed"),
+        }
+        match workspace.outline("src/b.ts", 10) {
+            ScipLookup::Found(outline) => assert_eq!(outline.items.len(), 1),
+            ScipLookup::NotIndexed => panic!("root_prefix should map pkg-b/src/b.ts to src/b.ts"),
+        }
+        match workspace.outline("missing.rs", 10) {
+            ScipLookup::NotIndexed => {}
+            ScipLookup::Found(_) => panic!("missing.rs is not indexed"),
+        }
+    }
+
+    #[test]
+    fn staleness_marks_only_modified_files() {
+        let dir = TempDir::new("scip-stale");
+        dir.write("a.rs", "fn a() {}\n");
+        dir.write("b.rs", "fn b() {}\n");
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        for (path, symbol) in [("a.rs", "a"), ("b.rs", "b")] {
+            index.documents.push(ScipDocument {
+                relative_path: path.to_string(),
+                occurrences: vec![occ(
+                    &format!("scheme h#./{path}:{symbol}()."),
+                    SymbolRoles::DEFINITION,
+                    0,
+                    3,
+                    0,
+                )],
+                symbols: vec![info(
+                    &format!("scheme h#./{path}:{symbol}()."),
+                    ScipSymbolKind::Function,
+                    &format!("{symbol}()"),
+                )],
+                language: "Rust".to_string(),
+                position_encoding: PositionEncoding::Utf8,
+            });
+        }
+        write_index(&dir, "index.scip", &index);
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        dir.write("a.rs", "fn a() { /* changed */ }\n");
+
+        let workspace = load_workspace_at(&dir);
+        let status = workspace.status();
+        assert_eq!(status.stale_documents, vec!["a.rs".to_string()]);
+
+        match workspace.outline("b.rs", 10) {
+            ScipLookup::Found(outline) => assert!(!outline.stale),
+            ScipLookup::NotIndexed => panic!("b.rs should be indexed"),
+        }
+        match workspace.outline("a.rs", 10) {
+            ScipLookup::Found(outline) => assert!(outline.stale),
+            ScipLookup::NotIndexed => panic!("a.rs should be indexed"),
+        }
+    }
+
+    #[test]
+    fn discovery_respects_priority_and_enabled_flag() {
+        let dir = TempDir::new("scip-discovery");
+        dir.write("index.scip", "");
+        dir.write(".harness/scip/local.scip", "");
+        // Same bytes as `<workdir>/index.scip`; dedup keeps the explicit copy.
+        dir.write("explicit.scip", "");
+
+        let discovered =
+            match discover_index_files(dir.path(), Some(&dir.path().join("explicit.scip"))) {
+                Ok(discovered) => discovered,
+                Err(_) => panic!("discovery failed"),
+            };
+        assert_eq!(discovered.len(), 3);
+        assert!(discovered[0].path.ends_with("explicit.scip"));
+        let local_pos = discovered
+            .iter()
+            .position(|item| item.path.ends_with("local.scip"));
+        let index_pos = discovered
+            .iter()
+            .position(|item| item.path.ends_with("index.scip"));
+        assert!(local_pos < index_pos);
+
+        std::fs::write(
+            dir.path().join(".harness").join("scip.json"),
+            r#"{"enabled": false}"#,
+        )
+        .ok();
+        let discovered = match discover_index_files(dir.path(), None) {
+            Ok(discovered) => discovered,
+            Err(_) => panic!("discovery failed"),
+        };
+        assert!(discovered.is_empty());
+
+        let empty = TempDir::new("scip-empty");
+        let discovered = match discover_index_files(empty.path(), None) {
+            Ok(discovered) => discovered,
+            Err(_) => panic!("discovery failed"),
+        };
+        assert!(discovered.is_empty());
+    }
+
+    #[test]
+    fn relationships_drive_implementations_query() {
+        let dir = TempDir::new("scip-impls");
+        dir.write("a.rs", "trait Animal {}\nstruct Dog {}\n");
+        let animal = "scheme h#./a.rs:Animal";
+        let dog = "scheme h#./a.rs:Dog";
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.documents.push(ScipDocument {
+            relative_path: "a.rs".to_string(),
+            occurrences: vec![
+                occ(animal, SymbolRoles::DEFINITION, 0, 6, 0),
+                occ(dog, SymbolRoles::DEFINITION, 1, 7, 1),
+            ],
+            symbols: vec![
+                info(animal, ScipSymbolKind::Interface, "Animal"),
+                ScipSymbolInfo {
+                    relationships: vec![ScipRelationship {
+                        symbol: animal.to_string(),
+                        is_reference: false,
+                        is_implementation: true,
+                        is_type_definition: false,
+                        is_definition: false,
+                    }],
+                    ..info(dog, ScipSymbolKind::Struct, "Dog")
+                },
+            ],
+            language: "Rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+        });
+        write_index(&dir, "index.scip", &index);
+
+        let workspace = load_workspace_at(&dir);
+        match workspace.implementations("Animal", 10) {
+            ScipLookup::Found(result) => {
+                assert_eq!(result.entries.len(), 1);
+                assert_eq!(result.entries[0].subject, "Dog");
+            }
+            ScipLookup::NotIndexed => panic!("expected found"),
+        }
+    }
+
+    #[test]
+    fn config_parses_plain_and_object_index_entries() {
+        let config: ScipConfig = match serde_json::from_str(
+            r#"{"indexes": ["a.scip", {"path": "b.scip", "root_prefix": "p/"}]}"#,
+        ) {
+            Ok(config) => config,
+            Err(_) => panic!("config parse failed"),
+        };
+        assert_eq!(config.indexes.len(), 2);
+        assert!(matches!(config.indexes[0], ScipIndexEntry::Path(_)));
+        assert!(matches!(
+            config.indexes[1],
+            ScipIndexEntry::WithRootPrefix { .. }
+        ));
+        assert!(config.enabled);
+        assert!(!config.auto_index);
+    }
+}
