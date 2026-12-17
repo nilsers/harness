@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Split the agent god module into atomic components: `events`, `mode`, `pairing`, `goal`, and `turn` modules; `run_turn`/`run_goal` are now free functions and `repair_tool_pairing` is a pure, unit-tested function [#c1c734f]
+- Split the MCP client into `lifecycle` and `calls` modules and folded the HTTP session/retry logic into the lifecycle impl; removed the empty `http_transport` module [#a2d972d]
+- Extracted input rendering from `ui/mod.rs` into a dedicated `ui/input` module [#b5b60d0]
+- Reduced `tui/events` to a thin key/mouse dispatcher with focused handler modules (cancel, pickers, rename, completions, main key) [#e4b3bc2]
+- Split `config` into `cli`, `prompt`, and `tests` modules with a facade re-exporting the public API [#b49eb27]
+- Unified the mixed file/directory module convention across the crate [#c6c41a2]
+
+### Added
+
+- `scripts/check-rules.sh`: markdown/theme/osc/herdr may not import `crate::tui`; `src/ui` imports of `crate::tui` are frozen at the current count so no new ui -> tui coupling can be added [#ebabe1b]
+
 ## [0.27.0] – 2026-12-16
 
 ### Added
