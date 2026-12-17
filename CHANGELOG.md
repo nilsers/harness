@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Pluggable language-agnostic SCIP indexer runner: `harness code index` detects built-in indexers (rust-analyzer, scip-typescript, scip-python, scip-go, scip-java, scip-clang, scip-dotnet) and user-configured custom indexers, runs them sandboxed with a clamped timeout, and atomically caches validated `.scip` output under `~/.harness/cache/scip/`, with `--list-indexers`, missing-binary diagnostics, and stale-status awareness [#656bb2d]
+
 ## [1.5.0] – 2026-12-17
 
 ### Added
