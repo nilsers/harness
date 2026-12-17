@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `h.code` Python REPL API over the `harness code` CLI (`status`, `map`, `outline`, `show`, `search`, `definition`, `references`, `implementations`, `check`, `index`) with a `CodeResult` facade exposing `.provenance`, `.stale_files`, `.items`, and `.summary()` [#4236a73]
+- `/code` slash command (`status`, `map`, `outline`, `show`, `search`, `def`, `refs`, `impls`, `check`, `index`, `auto on|off`) with guarded async indexer runs, plus opt-in background SCIP auto-indexing via `--scip-auto`, `UserPrefs.scip_auto_index`, or `.harness/scip.json`, announced through the new `AgentEvent::CodeIndexFinished` event [#346c5ec]
+
 ## [1.6.0] – 2026-12-17
 
 ### Added
