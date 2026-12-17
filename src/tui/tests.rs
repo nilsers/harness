@@ -909,3 +909,49 @@ fn resume_hint_skipped_without_conversation() {
 fn resume_hint_silent_without_conversation() {
     super::print_resume_hint("1234-abcd", false);
 }
+
+#[tokio::test]
+async fn cmd_c_copies_mouse_selection() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript_area = Rect::new(0, 0, 10, 2);
+    app.visible_cells = vec![
+        "Hello rust".chars().map(|c| c.to_string()).collect(),
+        "World 1234".chars().map(|c| c.to_string()).collect(),
+    ];
+    app.selection = Some(MouseSelection {
+        anchor: (10, 0),
+        focus: (7, 0),
+    });
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+
+    let toast = app.toast_stack.last().expect("toast shown");
+    assert!(toast.message.contains("selection"));
+    assert!(app.selection.is_none());
+}

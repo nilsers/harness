@@ -53,6 +53,7 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Click", "Toggle a collapsible block / open URL"),
             ("Double-click", "Copy a file path from a tool block"),
             ("Drag + Ctrl+Y", "Copy selected transcript text"),
+            ("Drag + Cmd+C", "Copy selected transcript text"),
             ("Ctrl+Y", "Copy last response / output"),
             ("PgUp / PgDn", "Scroll half a page"),
             ("Home / End", "Scroll to top / bottom (input empty)"),

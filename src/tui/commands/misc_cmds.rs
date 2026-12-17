@@ -23,7 +23,7 @@ pub(super) fn help_cmd(app: &mut App) {
         lines.push(format!("  {usage:<24} — {}", spec.description));
     }
     lines.push(
-        "Shortcuts: Ctrl+J/Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
+        "Shortcuts: Ctrl+J/Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y / Cmd+C copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
             .to_string(),
     );
     app.push_transcript(TranscriptItem::System(lines.join("\n")));

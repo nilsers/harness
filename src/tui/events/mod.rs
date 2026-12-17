@@ -204,6 +204,20 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<JoinHandle<()>>,
 ) {
+    if key.modifiers == KeyModifiers::SUPER
+        && key.code == KeyCode::Char('c')
+        && !app.has_blocking_modal()
+    {
+        if let Some(sel) = app.selection.filter(|s| s.anchor != s.focus) {
+            let text = app.extract_selection_text(sel);
+            if !text.trim().is_empty() {
+                app.selection = None;
+                app.copy_text_with_label("selection", text);
+            }
+        }
+        return;
+    }
+
     if key.modifiers == KeyModifiers::CONTROL
         && key.code == KeyCode::Char('c')
         && !app.has_blocking_modal()
