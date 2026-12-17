@@ -75,6 +75,7 @@ pub struct App {
     pub slash_selected: usize,
     pub mention_selected: usize,
     pub mention_cache: Option<(String, Vec<PathBuf>)>,
+    pub mention_dismissed: bool,
     pub status: AgentStatus,
     pub status_started_at: Option<Instant>,
     pub reasoning_started_at: Option<Instant>,

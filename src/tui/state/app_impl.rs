@@ -91,6 +91,7 @@ impl App {
             slash_selected: 0,
             mention_selected: 0,
             mention_cache: None,
+            mention_dismissed: false,
             status: AgentStatus::Idle,
             status_started_at: None,
             reasoning_started_at: None,
@@ -487,10 +488,7 @@ impl App {
                 self.exit_plan_mode();
                 return;
             }
-            ExecutionMode::Auto => {
-                self.mode = ExecutionMode::Yolo;
-            }
-            ExecutionMode::Yolo => {
+            ExecutionMode::Auto | ExecutionMode::Yolo => {
                 self.mode = ExecutionMode::Confirm;
             }
             ExecutionMode::Confirm => {
@@ -506,7 +504,12 @@ impl App {
                 "Mode: YOLO (no guardrails — all commands execute automatically)"
             }
         };
-        self.show_toast(label, ToastLevel::Info);
+        let level = if matches!(self.mode, ExecutionMode::Yolo) {
+            ToastLevel::Warning
+        } else {
+            ToastLevel::Info
+        };
+        self.show_toast(label, level);
     }
 
     pub fn scroll_to_bottom(&mut self) {

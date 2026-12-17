@@ -193,3 +193,94 @@ async fn typing_at_populates_mention_popup_cache() {
         .iter()
         .any(|p| p.file_name().unwrap() == "README.md"));
 }
+
+#[tokio::test]
+async fn mention_down_tab_selects_second_candidate_and_unmatched_space_is_not_hijacked() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let dir = temp_project();
+    let mut app = App::new(
+        "m".to_string(),
+        dir.to_string_lossy().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (agent, tx) = harness();
+    let mut active = None;
+    for c in "@m".chars() {
+        handle_key_event_for_test(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+            &agent,
+            &tx,
+            &mut active,
+        )
+        .await;
+    }
+    let second_name = app
+        .mention_cache
+        .as_ref()
+        .and_then(|(_, cands)| cands.get(1))
+        .and_then(|p| p.strip_prefix(&dir).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    assert!(second_name.is_some());
+
+    // Down selects candidate #1, Tab inserts candidate #1 (not #0).
+    handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active,
+    )
+    .await;
+    assert_eq!(app.mention_selected, 1);
+
+    handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active,
+    )
+    .await;
+    if let Some(expected) = second_name {
+        assert!(
+            app.input.contains(&expected),
+            "expected '{}' in '{}'",
+            expected,
+            app.input
+        );
+    }
+
+    // Unmatched @decorator + Space inserts the space instead of swallowing it.
+    app.input = "@decorator".to_string();
+    app.cursor = app.input.chars().count();
+    app.mention_cache = None;
+    handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active,
+    )
+    .await;
+    assert_eq!(app.input, "@decorator ");
+
+    // Esc dismisses an active mention popup.
+    app.input = "@m".to_string();
+    app.cursor = app.input.chars().count();
+    app.mention_cache = None;
+    app.mention_dismissed = false;
+    let _ = refresh_mention_for_test(&mut app);
+    handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active,
+    )
+    .await;
+    assert!(app.mention_dismissed);
+    assert!(app.mention_cache.is_none());
+}

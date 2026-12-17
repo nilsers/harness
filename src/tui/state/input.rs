@@ -38,6 +38,7 @@ impl App {
         self.cursor += 1;
         self.slash_selected = 0;
         self.mention_selected = 0;
+        self.mention_dismissed = false;
     }
 
     pub(crate) fn insert_str(&mut self, s: &str) {
@@ -55,6 +56,7 @@ impl App {
         self.cursor += text.chars().count();
         self.slash_selected = 0;
         self.mention_selected = 0;
+        self.mention_dismissed = false;
     }
 
     pub(crate) fn backspace(&mut self) {
@@ -65,6 +67,7 @@ impl App {
             self.cursor -= 1;
             self.slash_selected = 0;
             self.mention_selected = 0;
+            self.mention_dismissed = false;
         }
     }
 
@@ -76,6 +79,7 @@ impl App {
             self.input.replace_range(start..end, "");
             self.slash_selected = 0;
             self.mention_selected = 0;
+            self.mention_dismissed = false;
         }
     }
 
@@ -97,6 +101,7 @@ impl App {
         self.cursor = new_cursor;
         self.slash_selected = 0;
         self.mention_selected = 0;
+        self.mention_dismissed = false;
     }
 
     pub(crate) fn kill_to_start(&mut self) {
@@ -108,6 +113,7 @@ impl App {
         self.cursor = 0;
         self.slash_selected = 0;
         self.mention_selected = 0;
+        self.mention_dismissed = false;
     }
 
     pub(crate) fn kill_to_end(&mut self) {
@@ -116,6 +122,7 @@ impl App {
             self.input.truncate(start);
             self.slash_selected = 0;
             self.mention_selected = 0;
+            self.mention_dismissed = false;
         }
     }
 
@@ -185,6 +192,7 @@ impl App {
         }
         self.slash_selected = 0;
         self.mention_selected = 0;
+        self.mention_dismissed = false;
     }
 
     fn char_to_byte_index(&self, char_idx: usize) -> usize {

@@ -378,11 +378,95 @@ fn slash_command_autocomplete_matches_prefix() {
 }
 
 #[test]
-fn complete_slash_command_detection_guards_multiline_dispatch() {
+fn complete_slash_command_detection_routes_args_aliases_and_unknown() {
     assert!(is_complete_slash_command("/stats"));
     assert!(is_complete_slash_command("/copy code"));
-    assert!(!is_complete_slash_command("/stats extra"));
-    assert!(!is_complete_slash_command("/unknown"));
+    assert!(is_complete_slash_command("/model gpt-4o"));
+    assert!(is_complete_slash_command("/effort high"));
+    assert!(is_complete_slash_command("/skills my-skill do work"));
+    assert!(is_complete_slash_command("/exec"));
+    assert!(is_complete_slash_command("/exit"));
+    assert!(is_complete_slash_command("/unknown"));
+    assert!(!is_complete_slash_command("/"));
+    assert!(!is_complete_slash_command("/usr/bin/env"));
+}
+
+#[test]
+fn toggle_auto_approve_never_enters_yolo() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Auto);
+    app.mode = ExecutionMode::Yolo;
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+}
+
+#[tokio::test]
+async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::oneshot;
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    let (reply_tx, mut reply_rx) = oneshot::channel();
+    app.pending_approval = Some(super::PendingApproval {
+        kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::Bash),
+        command: "rm -rf /tmp/test".to_string(),
+        timeout_secs: 30,
+        warning: Some("Destructive delete".to_string()),
+        background: None,
+        reply: reply_tx,
+    });
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Confirm);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    // Enter must NOT approve a high-risk command.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.pending_approval.is_some());
+    assert!(reply_rx.try_recv().is_err());
+
+    // Ctrl+C must decline it.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.pending_approval.is_none());
+    assert_eq!(
+        reply_rx.try_recv().ok(),
+        Some(crate::agent::ApprovalDecision::Decline)
+    );
 }
 
 #[tokio::test]

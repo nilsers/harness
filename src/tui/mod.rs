@@ -229,10 +229,8 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
             app.push_transcript(TranscriptItem::System(
                 "Relaunching with updated binary…".to_string(),
             ));
-            drop(tokio::spawn(async {
-                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                crate::upgrade::self_relaunch().ok();
-            }));
+            let palette = app.theme.palette();
+            let _ = guard.terminal.draw(|f| ui::render(f, &mut app, &palette));
             break;
         }
 
@@ -353,10 +351,10 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                 update_rx = None;
                 if let Some(latest) = maybe_update {
                     let current = env!("CARGO_PKG_VERSION");
-                    app.upgrade_selection = Some(crate::tui::UpgradeSelection::new_available(
-                        current,
-                        &latest.to_string(),
-                    ));
+                    app.show_toast(
+                        format!("Update available: v{current} → v{latest} (run /upgrade)"),
+                        ToastLevel::Info,
+                    );
                     needs_redraw = true;
                 }
             }
@@ -413,10 +411,17 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
         }
     }
 
-    if !app.upgrade_pending {
+    let should_relaunch = app.upgrade_pending;
+    if !should_relaunch {
         osc_status.clear(guard.terminal.backend_mut());
         osc_resume.clear(guard.terminal.backend_mut());
         herdr.release().await;
+    }
+
+    drop(guard);
+
+    if should_relaunch {
+        crate::upgrade::self_relaunch()?;
     }
 
     Ok(0)

@@ -5,9 +5,17 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::agent::ApprovalDecision;
 use crate::session::TranscriptItem;
 
-use super::super::state::{AgentStatus, App, ScrollState};
+use super::super::state::{AgentStatus, App, ScrollState, ToastLevel};
 
 pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
+    if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
+        if let Some(approval) = app.pending_approval.take() {
+            app.approval_scroll = 0;
+            let _ = approval.reply.send(ApprovalDecision::Decline);
+            app.set_status(AgentStatus::Idle);
+        }
+        return;
+    }
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             app.approval_scroll = app.approval_scroll.saturating_sub(1);
@@ -27,10 +35,21 @@ pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
         }
         _ => {}
     }
+    let is_high_risk = app
+        .pending_approval
+        .as_ref()
+        .is_some_and(|p| p.warning.is_some());
     let decision = match key.code {
-        KeyCode::Enter | KeyCode::Char('y') => ApprovalDecision::Approve,
-        KeyCode::Char('a') => ApprovalDecision::ApproveAll,
-        KeyCode::Char('n') | KeyCode::Esc => ApprovalDecision::Decline,
+        KeyCode::Enter if is_high_risk => {
+            app.show_toast(
+                "High-risk command — press 'y' to approve or 'n'/Esc to decline",
+                ToastLevel::Warning,
+            );
+            return;
+        }
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => ApprovalDecision::Approve,
+        KeyCode::Char('a' | 'A') => ApprovalDecision::ApproveAll,
+        KeyCode::Char('n' | 'N') | KeyCode::Esc => ApprovalDecision::Decline,
         _ => return,
     };
     if let Some(approval) = app.pending_approval.take() {

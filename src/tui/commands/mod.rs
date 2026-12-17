@@ -49,7 +49,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/model",
         args: "[name]",
         description: "Select or switch the active LLM model",
-        takes_args: false,
+        takes_args: true,
     },
     SlashCommandSpec {
         name: "/context",
@@ -61,13 +61,13 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/effort",
         args: "[default|none|minimal|low|medium|high]",
         description: "Select or set reasoning effort level",
-        takes_args: false,
+        takes_args: true,
     },
     SlashCommandSpec {
         name: "/resume",
         args: "[id]",
         description: "List and resume saved sessions",
-        takes_args: false,
+        takes_args: true,
     },
     SlashCommandSpec {
         name: "/sessions",
@@ -112,6 +112,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/yolo",
+        args: "[on|off]",
+        description: "Enable or disable YOLO mode (no guardrails)",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/jobs",
         args: "[list|kill <id>]",
         description: "List or kill background jobs",
@@ -151,13 +157,13 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/history",
         args: "[count]",
         description: "Show recent input history",
-        takes_args: false,
+        takes_args: true,
     },
     SlashCommandSpec {
         name: "/skills",
         args: "[<name> [prompt]]",
         description: "Browse, inspect, or invoke user & project skills",
-        takes_args: false,
+        takes_args: true,
     },
     SlashCommandSpec {
         name: "/vim",
@@ -287,6 +293,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/auto" => {
             auto_cmd(app);
+        }
+        "/yolo" => {
+            yolo_cmd(app, rest);
         }
         "/jobs" => {
             jobs_cmd(app, rest).await;

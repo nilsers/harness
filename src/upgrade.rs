@@ -506,12 +506,21 @@ fn replace_binary_atomically(new_binary: &Path, target_exe: &Path) -> Result<()>
 }
 
 /// Relaunches the current executable with the same arguments.
-/// The current process exits immediately after spawning the child.
+/// On Unix, replaces the current process in-place via `exec`.
 pub fn self_relaunch() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let args: Vec<String> = std::env::args().collect();
-    std::process::Command::new(&exe).args(&args[1..]).spawn()?;
-    std::process::exit(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(&args[1..]).exec();
+        Err(err)
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::Command::new(&exe).args(&args[1..]).spawn()?;
+        std::process::exit(0);
+    }
 }
 
 #[cfg(test)]

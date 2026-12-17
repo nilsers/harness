@@ -104,10 +104,15 @@ pub(in crate::ui) fn render_approval_modal(
         render_vertical_scrollbar(frame, sections[0], max_scroll, clamped_scroll as usize);
     }
 
+    let approve_label = if warning.is_some() {
+        " [y] Approve "
+    } else {
+        " [y/Enter] Approve "
+    };
     let actions = vec![
         Line::raw(""),
         Line::from(vec![
-            Span::styled(" [y/Enter] Approve ", badge_style(palette.green)),
+            Span::styled(approve_label, badge_style(palette.green)),
             Span::raw("  "),
             Span::styled(" [n/Esc] Decline ", badge_style(palette.red)),
             Span::raw("  "),

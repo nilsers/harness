@@ -27,11 +27,11 @@ pub(super) async fn handle_completion_keys<C: LlmClient + 'static>(
     };
     let mention_active = slash_matches.is_empty()
         && app.rename_mode.is_none()
+        && !app.mention_dismissed
         && find_mention(&app.input, app.cursor).is_some();
     if mention_active {
         match key.code {
             KeyCode::Up | KeyCode::Down => {
-                app.mention_cache = None;
                 if let Some(mention) = refresh_mention(app) {
                     let count = mention.candidates.len();
                     if key.code == KeyCode::Up {
@@ -43,24 +43,32 @@ pub(super) async fn handle_completion_keys<C: LlmClient + 'static>(
                     } else {
                         app.mention_selected = (app.mention_selected + 1) % count;
                     }
+                    return true;
                 }
-                return true;
             }
             KeyCode::Tab | KeyCode::Char(' ') => {
                 if let Some(mention) = refresh_mention(app) {
                     let clamped = app.mention_selected.min(mention.candidates.len() - 1);
                     let candidate = mention.candidates[clamped].clone();
                     apply_mention_completion(app, &mention, &candidate);
+                    return true;
                 }
-                return true;
             }
             KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
                 if let Some(mention) = refresh_mention(app) {
                     let clamped = app.mention_selected.min(mention.candidates.len() - 1);
                     let candidate = mention.candidates[clamped].clone();
                     apply_mention_completion(app, &mention, &candidate);
+                    return true;
                 }
-                return true;
+            }
+            KeyCode::Esc => {
+                if refresh_mention(app).is_some() {
+                    app.mention_dismissed = true;
+                    app.mention_cache = None;
+                    app.mention_selected = 0;
+                    return true;
+                }
             }
             _ => {}
         }
@@ -109,6 +117,7 @@ pub(super) async fn handle_completion_keys<C: LlmClient + 'static>(
     }
 
     if key.code == KeyCode::Enter
+        && !key.modifiers.contains(KeyModifiers::SHIFT)
         && app.input.starts_with('/')
         && is_complete_slash_command(&app.input)
     {

@@ -9,7 +9,6 @@ use crate::agent::{run_turn, Agent, AgentEvent};
 use crate::llm::LlmClient;
 use crate::session::{build_session_title_prompt, TranscriptItem};
 
-use super::commands::matching_slash_commands;
 use super::mention::{candidates_for, find_mention, MentionMatches};
 use super::state::{
     AgentStatus, App, MouseClick, MouseSelection, SkillModalView, ToastLevel, VimMode,
@@ -110,16 +109,12 @@ fn looks_like_oauth_callback_paste(trimmed: &str) -> bool {
     is_loopback_http && has_oauth_params
 }
 pub(super) fn is_complete_slash_command(input: &str) -> bool {
-    let mut parts = input.splitn(2, ' ');
-    let name = parts.next().unwrap_or("");
-    let rest = parts.next().unwrap_or("");
-    matching_slash_commands(name).iter().any(|spec| {
-        if spec.takes_args {
-            true
-        } else {
-            rest.is_empty()
-        }
-    })
+    let trimmed = input.trim();
+    if !trimmed.starts_with('/') {
+        return false;
+    }
+    let name = trimmed.split_whitespace().next().unwrap_or("");
+    name.len() > 1 && !name[1..].contains('/')
 }
 #[cfg(test)]
 pub(super) fn refresh_mention_for_test(app: &mut App) -> Option<MentionMatches> {
@@ -138,8 +133,10 @@ pub(super) async fn handle_key_event_for_test(
 }
 
 pub(super) fn refresh_mention(app: &mut App) -> Option<MentionMatches> {
-    let mention = find_mention(&app.input, app.cursor);
-    let mention = mention?;
+    if app.mention_dismissed {
+        return None;
+    }
+    let mention = find_mention(&app.input, app.cursor)?;
     let matches = app
         .mention_cache
         .as_ref()
@@ -150,7 +147,10 @@ pub(super) fn refresh_mention(app: &mut App) -> Option<MentionMatches> {
             candidates: candidates.clone(),
         });
     if let Some(matches) = matches {
-        app.mention_selected = 0;
+        if matches.candidates.is_empty() {
+            return None;
+        }
+        app.mention_selected = app.mention_selected.min(matches.candidates.len() - 1);
         return Some(matches);
     }
     let candidates = candidates_for(&app.workdir, &mention.query);

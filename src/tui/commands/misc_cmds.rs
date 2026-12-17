@@ -466,6 +466,35 @@ pub(super) fn icons_cmd(app: &mut App, rest: &str) {
 pub(super) fn auto_cmd(app: &mut App) {
     app.toggle_auto_approve();
 }
+pub(super) fn yolo_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim().to_ascii_lowercase();
+    let enable = match arg.as_str() {
+        "" | "on" | "1" | "true" => true,
+        "off" | "0" | "false" => false,
+        _ => {
+            app.push_transcript(TranscriptItem::Error(format!(
+                "Unknown /yolo argument '{arg}'. Use `/yolo [on|off]`."
+            )));
+            app.scroll_to_bottom();
+            return;
+        }
+    };
+    if enable {
+        app.mode = crate::agent::ExecutionMode::Yolo;
+        app.shared_mode.set(app.mode);
+        let msg = "Mode: YOLO (no guardrails — all commands execute automatically)";
+        app.push_transcript(TranscriptItem::System(msg.to_string()));
+        app.scroll_to_bottom();
+        app.show_toast(msg, ToastLevel::Warning);
+    } else {
+        app.mode = crate::agent::ExecutionMode::Auto;
+        app.shared_mode.set(app.mode);
+        let msg = "Mode: AUTO (guardrails active — high-risk commands prompt)";
+        app.push_transcript(TranscriptItem::System(msg.to_string()));
+        app.scroll_to_bottom();
+        app.show_toast(msg, ToastLevel::Info);
+    }
+}
 pub(super) async fn jobs_cmd(app: &mut App, rest: &str) {
     use crate::tool::jobs;
     let arg = rest.trim();

@@ -101,22 +101,24 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
                 chunks[4]
             };
             render_slash_autocomplete(frame, anchor, &matches, app.slash_selected, palette);
-        } else if let Some((_, candidates)) = &app.mention_cache {
-            let mention = crate::tui::find_mention(&app.input, app.cursor);
-            if mention.is_some() && !candidates.is_empty() {
-                let anchor = if queue_height > 0 {
-                    chunks[3]
-                } else {
-                    chunks[4]
-                };
-                render_mention_autocomplete(
-                    frame,
-                    anchor,
-                    &app.workdir,
-                    candidates,
-                    app.mention_selected,
-                    palette,
-                );
+        } else if !app.mention_dismissed {
+            if let Some((_, candidates)) = &app.mention_cache {
+                let mention = crate::tui::find_mention(&app.input, app.cursor);
+                if mention.is_some() && !candidates.is_empty() {
+                    let anchor = if queue_height > 0 {
+                        chunks[3]
+                    } else {
+                        chunks[4]
+                    };
+                    render_mention_autocomplete(
+                        frame,
+                        anchor,
+                        &app.workdir,
+                        candidates,
+                        app.mention_selected,
+                        palette,
+                    );
+                }
             }
         }
     }
