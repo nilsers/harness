@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Heading icons are now left-padded by heading level to match render-markdown.nvim overlay icon indentation [#ab51fe6]
 - Markdown callouts aligned with render-markdown.nvim: new `[!HINT]` and `[!ATTENTION]` kinds, individual default titles for aliases (`Summary`, `Tldr`, `Check`, `Done`, `Help`, `Faq`, `Fail`, `Missing`, `Error`, `Cite`), and tone fixes for Tip, Important, Abstract/Summary/Tldr, and Example; quote bars now use `▋` [#ef2bd3f]
 - Markdown rendering aligned further with render-markdown.nvim: code block header lines fill with `█` and preserve `language_info`, `diff` blocks keep borders without background fill, nested quote highlights cycle through 6 levels, Setext headings accept 1+ underline characters, and ordered lists support `1)` parenthesis markers [#7cb9108]
 
