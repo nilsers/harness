@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Pressing `Esc` twice cancels the running turn the same way `Ctrl+C` does; the first `Esc` shows a "Press Esc again to cancel" hint while a turn is active [#bb3a0cd]
+
 ## [0.32.0] – 2026-12-17
 
 ### Added
