@@ -58,6 +58,31 @@ impl CodeWorkspace {
         treesitter::check(&self.workdir, rel_paths)
     }
 
+    /// Ranked repo map of the workspace.
+    pub fn map(&self, scope: Option<&str>, limit: usize) -> Result<RepoMap> {
+        treesitter::map(&self.workdir, scope, limit)
+    }
+
+    /// Ranked definition search across the workspace.
+    pub fn search(&self, query: &str, limit: usize) -> Result<SearchResult> {
+        treesitter::search(&self.workdir, query, limit)
+    }
+
+    /// Definition lookup for a `file:line[:col]` cursor or symbol name.
+    pub fn def(&self, target: &DefTarget) -> Result<DefResult> {
+        treesitter::def(&self.workdir, target)
+    }
+
+    /// Cross-file reference lookup for a symbol.
+    pub fn refs(&self, target: &str, limit: usize) -> Result<RefsResult> {
+        treesitter::refs(&self.workdir, target, limit)
+    }
+
+    /// Bidirectional structural impl/inheritance lookup.
+    pub fn impls(&self, target: &str, limit: usize) -> Result<ImplsResult> {
+        treesitter::impls(&self.workdir, target, limit)
+    }
+
     /// Backend availability status.
     pub fn status(&self) -> CodeStatus {
         CodeStatus {

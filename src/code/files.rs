@@ -1,15 +1,44 @@
 //! Workspace file access helpers: path normalization, traversal guards,
 //! and UTF-8 boundary safe line/slice extraction.
 
+use std::io::Read;
 use std::path::{Component, Path};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+
+use super::treesitter::language_for_path;
 
 /// Hard cap for parsing any single file.
 pub const MAX_PARSE_FILE_BYTES: usize = 1024 * 1024;
 
 /// Default cap for reading a workspace file as text.
 pub const DEFAULT_FILE_READ_BYTES: usize = 2 * 1024 * 1024;
+
+/// Hard cap for enumerated workspace files.
+pub const MAX_WORKSPACE_FILES: usize = 20000;
+
+/// Timeout for the `git ls-files` enumeration command.
+const GIT_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Directory names skipped by the fallback workspace walker.
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    ".venv",
+    "__pycache__",
+    ".harness",
+    ".cache",
+    ".next",
+    ".nuxt",
+    ".idea",
+    ".vscode",
+    "vendor",
+];
 
 /// Normalize a workspace-relative path: `\` → `/`, strip leading `./`,
 /// reject absolute paths and `..` traversal components.
@@ -129,4 +158,167 @@ pub fn column_of_offset(content: &str, offset: usize) -> usize {
         .map(|idx| idx + 1)
         .unwrap_or(0);
     content[line_start..offset].chars().count() + 1
+}
+
+/// Enumerate supported workspace files. Uses `git ls-files` when the
+/// workspace lives inside a git repository (honoring `.gitignore`), with a
+/// bounded recursive walk as fallback. Results are sorted deterministically.
+pub fn list_workspace_files(
+    workdir: &Path,
+    scope_rel: Option<&str>,
+    max_files: usize,
+) -> Result<Vec<String>> {
+    let scope = match scope_rel {
+        Some(scope) => Some(normalize_rel_path(scope)?),
+        None => None,
+    };
+    let git_files = git_ls_files(workdir, scope.as_deref(), max_files);
+    let mut files = match git_files {
+        Some(files) => files,
+        None => fallback_walk(workdir, scope.as_deref(), max_files)?,
+    };
+    files.retain(|path| language_for_path(path).is_some());
+    files.dedup();
+    files.sort();
+    files.truncate(max_files.min(MAX_WORKSPACE_FILES));
+    Ok(files)
+}
+
+/// `git ls-files -z --cached --others --exclude-standard`, or `None` when
+/// git is unavailable or the workspace is not inside a repository.
+fn git_ls_files(workdir: &Path, scope: Option<&str>, max_files: usize) -> Option<Vec<String>> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(workdir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_LFS_PATH")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ]);
+    if let Some(scope) = scope {
+        cmd.arg("--").arg(scope);
+    }
+    let output = run_captured(cmd, GIT_LIST_TIMEOUT)?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let mut files = Vec::new();
+    for entry in raw.split('\0') {
+        if entry.is_empty() {
+            continue;
+        }
+        if files.len() >= max_files.min(MAX_WORKSPACE_FILES) {
+            break;
+        }
+        match normalize_rel_path(entry) {
+            Ok(path) => files.push(path),
+            Err(_) => continue,
+        }
+    }
+    Some(files)
+}
+
+/// Bounded recursive fallback walk for non-git directories.
+fn fallback_walk(workdir: &Path, scope: Option<&str>, max_files: usize) -> Result<Vec<String>> {
+    let root = match scope {
+        Some(scope) => workdir.join(scope),
+        None => workdir.to_path_buf(),
+    };
+    if !root.is_dir() {
+        bail!("{} is not a directory", root.display());
+    }
+    let mut files = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        let read = std::fs::read_dir(&dir)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", dir.display()))?;
+        let mut entries = Vec::new();
+        for entry in read {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => continue,
+            };
+            entries.push(entry);
+        }
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if SKIP_DIRS.iter().any(|skip| *skip == name) {
+                    continue;
+                }
+                if name.starts_with('.') {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(workdir)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
+            match normalize_rel_path(&rel) {
+                Ok(rel) => {
+                    if files.len() < max_files.min(MAX_WORKSPACE_FILES) {
+                        files.push(rel);
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Run a command with captured output and a wall-clock deadline.
+fn run_captured(mut cmd: Command, timeout: Duration) -> Option<std::process::Output> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = child.stdout.take().and_then(|mut pipe| {
+                    let mut buf = Vec::new();
+                    pipe.read_to_end(&mut buf).ok()?;
+                    Some(buf)
+                });
+                let stderr = child.stderr.take().and_then(|mut pipe| {
+                    let mut buf = Vec::new();
+                    pipe.read_to_end(&mut buf).ok()?;
+                    Some(buf)
+                });
+                return Some(std::process::Output {
+                    status,
+                    stdout: stdout.unwrap_or_default(),
+                    stderr: stderr.unwrap_or_default(),
+                });
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
 }

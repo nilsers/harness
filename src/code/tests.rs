@@ -61,7 +61,7 @@ use crate::code::files::{
     extract_numbered_lines, normalize_rel_path, read_workspace_file, slice_utf8_safe,
 };
 use crate::code::format::{format_outline, format_symbol_slice, format_syntax_check};
-use crate::code::model::{Provenance, ShowSelector, SymbolKind};
+use crate::code::model::{DefTarget, Provenance, ShowSelector, SymbolKind};
 use crate::code::treesitter::{
     bundled_language_names, language_for_path, queries, BundledLanguage,
 };
@@ -486,4 +486,222 @@ fn status_lists_bundled_languages() {
     assert!(status.treesitter_languages.contains(&"rust".to_string()));
     assert!(!status.scip_indexed);
     assert_eq!(Provenance::SyntaxOnly.label(), "syntax-only");
+}
+
+#[test]
+fn list_workspace_files_respects_gitignore_and_fallback_skips_vendor_dirs() {
+    let dir = TempDir::new("ws-list");
+    dir.write("src/main.rs", "fn main() {}\n");
+    dir.write("src/util.rs", "pub fn helper() {}\n");
+    dir.write("target/debug/main.rs", "fn stale() {}\n");
+    dir.write("node_modules/pkg/index.js", "module.exports = 1;\n");
+    dir.write("docs/readme.md", "# docs\n");
+
+    let all = crate::code::files::list_workspace_files(dir.path(), None, 100);
+    let all = match all {
+        Ok(v) => v,
+        Err(e) => panic!("list: {e}"),
+    };
+    assert!(all.contains(&"src/main.rs".to_string()));
+    assert!(all.contains(&"src/util.rs".to_string()));
+    assert!(!all.iter().any(|p| p.starts_with("target/")));
+    assert!(!all.iter().any(|p| p.starts_with("node_modules/")));
+    assert!(!all.iter().any(|p| p.ends_with(".md")));
+
+    let scoped = crate::code::files::list_workspace_files(dir.path(), Some("src"), 100);
+    let scoped = match scoped {
+        Ok(v) => v,
+        Err(e) => panic!("scoped list: {e}"),
+    };
+    assert_eq!(
+        scoped,
+        vec!["src/main.rs".to_string(), "src/util.rs".to_string()]
+    );
+
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["init", "-q"])
+        .output();
+    let init = match init {
+        Ok(v) => v,
+        Err(e) => panic!("git init: {e}"),
+    };
+    assert!(init.status.success(), "git init failed");
+    dir.write("scratch.rs", "fn ignored() {}\n");
+    std::fs::write(dir.path().join(".gitignore"), "scratch.rs\n").ok();
+    let git_list = crate::code::files::list_workspace_files(dir.path(), None, 100);
+    let git_list = match git_list {
+        Ok(v) => v,
+        Err(e) => panic!("git list: {e}"),
+    };
+    assert!(!git_list.iter().any(|p| p == "scratch.rs"));
+    assert!(git_list.iter().any(|p| p == "src/main.rs"));
+}
+
+#[test]
+fn refs_find_call_sites_and_ignore_comments_and_strings() {
+    let (dir, ws) = workspace("refs");
+    dir.write(
+        "lib.rs",
+        "pub fn helper() -> i32 { 1 }\n\npub fn user() -> i32 {\n    helper() + 1\n}\n",
+    );
+    dir.write(
+        "other.rs",
+        "// helper is documented here\n// const helper = \"text\";\nuse crate::helper;\npub fn other() -> i32 { helper() }\n",
+    );
+
+    let result = ws.refs("helper", 100);
+    let result = match result {
+        Ok(v) => v,
+        Err(e) => panic!("refs: {e}"),
+    };
+    let total: usize = result.groups.iter().map(|g| g.occurrences.len()).sum();
+    assert!(total >= 2, "expected real references, got {total}");
+    let lib = result.groups.iter().find(|g| g.path == "lib.rs");
+    assert!(lib.is_some_and(|g| g.occurrences.iter().any(|o| o.line == 4)));
+    let other = result.groups.iter().find(|g| g.path == "other.rs");
+    assert!(other.is_some_and(|g| !g.occurrences.is_empty()));
+    assert!(other.is_none_or(|g| { !g.occurrences.iter().any(|o| o.line == 1 || o.line == 2) }));
+    assert_eq!(result.provenance, Provenance::SyntaxOnly);
+}
+
+#[test]
+fn map_ranks_referenced_module_ahead_and_honors_limit() {
+    let (dir, ws) = workspace("map");
+    dir.write(
+        "lib.rs",
+        "mod shared;\nmod leaf;\n\npub fn user() -> i32 { shared::helper() + leaf::orphan() }\n",
+    );
+    dir.write("shared.rs", "pub fn helper() -> i32 { 1 }\n");
+    dir.write("leaf.rs", "pub fn orphan() -> i32 { 2 }\n");
+
+    let map = ws.map(None, 100);
+    let map = match map {
+        Ok(v) => v,
+        Err(e) => panic!("map: {e}"),
+    };
+    assert!(!map.files.is_empty());
+    assert!(map.files[0].path == "lib.rs", "top file should be lib.rs");
+
+    let limited = ws.map(None, 2);
+    let limited = match limited {
+        Ok(v) => v,
+        Err(e) => panic!("limited map: {e}"),
+    };
+    let count: usize = limited.files.iter().map(|f| f.items.len()).sum();
+    assert!(count <= 2 || limited.truncated_count > 0);
+}
+
+#[test]
+fn search_ranks_exact_matches_first() {
+    let (dir, ws) = workspace("search");
+    dir.write(
+        "lib.rs",
+        "pub fn helper() {}\npub fn helper_extra() {}\npub fn other() {}\n",
+    );
+    let result = ws.search("helper", 10);
+    let result = match result {
+        Ok(v) => v,
+        Err(e) => panic!("search: {e}"),
+    };
+    assert!(!result.hits.is_empty());
+    assert_eq!(result.hits[0].item.name, "helper");
+    assert!(result.hits.iter().any(|h| h.item.name == "helper_extra"));
+    assert!(!result.hits.iter().any(|h| h.item.name == "other"));
+    assert!(result
+        .hits
+        .iter()
+        .all(|h| h.provenance == Provenance::SyntaxOnly));
+}
+
+#[test]
+fn def_resolves_locations_and_symbols_with_syntax_provenance() {
+    let (dir, ws) = workspace("def");
+    dir.write(
+        "lib.rs",
+        "pub struct Config;\n\nimpl Config {\n    pub fn new() -> Self { Config }\n}\n",
+    );
+    dir.write("other.rs", "pub fn helper() {}\n");
+
+    let by_loc = ws.def(&DefTarget::Location {
+        path: "lib.rs".to_string(),
+        line: 3,
+        col: 7,
+    });
+    let by_loc = match by_loc {
+        Ok(v) => v,
+        Err(e) => panic!("def location: {e}"),
+    };
+    assert!(!by_loc.matches.is_empty());
+    assert_eq!(by_loc.matches[0].item.name, "Config");
+    assert_eq!(by_loc.matches[0].provenance, Provenance::SyntaxOnly);
+
+    let by_name = ws.def(&DefTarget::Symbol("helper".to_string()));
+    let by_name = match by_name {
+        Ok(v) => v,
+        Err(e) => panic!("def symbol: {e}"),
+    };
+    assert!(by_name
+        .matches
+        .iter()
+        .any(|m| m.path == "other.rs" && m.item.name == "helper"));
+
+    let missing = ws.def(&DefTarget::Symbol("nope".to_string()));
+    let missing = match missing {
+        Ok(v) => v,
+        Err(e) => panic!("def missing: {e}"),
+    };
+    assert!(missing.matches.is_empty());
+}
+
+#[test]
+fn impls_resolve_both_directions_across_languages() {
+    let (dir, ws) = workspace("impls");
+    dir.write(
+        "lib.rs",
+        "pub trait Render;\npub struct Circle;\nimpl Render for Circle {}\n",
+    );
+    dir.write("app.ts", "export interface Shape { area(): number; }\nexport class Circle implements Shape { area(): number { return 1; } }\n");
+    dir.write(
+        "pkg/mod.py",
+        "class Base:\n    pass\nclass Sub(Base):\n    pass\n",
+    );
+
+    let rust_impl = ws.impls("Render", 10);
+    let rust_impl = match rust_impl {
+        Ok(v) => v,
+        Err(e) => panic!("rust impls: {e}"),
+    };
+    assert!(rust_impl
+        .entries
+        .iter()
+        .any(|e| e.subject == "Circle" && e.target == "Render"));
+
+    let rust_for = ws.impls("Circle", 10);
+    let rust_for = match rust_for {
+        Ok(v) => v,
+        Err(e) => panic!("rust for: {e}"),
+    };
+    assert!(rust_for.entries.iter().any(|e| e.target == "Render"));
+
+    let ts_impl = ws.impls("Shape", 10);
+    let ts_impl = match ts_impl {
+        Ok(v) => v,
+        Err(e) => panic!("ts impls: {e}"),
+    };
+    assert!(ts_impl
+        .entries
+        .iter()
+        .any(|e| e.subject == "Circle" && e.target == "Shape"));
+
+    let py_impl = ws.impls("Base", 10);
+    let py_impl = match py_impl {
+        Ok(v) => v,
+        Err(e) => panic!("py impls: {e}"),
+    };
+    assert!(py_impl
+        .entries
+        .iter()
+        .any(|e| e.subject == "Sub" && e.target == "Base"));
 }

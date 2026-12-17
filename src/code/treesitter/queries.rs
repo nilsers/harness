@@ -264,14 +264,14 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
         BundledLanguage::Rust => {
             r#"
             [
-              (trait_item name: (type_identifier) @subject)
+              (trait_item name: (type_identifier) @impl.subject)
               (impl_item
-                trait: (type_identifier) @target
-                type: (type_identifier) @subject
-                body: _ @item)
+                trait: (type_identifier) @impl.target
+                type: (type_identifier) @impl.subject
+                body: _ @impl.node)
               (impl_item
-                type: (type_identifier) @subject
-                body: _ @item)
+                type: (type_identifier) @impl.subject
+                body: _ @impl.node)
             ]
         "#
         }
@@ -279,12 +279,12 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
             r#"
             [
               (class_declaration
-                name: (type_identifier) @subject
+                name: (type_identifier) @impl.subject
                 (class_heritage
-                  (extends_clause (identifier) @target) @item))
+                  (extends_clause (identifier) @impl.target) @impl.node))
               (class_declaration
-                name: (type_identifier) @subject
-                (class_heritage (implements_clause) @item))
+                name: (type_identifier) @impl.subject
+                (class_heritage (implements_clause (type_identifier) @impl.target) @impl.node))
             ]
         "#
         }
@@ -292,8 +292,8 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
             r#"
             [
               (class_declaration
-                name: (identifier) @subject
-                (class_heritage (identifier) @target) @item)
+                name: (identifier) @impl.subject
+                (class_heritage (identifier) @impl.target) @impl.node)
             ]
         "#
         }
@@ -301,8 +301,8 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
             r#"
             [
               (class_definition
-                name: (identifier) @subject
-                superclasses: (argument_list (identifier) @target) @item)
+                name: (identifier) @impl.subject
+                superclasses: (argument_list (identifier) @impl.target) @impl.node)
             ]
         "#
         }
@@ -312,11 +312,11 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
             r#"
             [
               (class_specifier
-                name: (type_identifier) @subject
-                (base_class_clause (type_identifier) @target) @item)
+                name: (type_identifier) @impl.subject
+                (base_class_clause (type_identifier) @impl.target) @impl.node)
               (struct_specifier
-                name: (type_identifier) @subject
-                (base_class_clause (type_identifier) @target) @item)
+                name: (type_identifier) @impl.subject
+                (base_class_clause (type_identifier) @impl.target) @impl.node)
             ]
         "#
         }
@@ -324,14 +324,14 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
             r#"
             [
               (class_declaration
-                name: (identifier) @subject
-                superclass: (superclass (type_identifier) @target) @item)
+                name: (identifier) @impl.subject
+                superclass: (superclass (type_identifier) @impl.target) @impl.node)
               (class_declaration
-                name: (identifier) @subject
-                (super_interfaces (type_list (type_identifier) @target)) @item)
+                name: (identifier) @impl.subject
+                (super_interfaces (type_list (type_identifier) @impl.target)) @impl.node)
               (interface_declaration
-                name: (identifier) @subject
-                (extends_interfaces (type_list (type_identifier) @target)) @item)
+                name: (identifier) @impl.subject
+                (extends_interfaces (type_list (type_identifier) @impl.target)) @impl.node)
             ]
         "#
         }
@@ -339,11 +339,11 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
             r#"
             [
               (class_declaration
-                name: (identifier) @subject
-                (base_list (identifier) @target) @item)
+                name: (identifier) @impl.subject
+                (base_list (identifier) @impl.target) @impl.node)
               (struct_declaration
-                name: (identifier) @subject
-                (base_list (identifier) @target) @item)
+                name: (identifier) @impl.subject
+                (base_list (identifier) @impl.target) @impl.node)
             ]
         "#
         }
@@ -351,13 +351,13 @@ pub fn impls_query_source(lang: BundledLanguage) -> &'static str {
             r#"
             [
               (class
-                name: (constant) @subject
-                superclass: (superclass (constant) @target) @item)
+                name: (constant) @impl.subject
+                superclass: (superclass (constant) @impl.target) @impl.node)
               (call
                 receiver: _?
-                method: (identifier) @target
-                (#match? @target "^(include|extend|prepend)$")
-                arguments: (argument_list (constant) @subject) @item)
+                method: (identifier) @impl.target
+                (#match? @impl.target "^(include|extend|prepend)$")
+                arguments: (argument_list (constant) @impl.subject) @impl.node)
             ]
         "#
         }
