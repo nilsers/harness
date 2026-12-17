@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Pipe tables now wrap wide cell contents across multiple lines instead of truncating, and header borders (top border, header pipes, delimiter row) use a distinct highlight from body borders [#20831a1]
+
 ## [0.35.0] – 2026-12-17
 
 ### Added
