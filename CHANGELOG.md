@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Exiting the TUI now prints the resume command for the active session (`harness --resume <id>`) when the session has conversation history [#40c448d]
+
 ## [0.30.0] – 2026-12-17
 
 ### Added
