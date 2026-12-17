@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `/theme [ansi|dark|light]` slash command with persistent theme preference in `PrefsStore`, and `/yolo [on|off]` command for explicit YOLO mode opt-in [#958a63c] [#b434049]
+- Headless `--json` NDJSON event streaming, non-TTY fail-fast approval policy, approval timeout enforcement, and clean `SIGINT` checkpointing (exit 130) [#1dda65b]
+- `harness sessions list|rename|delete` subcommand, global `--workdir`/`--debug`/`--debug-log` flags, and grouped `--help` sections [#1dda65b]
+- `/jobs log <id>` in the TUI, `/diff <turns> [path]` multi-turn diffing with diff highlighting, active session title in the topbar, and automatic debug log retention in `~/.harness/logs/` [#1dda65b]
+- `CONTRIBUTING.md` documenting the verification gate, MSRV pin, `ui -> tui` budget, unwrap/expect ratchet, and `allow(dead_code)` ban [#4e68f9f]
+
+### Fixed
+
+- Slash commands with optional arguments (`/model`, `/effort`, `/resume`, `/history`, `/skills`), aliases (`/exec`, `/exit`), and unknown `/cmd` inputs now route properly instead of being sent as chat prompts [#958a63c]
+- `@` file-mention autocomplete now preserves selection across `Up`/`Down`/`Tab`/`Enter`, stops hijacking `Space` when unmatched, and supports `Esc` dismissal [#958a63c]
+- `Ctrl+A` no longer escalates into YOLO mode; high-risk approval modals require explicit `y` (blocking `Enter`) and accept uppercase keys and `Ctrl+C` to decline [#958a63c]
+- Startup update check shows a non-blocking toast instead of hijacking focus with a modal, and post-upgrade `self_relaunch()` now runs cleanly after releasing the terminal [#958a63c]
+- `--help` hides live environment variable values (preventing `OPENAI_API_KEY` leaks), `--no-agents-md` now disables `AGENTS.md` loading, and undocumented CLI flags now have help text [#60cd916]
+- `--verify` now runs shell commands via `bash` (matching `README.md`), `harness jobs` validates actions/ids with exit code 2, missing API keys fast-fail with a remediation hint, and headless checkpoints update one session with the resolved model and workdir [#60cd916]
+- Fixed 5–12 line tool outputs being silently hidden, expanded `execute_code` prompt prefix (`>>> `), inverted Vim `j`/`k` scrolling and `dd`/`gg`/`0`/`$` motions, Unicode display-width cursor/toast math, input history draft preservation, idle `Ctrl+C`, `?` with Shift, modal footers and mouse wheel scrolling, async `/model` fetching, skill list width math, MCP startup config warnings, welcome card trust status, and light-terminal contrast in the default `ansi` theme [#b434049]
+- Fixed `--continue` silently resuming sessions from unrelated workdirs, background session title generation being overwritten on the next turn, `/new` and `/clear` cost/dirty tracking, `/plan`/`/execute`/`/goal`/`/skills` turn checkpointing, UTC timestamp labels, and narrow-terminal layout polish [#1dda65b]
+- Synced `?` keybinding cheat sheet with `SLASH_COMMANDS` and Vim bindings, added `@`/`?` to the welcome card, and updated `README.md` development instructions [#4e68f9f]
+
 ## [0.28.0] – 2026-12-17
 
 ### Changed
