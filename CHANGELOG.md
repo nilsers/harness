@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Markdown callouts aligned with render-markdown.nvim: new `[!HINT]` and `[!ATTENTION]` kinds, individual default titles for aliases (`Summary`, `Tldr`, `Check`, `Done`, `Help`, `Faq`, `Fail`, `Missing`, `Error`, `Cite`), and tone fixes for Tip, Important, Abstract/Summary/Tldr, and Example; quote bars now use `▋` [#ef2bd3f]
+
 ## [0.33.0] – 2026-12-17
 
 ### Added
