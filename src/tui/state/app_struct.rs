@@ -22,6 +22,11 @@ use super::{
 };
 use std::num::NonZeroUsize;
 
+pub type ModelListResult = (
+    anyhow::Result<Vec<(String, crate::model_limits::ModelBudgets)>>,
+    crate::model_limits::ModelBudgets,
+);
+
 pub struct App {
     pub model: String,
     pub workdir: PathBuf,
@@ -53,6 +58,7 @@ pub struct App {
     pub cursor: usize,
     pub history: Vec<String>,
     pub history_idx: Option<usize>,
+    pub history_draft: Option<String>,
     pub scroll_state: ScrollState,
     pub max_scroll: usize,
     pub transcript_viewport_height: u16,
@@ -92,6 +98,7 @@ pub struct App {
     pub effort_selection: Option<EffortSelection>,
     pub turn_count: usize,
     pub vim_mode: Option<VimMode>,
+    pub vim_pending_op: Option<char>,
     pub active_goal: Option<ActiveGoal>,
     pub max_goal_iterations: Option<NonZeroUsize>,
     pub context_window: u64,
@@ -114,6 +121,7 @@ pub struct App {
     pub toast_stack: Vec<Toast>,
     pub show_help_modal: bool,
     pub help_scroll: u16,
+    pub help_max_scroll: u16,
     pub stream_started_at: Option<Instant>,
     pub stream_start_tokens: u64,
     pub search: SearchState,
@@ -128,4 +136,5 @@ pub struct App {
     pub upgrade_selection: Option<UpgradeSelection>,
     pub upgrade_rx:
         Option<tokio::sync::oneshot::Receiver<anyhow::Result<crate::upgrade::UpgradeOutcome>>>,
+    pub model_list_rx: Option<tokio::sync::oneshot::Receiver<ModelListResult>>,
 }

@@ -274,7 +274,7 @@ fn render_search_bar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette
     let cursor_x = area
         .x
         .saturating_add(7)
-        .saturating_add(app.search.query.chars().count() as u16)
+        .saturating_add(Span::raw(app.search.query.as_str()).width() as u16)
         .min(area.x + area.width.saturating_sub(1));
     frame.set_cursor_position((cursor_x, area.y));
 }
@@ -314,13 +314,10 @@ fn render_toast(
         ToastLevel::Warning => palette.yellow,
     };
     let max_text = (transcript_area.width as usize).saturating_sub(6).max(8);
-    let truncated = if message.chars().count() > max_text {
-        let head: String = message.chars().take(max_text.saturating_sub(1)).collect();
-        format!(" {head}… ")
-    } else {
-        format!(" {message} ")
-    };
-    let pill_w = (truncated.chars().count() as u16).min(transcript_area.width.saturating_sub(2));
+    let preview = format::truncate_preview(message, max_text);
+    let truncated = format!(" {preview} ");
+    let pill_w =
+        (Span::raw(truncated.as_str()).width() as u16).min(transcript_area.width.saturating_sub(2));
     let base_offset: u16 = if jump_pill_visible { 3 } else { 2 };
     let bottom_offset = base_offset.saturating_add(offset_from_bottom.saturating_sub(1) as u16);
     let y = transcript_area
@@ -480,13 +477,28 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         push_shortcut(&mut modal_spans, " Enter/↓ ", "Next", Some(palette.cyan));
         push_shortcut(&mut modal_spans, " Shift+Enter/↑ ", "Prev", None);
         push_shortcut(&mut modal_spans, " Esc ", "Close Search", None);
-    } else if app.session_sidebar.is_some() {
+    } else if app.session_selection.is_some() || app.session_sidebar.is_some() {
         push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));
         push_shortcut(&mut modal_spans, " Enter ", "Resume", Some(palette.green));
         push_shortcut(&mut modal_spans, " / ", "Filter", None);
         push_shortcut(&mut modal_spans, " r ", "Rename", None);
         push_shortcut(&mut modal_spans, " d ", "Delete", Some(palette.red));
         push_shortcut(&mut modal_spans, " Esc ", "Close", None);
+    } else if app.skill_selection.is_some() {
+        push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));
+        push_shortcut(&mut modal_spans, " Enter ", "Select", Some(palette.green));
+        push_shortcut(&mut modal_spans, " Tab ", "Details", None);
+        push_shortcut(&mut modal_spans, " / ", "Filter", None);
+        push_shortcut(&mut modal_spans, " r ", "Reload", None);
+        push_shortcut(&mut modal_spans, " Esc ", "Close", None);
+    } else if app.upgrade_selection.is_some() {
+        push_shortcut(&mut modal_spans, " Enter ", "Upgrade", Some(palette.green));
+        push_shortcut(&mut modal_spans, " Esc ", "Dismiss", None);
+    } else if app.show_help_modal {
+        push_shortcut(&mut modal_spans, " j/k ", "Scroll", Some(palette.cyan));
+        push_shortcut(&mut modal_spans, " PgUp/Dn ", "Page", None);
+        push_shortcut(&mut modal_spans, " Home/End ", "Top/Bot", None);
+        push_shortcut(&mut modal_spans, " Esc/? ", "Close", None);
     } else if app.rename_mode.is_some() {
         push_shortcut(
             &mut modal_spans,
@@ -496,9 +508,18 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         );
         push_shortcut(&mut modal_spans, " Esc ", "Cancel", None);
     } else if matches!(app.status, AgentStatus::AwaitingApproval) {
+        let approve_key = if app
+            .pending_approval
+            .as_ref()
+            .is_some_and(|p| p.warning.is_some())
+        {
+            " y "
+        } else {
+            " y/Enter "
+        };
         push_shortcut(
             &mut modal_spans,
-            " y/Enter ",
+            approve_key,
             "Approve",
             Some(palette.green),
         );

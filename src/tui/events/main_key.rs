@@ -26,6 +26,7 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
         }
         KeyCode::Enter => {
             let input = std::mem::take(&mut app.input);
+            app.history_draft = None;
             if input.trim().is_empty() {
                 app.cursor = 0;
                 return;
@@ -83,7 +84,10 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
             app.show_system_prompt_modal = !app.show_system_prompt_modal;
             app.system_prompt_scroll = 0;
         }
-        KeyCode::Char('?') if key.modifiers.is_empty() && app.input.is_empty() => {
+        KeyCode::Char('?')
+            if (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+                && app.input.is_empty() =>
+        {
             app.show_help_modal = true;
             app.help_scroll = 0;
         }
@@ -182,6 +186,7 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
                     app.cursor = app.input.chars().count();
                 }
             } else if !app.history.is_empty() {
+                app.history_draft = Some(app.input.clone());
                 let last = app.history.len() - 1;
                 app.history_idx = Some(last);
                 app.input = app.history[last].clone();
@@ -199,8 +204,8 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
                     app.cursor = app.input.chars().count();
                 } else {
                     app.history_idx = None;
-                    app.input.clear();
-                    app.cursor = 0;
+                    app.input = app.history_draft.take().unwrap_or_default();
+                    app.cursor = app.input.chars().count();
                 }
             }
         }

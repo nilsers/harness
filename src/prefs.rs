@@ -32,6 +32,8 @@ pub struct UserPrefs {
     pub vim_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<crate::theme::Theme>,
 }
 
 impl UserPrefs {

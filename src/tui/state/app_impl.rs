@@ -69,6 +69,7 @@ impl App {
             cursor: 0,
             history: Vec::new(),
             history_idx: None,
+            history_draft: None,
             scroll_state: ScrollState::FollowBottom,
             max_scroll: 0,
             transcript_viewport_height: 0,
@@ -108,6 +109,7 @@ impl App {
             effort_selection: None,
             turn_count: 0,
             vim_mode: None,
+            vim_pending_op: None,
             active_goal: None,
             max_goal_iterations: NonZeroUsize::new(30),
             context_window: budgets.context_window,
@@ -130,6 +132,7 @@ impl App {
             toast_stack: Vec::new(),
             show_help_modal: false,
             help_scroll: 0,
+            help_max_scroll: 0,
             stream_started_at: None,
             stream_start_tokens: 0,
             search: SearchState::default(),
@@ -143,6 +146,7 @@ impl App {
             skill_selection: None,
             upgrade_selection: None,
             upgrade_rx: None,
+            model_list_rx: None,
         }
     }
 

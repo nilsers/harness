@@ -260,6 +260,7 @@ async fn main() -> Result<()> {
     if !discovered_entries.is_empty() {
         client.seed_reported_context_windows(&discovered_entries);
     }
+    let mut startup_warnings: Vec<String> = Vec::new();
     let cred_store = harness::mcp::oauth::CredentialStore::global();
     let mcp_manager = match harness::mcp::McpManager::from_config_with_store(
         &workdir,
@@ -271,10 +272,9 @@ async fn main() -> Result<()> {
     {
         Ok(mgr) => Arc::new(mgr),
         Err(err) => {
-            harness::debug_log::log(
-                "mcp.config",
-                &format!("failed to load MCP configs: {err:#}"),
-            );
+            let msg = format!("Failed to load MCP config: {err:#}");
+            harness::debug_log::log("mcp.config", &msg);
+            startup_warnings.push(msg);
             Arc::new(harness::mcp::McpManager::empty())
         }
     };
@@ -308,6 +308,9 @@ async fn main() -> Result<()> {
     }
 
     if let Some(objective) = config.goal.clone() {
+        for w in &startup_warnings {
+            eprintln!("[warning] {w}");
+        }
         if let Some(path) = harness::debug_log::log_path() {
             println!("[debug] Logging to {}", path.display());
         }
@@ -332,6 +335,13 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    let theme_explicit = std::env::args().any(|a| a == "--theme" || a.starts_with("--theme="))
+        || std::env::var_os("HARNESS_THEME").is_some();
+    let effective_theme = if theme_explicit {
+        config.theme
+    } else {
+        saved_prefs.theme.unwrap_or(config.theme)
+    };
     let initial_mode = agent.execution_mode();
     let initial_budgets = agent.budgets();
     let herdr_resume_defaults = HerdrResumeDefaults::from_config(&config);
@@ -351,10 +361,11 @@ async fn main() -> Result<()> {
             prefs_store,
             base_url,
             initial_session,
-            theme: config.theme,
+            theme: effective_theme,
             icon_mode,
             check_for_updates: !config.no_update_check,
             herdr_resume_defaults,
+            startup_warnings,
         },
     )
     .await?;

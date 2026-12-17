@@ -149,16 +149,25 @@ fn render_skill_list(
             };
 
             let desc = if sections[1].width >= 40 {
-                let max_desc = (sections[1].width as usize)
-                    .saturating_sub(marker.len() + 1 + scope_label.len() + 2 + 2);
-                let truncated: String = info.description.chars().take(max_desc).collect();
-                if info.description.chars().count() > max_desc {
-                    format!("{truncated}…")
+                let prefix_w = Span::raw(marker).width()
+                    + 1
+                    + Span::raw(info.name.as_str()).width()
+                    + 1
+                    + Span::raw(scope_label).width()
+                    + 2;
+                let max_desc = (sections[1].width as usize).saturating_sub(prefix_w);
+                if max_desc == 0 {
+                    String::new()
                 } else {
-                    truncated
+                    let truncated: String = info.description.chars().take(max_desc).collect();
+                    if info.description.chars().count() > max_desc {
+                        format!("{truncated}…")
+                    } else {
+                        truncated
+                    }
                 }
             } else {
-                info.name.clone()
+                String::new()
             };
 
             let line = if idx == sel.selected_index {

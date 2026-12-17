@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
 
-use super::super::state::{AgentStatus, App};
+use super::super::state::{AgentStatus, App, ToastLevel};
 
 pub(super) async fn handle_cancel_key<C: LlmClient + 'static>(
     app: &mut App,
@@ -37,6 +37,17 @@ pub(super) async fn handle_cancel_key<C: LlmClient + 'static>(
                 let _ = tx_clone.send(AgentEvent::AssistantMessageDone);
                 let _ = tx_clone.send(AgentEvent::TurnFinished);
             }));
+        } else if !app.input.is_empty() {
+            app.input.clear();
+            app.cursor = 0;
+            app.history_idx = None;
+            app.history_draft = None;
+            app.slash_selected = 0;
+            app.mention_selected = 0;
+            app.mention_cache = None;
+            app.show_toast("Cleared input (Ctrl+D to quit)", ToastLevel::Info);
+        } else {
+            app.show_toast("Press Ctrl+D to quit", ToastLevel::Info);
         }
     }
 }

@@ -813,9 +813,10 @@ async fn vim_normal_j_k_scroll_transcript() {
     )));
     let mut active_task = None;
 
+    // k scrolls up from FollowBottom to Manual(19)
     super::handle_key_event(
         &mut app,
-        key(KeyCode::Char('j')),
+        key(KeyCode::Char('k')),
         &agent,
         &tx,
         &mut active_task,
@@ -826,9 +827,10 @@ async fn vim_normal_j_k_scroll_transcript() {
         other => panic!("expected Manual(19), got {other:?}"),
     }
 
+    // j scrolls back down toward bottom (FollowBottom)
     super::handle_key_event(
         &mut app,
-        key(KeyCode::Char('G')),
+        key(KeyCode::Char('j')),
         &agent,
         &tx,
         &mut active_task,
@@ -836,6 +838,16 @@ async fn vim_normal_j_k_scroll_transcript() {
     .await;
     assert_eq!(app.scroll_state, ScrollState::FollowBottom);
 
+    // Single g does not scroll yet; second g (gg) jumps to top (Manual(0))
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('g')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
     super::handle_key_event(
         &mut app,
         key(KeyCode::Char('g')),
@@ -848,4 +860,15 @@ async fn vim_normal_j_k_scroll_transcript() {
         ScrollState::Manual(offset) => assert_eq!(offset, 0),
         other => panic!("expected Manual(0), got {other:?}"),
     }
+
+    // G jumps back to bottom
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('G')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
 }

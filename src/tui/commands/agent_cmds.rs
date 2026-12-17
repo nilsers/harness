@@ -11,7 +11,7 @@ use crate::session::TranscriptItem;
 use crate::ui::format_compact_tokens;
 use crate::upgrade::fetch_latest_version;
 
-use super::super::state::{AgentStatus, App, EffortSelection, ModelSelection, ToastLevel};
+use super::super::state::{AgentStatus, App, EffortSelection, ToastLevel};
 use super::{apply_model_switch_to_app, parse_context_tokens_arg};
 
 pub(super) async fn plan_cmd<C: LlmClient + 'static>(
@@ -164,25 +164,20 @@ pub(super) async fn model_cmd<C: LlmClient + 'static>(
         apply_model_switch_to_app(app, target, outcome);
         return;
     }
-    let mut guard = agent.lock().await;
-    let result = guard.list_models().await;
-    let refreshed_active = guard.budgets();
-    drop(guard);
-    app.apply_budgets(refreshed_active);
-    match result {
-        Ok(mut entries) => {
-            if !entries.iter().any(|(id, _)| id == &app.model) {
-                entries.insert(0, (app.model.clone(), refreshed_active));
-            }
-            app.model_selection = Some(ModelSelection::with_budgets(entries, app.model.clone()));
-        }
-        Err(err) => {
-            app.push_transcript(TranscriptItem::Error(format!(
-                "Failed to fetch models: {err:#}"
-            )));
-            app.scroll_to_bottom();
-        }
+    if app.model_list_rx.is_some() {
+        app.show_toast("Already fetching models…", ToastLevel::Info);
+        return;
     }
+    app.show_toast("Fetching models…", ToastLevel::Info);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let agent_clone = Arc::clone(agent);
+    tokio::spawn(async move {
+        let mut guard = agent_clone.lock().await;
+        let result = guard.list_models().await;
+        let refreshed_active = guard.budgets();
+        let _ = tx.send((result, refreshed_active));
+    });
+    app.model_list_rx = Some(rx);
 }
 
 pub(super) async fn context_cmd<C: LlmClient + 'static>(

@@ -28,7 +28,7 @@ pub(crate) fn compute_visual_input_lines(input: &str, width: usize) -> Vec<(Stri
     let mut rows: Vec<(String, usize, usize)> = Vec::new();
     let mut current = String::new();
     let mut row_start = 0usize;
-    let mut row_len = 0usize;
+    let mut row_width = 0usize;
     let mut char_idx = 0usize;
 
     for ch in input.chars() {
@@ -36,15 +36,16 @@ pub(crate) fn compute_visual_input_lines(input: &str, width: usize) -> Vec<(Stri
             rows.push((std::mem::take(&mut current), row_start, char_idx));
             char_idx += 1;
             row_start = char_idx;
-            row_len = 0;
+            row_width = 0;
         } else {
-            if row_len >= width {
+            let ch_w = Span::raw(ch.to_string()).width();
+            if row_width > 0 && row_width + ch_w > width {
                 rows.push((std::mem::take(&mut current), row_start, char_idx));
                 row_start = char_idx;
-                row_len = 0;
+                row_width = 0;
             }
             current.push(ch);
-            row_len += 1;
+            row_width += ch_w;
             char_idx += 1;
         }
     }
@@ -128,11 +129,13 @@ pub(super) fn render_input(
 
     let mut cursor_row = visual_lines.len().saturating_sub(1);
     let mut cursor_col = 0usize;
-    for (idx, (_, start, end)) in visual_lines.iter().enumerate() {
+    for (idx, (row_text, start, end)) in visual_lines.iter().enumerate() {
         if cursor >= *start && cursor <= *end {
             cursor_row = idx;
-            cursor_col = cursor - *start;
-            if cursor_col == available
+            let prefix_chars = cursor - *start;
+            let prefix_str: String = row_text.chars().take(prefix_chars).collect();
+            cursor_col = Span::raw(prefix_str.as_str()).width();
+            if cursor_col >= available
                 && idx + 1 < visual_lines.len()
                 && visual_lines[idx + 1].1 == cursor
             {

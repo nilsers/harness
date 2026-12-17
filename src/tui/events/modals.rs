@@ -80,7 +80,7 @@ pub(super) fn handle_help_modal_key(app: &mut App, key: KeyEvent) {
             app.help_scroll = 0;
         }
         KeyCode::End => {
-            app.help_scroll = u16::MAX;
+            app.help_scroll = app.help_max_scroll;
         }
         _ => {}
     }
@@ -171,10 +171,11 @@ pub(super) fn latest_collapsible_item(transcript: &[TranscriptItem]) -> Option<u
                 ..
             } => {
                 let line_count = output.stdout.lines().count() + output.stderr.lines().count();
-                let is_read_ok = !output.timed_out
-                    && output.exit_code == Some(0)
-                    && crate::ui::is_read_tool_command(kind, command);
-                (((summary.is_some() || is_read_ok) && line_count > 0) || line_count > 12)
+                let is_ok = !output.timed_out && output.exit_code == Some(0);
+                let is_read_ok = is_ok && crate::ui::is_read_tool_command(kind, command);
+                (((summary.is_some() || is_read_ok) && line_count > 0)
+                    || (is_ok && line_count > 4)
+                    || line_count > 12)
                     .then_some(idx)
             }
             _ => None,

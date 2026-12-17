@@ -80,6 +80,7 @@ pub struct TuiOptions {
     pub icon_mode: IconMode,
     pub check_for_updates: bool,
     pub herdr_resume_defaults: HerdrResumeDefaults,
+    pub startup_warnings: Vec<String>,
 }
 
 struct TerminalGuard {
@@ -189,6 +190,12 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
             ToastLevel::Info,
         );
     }
+    for warning in &opts.startup_warnings {
+        app.push_transcript(TranscriptItem::Error(warning.clone()));
+    }
+    if let Some(first) = opts.startup_warnings.first() {
+        app.show_toast(first.clone(), ToastLevel::Warning);
+    }
 
     let agent = Arc::new(Mutex::new(agent));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -279,9 +286,34 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                         }
                     }
                     Ok(Event::Paste(text)) => {
-                        if !app.has_blocking_modal() && app.session_sidebar.is_none() {
+                        let single = text.replace(['\r', '\n'], " ");
+                        if let Some(ref mut sel) = app.model_selection {
+                            if sel.filter.active {
+                                sel.filter.text.push_str(&single);
+                                sel.clamp_selection();
+                                needs_redraw = true;
+                            }
+                        } else if let Some(ref mut sel) = app.session_selection {
+                            if sel.filter.active {
+                                sel.filter.text.push_str(&single);
+                                sel.clamp_selection();
+                                needs_redraw = true;
+                            }
+                        } else if let Some(ref mut sel) = app.session_sidebar {
+                            if sel.filter.active {
+                                sel.filter.text.push_str(&single);
+                                sel.clamp_selection();
+                                needs_redraw = true;
+                            }
+                        } else if let Some(ref mut sel) = app.skill_selection {
+                            if sel.filter.active {
+                                sel.filter.text.push_str(&single);
+                                sel.clamp_selection();
+                                needs_redraw = true;
+                            }
+                        } else if !app.has_blocking_modal() {
                             if app.search.active {
-                                app.search.query.push_str(&text.replace(['\r', '\n'], " "));
+                                app.search.query.push_str(&single);
                                 app.search.current_match = 0;
                             } else {
                                 app.insert_str(&text);
@@ -355,6 +387,33 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                         format!("Update available: v{current} → v{latest} (run /upgrade)"),
                         ToastLevel::Info,
                     );
+                    needs_redraw = true;
+                }
+            }
+            maybe_models = async {
+                match app.model_list_rx.as_mut() {
+                    Some(rx) => rx.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                app.model_list_rx = None;
+                if let Ok((result, refreshed_active)) = maybe_models {
+                    app.apply_budgets(refreshed_active);
+                    match result {
+                        Ok(mut entries) => {
+                            if !entries.iter().any(|(id, _)| id == &app.model) {
+                                entries.insert(0, (app.model.clone(), refreshed_active));
+                            }
+                            app.model_selection =
+                                Some(ModelSelection::with_budgets(entries, app.model.clone()));
+                        }
+                        Err(err) => {
+                            app.push_transcript(TranscriptItem::Error(format!(
+                                "Failed to fetch models: {err:#}"
+                            )));
+                            app.scroll_to_bottom();
+                        }
+                    }
                     needs_redraw = true;
                 }
             }

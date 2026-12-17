@@ -178,6 +178,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
+        name: "/theme",
+        args: "[ansi|dark|light]",
+        description: "Inspect or switch color theme (ansi, dark, or light)",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/notify",
         args: "[bell|system|off]",
         description: "Set turn-completion notification mode",
@@ -290,6 +296,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/icons" => {
             icons_cmd(app, rest);
+        }
+        "/theme" => {
+            theme_cmd(app, rest);
         }
         "/auto" => {
             auto_cmd(app);

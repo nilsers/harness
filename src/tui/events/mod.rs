@@ -282,7 +282,21 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
 ) -> bool {
     match mouse.kind {
         MouseEventKind::ScrollUp => {
-            if let Some(ref mut sel) = app.skill_selection {
+            if app.show_help_modal {
+                app.help_scroll = app.help_scroll.saturating_sub(2);
+            } else if let Some(ref mut sel) = app.model_selection {
+                if sel.selected_index > 0 {
+                    sel.selected_index -= 1;
+                }
+            } else if let Some(ref mut sel) = app.session_selection {
+                if sel.selected_index > 0 {
+                    sel.selected_index -= 1;
+                }
+            } else if let Some(ref mut sel) = app.session_sidebar {
+                if sel.selected_index > 0 {
+                    sel.selected_index -= 1;
+                }
+            } else if let Some(ref mut sel) = app.skill_selection {
                 match sel.view {
                     SkillModalView::Detail { ref mut scroll } => {
                         *scroll = scroll.saturating_sub(2);
@@ -304,7 +318,24 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             true
         }
         MouseEventKind::ScrollDown => {
-            if let Some(ref mut sel) = app.skill_selection {
+            if app.show_help_modal {
+                app.help_scroll = app.help_scroll.saturating_add(2).min(app.help_max_scroll);
+            } else if let Some(ref mut sel) = app.model_selection {
+                let len = sel.filtered_models().len();
+                if sel.selected_index + 1 < len {
+                    sel.selected_index += 1;
+                }
+            } else if let Some(ref mut sel) = app.session_selection {
+                let len = sel.filtered_sessions().len();
+                if sel.selected_index + 1 < len {
+                    sel.selected_index += 1;
+                }
+            } else if let Some(ref mut sel) = app.session_sidebar {
+                let len = sel.filtered_sessions().len();
+                if sel.selected_index + 1 < len {
+                    sel.selected_index += 1;
+                }
+            } else if let Some(ref mut sel) = app.skill_selection {
                 match sel.view {
                     SkillModalView::Detail { ref mut scroll } => {
                         *scroll = scroll.saturating_add(2);

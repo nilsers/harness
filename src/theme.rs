@@ -1,9 +1,11 @@
 use clap::ValueEnum;
 use ratatui::style::Color;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
     Ansi,
@@ -77,12 +79,12 @@ impl Palette {
             red: Color::Red,
             magenta: Color::Magenta,
             blue: Color::Blue,
-            user_bg: Color::DarkGray,
-            tool_ok_bg: Color::Rgb(28, 44, 24),
-            tool_err_bg: Color::Rgb(52, 26, 28),
-            code_bg: Color::Rgb(24, 27, 36),
-            inline_code_bg: Color::Rgb(38, 43, 56),
-            code_muted_fg: Color::Gray,
+            user_bg: Color::Reset,
+            tool_ok_bg: Color::Reset,
+            tool_err_bg: Color::Reset,
+            code_bg: Color::Reset,
+            inline_code_bg: Color::Reset,
+            code_muted_fg: Color::DarkGray,
             heading_fg: [
                 Color::Blue,
                 Color::Cyan,
@@ -92,12 +94,12 @@ impl Palette {
                 Color::Cyan,
             ],
             heading_bg: [
-                Color::Rgb(32, 42, 68),
-                Color::Rgb(24, 48, 56),
-                Color::Rgb(26, 48, 36),
-                Color::Rgb(52, 44, 24),
-                Color::Rgb(48, 30, 54),
-                Color::Rgb(36, 38, 46),
+                Color::Reset,
+                Color::Reset,
+                Color::Reset,
+                Color::Reset,
+                Color::Reset,
+                Color::Reset,
             ],
         }
     }

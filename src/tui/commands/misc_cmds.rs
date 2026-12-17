@@ -463,6 +463,36 @@ pub(super) fn icons_cmd(app: &mut App, rest: &str) {
         }
     }
 }
+
+pub(super) fn theme_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim();
+    if arg.is_empty() {
+        app.push_transcript(TranscriptItem::System(format!(
+            "Current theme: {} (use `/theme ansi`, `/theme dark`, or `/theme light` to switch).",
+            app.theme
+        )));
+        app.scroll_to_bottom();
+    } else {
+        match arg.parse::<crate::theme::Theme>() {
+            Ok(theme) => {
+                app.theme = theme;
+                if let Some(ref store) = app.prefs_store {
+                    let mut prefs = store.load().unwrap_or_default();
+                    prefs.theme = Some(theme);
+                    let _ = store.save(&prefs);
+                }
+                let msg = format!("Theme set to {theme}.");
+                app.push_transcript(TranscriptItem::System(msg.clone()));
+                app.scroll_to_bottom();
+                app.show_toast(msg, ToastLevel::Info);
+            }
+            Err(err) => {
+                app.push_transcript(TranscriptItem::Error(err));
+                app.scroll_to_bottom();
+            }
+        }
+    }
+}
 pub(super) fn auto_cmd(app: &mut App) {
     app.toggle_auto_approve();
 }

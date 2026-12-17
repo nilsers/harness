@@ -174,6 +174,7 @@ pub(super) fn append_transcript_item(
                 + Span::raw(range_part.as_str()).width();
             let right_w = Span::raw(right_meta.as_str()).width();
 
+            let header_truncated = target_display.ends_with('\u{2026}');
             let mut header_spans = vec![
                 Span::styled(verb_part, verb_style),
                 Span::styled(target_display, target_style),
@@ -203,6 +204,19 @@ pub(super) fn append_transcript_item(
 
             if !expand_details {
                 if headline.is_read && is_ok {
+                    if !output_rows.is_empty() {
+                        let count = output_rows.len();
+                        let unit = if count == 1 { "line" } else { "lines" };
+                        lines.push(
+                            Line::from(Span::styled(
+                                format!("  ({count} {unit} · ↕ Ctrl+O or click to expand)"),
+                                band_style
+                                    .fg(palette.cyan)
+                                    .add_modifier(Modifier::DIM | Modifier::ITALIC),
+                            ))
+                            .style(band_style),
+                        );
+                    }
                 } else if let Some(summary_text) = summary.as_deref() {
                     let summary_style = if is_ok {
                         band_style.fg(palette.green)
@@ -225,7 +239,9 @@ pub(super) fn append_transcript_item(
                             .style(band_style),
                         );
                     }
-                } else if output_rows.len() > COLLAPSE_TOOL_THRESHOLD {
+                } else if (!is_ok && output_rows.len() > COLLAPSE_TOOL_THRESHOLD)
+                    || (is_ok && output_rows.len() > 4)
+                {
                     let (first_is_err, first_line) = output_rows
                         .iter()
                         .copied()
@@ -253,7 +269,7 @@ pub(super) fn append_transcript_item(
                         ))
                         .style(band_style),
                     );
-                } else if !output_rows.is_empty() && (!is_ok || output_rows.len() <= 4) {
+                } else if !output_rows.is_empty() {
                     for (is_err, l) in &output_rows {
                         let row_style = if *is_err {
                             band_style.fg(palette.red)
@@ -266,11 +282,15 @@ pub(super) fn append_transcript_item(
                     }
                 }
             } else {
-                if command.lines().count() > 1 {
+                if command.lines().count() > 1 || header_truncated {
+                    let cmd_prefix = match kind {
+                        ToolRoute::Builtin(ToolKind::ExecuteCode) => "  >>> ",
+                        _ => "  $ ",
+                    };
                     for cmd_line in command.lines() {
                         lines.push(
                             Line::from(Span::styled(
-                                format!("  $ {cmd_line}"),
+                                format!("{cmd_prefix}{cmd_line}"),
                                 band_style.fg(palette.yellow),
                             ))
                             .style(band_style),

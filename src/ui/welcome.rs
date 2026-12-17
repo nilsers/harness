@@ -65,7 +65,10 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
         let summary = mcp.summary_sync();
         if summary.total_servers > 0 {
             let mut spans = vec![Span::styled("  MCP       ", muted_style())];
-            if summary.down_servers == 0 && summary.needs_sign_in_servers.is_empty() {
+            if summary.down_servers == 0
+                && summary.needs_sign_in_servers.is_empty()
+                && summary.needs_trust_servers.is_empty()
+            {
                 let srv_word = if summary.up_servers == 1 {
                     "server"
                 } else {
