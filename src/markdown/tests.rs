@@ -116,7 +116,7 @@ fn renders_shaded_code_blocks_with_thin_caps_nested_fences_and_empty_lines() {
     let lines = render_markdown(md, 40, &palette, IconMode::Nerd);
 
     // First block: 4-backtick fence containing 3-backtick inner fence and an empty line
-    assert!(line_text(&lines[0]).starts_with("   markdown ▄"));
+    assert!(line_text(&lines[0]).starts_with("   markdown █"));
     assert_eq!(lines[0].width(), 40);
     assert_eq!(line_text(&lines[1]), "  ```rust");
     assert_eq!(lines[1].style.bg, Some(palette.code_bg));
@@ -133,14 +133,14 @@ fn renders_shaded_code_blocks_with_thin_caps_nested_fences_and_empty_lines() {
     }
 
     // Second block: ~~~python
-    assert!(line_text(&lines[6]).starts_with("   python ▄"));
+    assert!(line_text(&lines[6]).starts_with("   python █"));
     assert_eq!(line_text(&lines[7]), "  print('hi')");
     assert_eq!(line_text(&lines[8]), "▀".repeat(40));
 
     // Unclosed streaming block omits bottom cap
     let streaming = render_markdown("```rust\nlet a = 1;", 30, &palette, IconMode::Unicode);
     assert_eq!(streaming.len(), 2);
-    assert!(line_text(&streaming[0]).starts_with("  rust ▄"));
+    assert!(line_text(&streaming[0]).starts_with("  rust █"));
     assert_eq!(line_text(&streaming[1]), "  let a = 1;");
 }
 
@@ -351,7 +351,7 @@ fn highlights_diff_and_rust_code_blocks_on_code_bg() {
 
     let added = find_span("+new line").unwrap();
     assert_eq!(added.style.fg, Some(palette.green));
-    assert_eq!(added.style.bg, Some(palette.code_bg));
+    assert_eq!(added.style.bg, None, "diff blocks must not fill code_bg");
     assert_eq!(find_span("-old line").unwrap().style.fg, Some(palette.red));
     assert_eq!(
         find_span("@@ -1,2 +1,2 @@").unwrap().style.fg,
@@ -377,4 +377,75 @@ fn link_parser_does_not_swallow_preceding_brackets_or_embed_osc8() {
     let rendered = line_text(&lines[0]);
     assert_eq!(rendered, "☑ see ↗ docs (https://example.com)");
     assert!(!rendered.contains('\x1b'));
+}
+
+#[test]
+fn renders_language_info_after_language_token_on_header_line() {
+    let palette = Palette::ansi();
+    let lines = render_markdown(
+        "```rust,no_run title=\"main.rs\"\nfn main() {}",
+        60,
+        &palette,
+        IconMode::Unicode,
+    );
+    assert!(line_text(&lines[0]).starts_with("  rust,no_run title=\"main.rs\" █"));
+}
+
+#[test]
+fn accepts_single_character_setext_underlines() {
+    let palette = Palette::ansi();
+    let lines = render_markdown("Title\n=\n\nSub\n-", 40, &palette, IconMode::Unicode);
+    assert_eq!(line_text(&lines[0]), " ◈ Title");
+    assert_eq!(line_text(&lines[2]), " ◆ Sub");
+}
+
+#[test]
+fn cycles_six_quote_depths_with_six_colors() {
+    let palette = Palette::ansi();
+    let md = "> d1\n>> d2\n>>> d3\n>>>> d4\n>>>>> d5\n>>>>>> d6";
+    let lines = render_markdown(md, 60, &palette, IconMode::Unicode);
+    let expected = [
+        palette.cyan,
+        palette.blue,
+        palette.magenta,
+        palette.green,
+        palette.yellow,
+        palette.red,
+    ];
+    for (i, color) in expected.iter().enumerate() {
+        let _ = lines[i].spans[0].clone();
+        let colors: Vec<_> = lines[i]
+            .spans
+            .iter()
+            .filter(|s| s.content.trim() == "▋")
+            .map(|s| s.style.fg)
+            .collect();
+        assert_eq!(
+            colors.last().copied().flatten(),
+            Some(*color),
+            "depth {} bars={:?}",
+            i + 1,
+            colors
+        );
+    }
+    // Depth 7 wraps back to the first color.
+    let wrapped = render_markdown(">>>>>>> d7", 60, &palette, IconMode::Unicode);
+    assert_eq!(wrapped[0].spans[0].style.fg, Some(palette.cyan));
+}
+
+#[test]
+fn parses_parenthesis_ordered_list_markers() {
+    let palette = Palette::ansi();
+    let lines = render_markdown(
+        "1) first\n2) second\n3. third\n4x) not a list",
+        60,
+        &palette,
+        IconMode::Unicode,
+    );
+    assert_eq!(line_text(&lines[0]), "1) first");
+    assert_eq!(line_text(&lines[1]), "2) second");
+    assert_eq!(line_text(&lines[2]), "3. third");
+    assert_eq!(line_text(&lines[3]), "4x) not a list");
+    assert_eq!(lines[0].spans[0].style.fg, Some(palette.magenta));
+    assert_eq!(lines[1].spans[0].content.as_ref(), "2) ");
 }

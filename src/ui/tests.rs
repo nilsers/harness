@@ -1544,14 +1544,14 @@ fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
         "inline code pill inside heading should keep inline_code_bg"
     );
 
-    // Row 2 is the labeled rust code top cap: `▄` cells must keep Color::Reset bg
+    // Row 2 is the labeled rust code top cap: `█` cells must keep Color::Reset bg
     let cap_x = (0..60u16)
-        .find(|&x| buf[(x, 2)].symbol() == "▄")
-        .expect("expected ▄ half-block cap on row 2");
+        .find(|&x| buf[(x, 2)].symbol() == "█")
+        .expect("expected █ full-block cap on row 2");
     assert_eq!(
         buf[(cap_x, 2)].bg,
         Color::Reset,
-        "half-block cap should not be clobbered by extend_band_backgrounds"
+        "full-block cap should not be clobbered by extend_band_backgrounds"
     );
 
     // Row 3 is the code line: trailing cells extend full width with code_bg

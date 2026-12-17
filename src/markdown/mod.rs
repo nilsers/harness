@@ -30,6 +30,7 @@ pub fn render_markdown(
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;
     let mut code_block_lang = String::new();
+    let mut code_block_info = String::new();
     let mut code_block_lines: Vec<String> = Vec::new();
     let mut active_callout: Option<(usize, CalloutTone)> = None;
 
@@ -45,6 +46,7 @@ pub fn render_markdown(
                 flush_code_block(
                     &mut lines,
                     &code_block_lang,
+                    &code_block_info,
                     &code_block_lines,
                     true,
                     width,
@@ -53,6 +55,7 @@ pub fn render_markdown(
                 );
                 code_block_lines.clear();
                 code_block_lang.clear();
+                code_block_info.clear();
                 active_fence = None;
             } else {
                 code_block_lines.push(line_text.to_string());
@@ -61,10 +64,11 @@ pub fn render_markdown(
             continue;
         }
 
-        if let Some((fence_ch, fence_len, lang)) = parse_opening_fence(trimmed_start) {
+        if let Some((fence_ch, fence_len, lang, lang_info)) = parse_opening_fence(trimmed_start) {
             active_callout = None;
             active_fence = Some((fence_ch, fence_len));
             code_block_lang = lang.to_string();
+            code_block_info = lang_info.to_string();
             idx += 1;
             continue;
         }
@@ -193,9 +197,9 @@ pub fn render_markdown(
             continue;
         }
 
-        if let Some((num, content)) = split_ordered_list(trimmed_start) {
+        if let Some((num, marker, content)) = split_ordered_list(trimmed_start) {
             let mut spans = vec![Span::styled(
-                format!("{spaces}{num}. "),
+                format!("{spaces}{num}{marker} "),
                 Style::default().fg(palette.magenta),
             )];
             spans.extend(parse_inline_spans(
@@ -236,6 +240,7 @@ pub fn render_markdown(
         flush_code_block(
             &mut lines,
             &code_block_lang,
+            &code_block_info,
             &code_block_lines,
             false,
             width,
@@ -264,6 +269,7 @@ fn render_heading(level: usize, rest: &str, palette: &Palette, icons: IconMode) 
 fn flush_code_block(
     lines: &mut Vec<Line<'static>>,
     lang: &str,
+    lang_info: &str,
     code_lines: &[String],
     closed: bool,
     width: u16,
@@ -273,11 +279,22 @@ fn flush_code_block(
     let full_width = (width as usize).max(1);
     let cap_style = Style::default().fg(palette.code_bg);
     let code_bg_style = Style::default().bg(palette.code_bg);
+    let disable_bg = classify_lang(lang) == LangKind::Diff;
+    let bg_style = if disable_bg {
+        Style::default()
+    } else {
+        code_bg_style
+    };
 
     if !lang.is_empty() {
         let icon = lang_icon(lang, icons);
+        let header_text = if lang_info.is_empty() {
+            format!("  {icon}{lang} ")
+        } else {
+            format!("  {icon}{lang} {lang_info} ")
+        };
         let badge_span = Span::styled(
-            format!("  {icon}{lang} "),
+            header_text,
             Style::default()
                 .fg(lang_badge_color(lang, palette))
                 .bg(palette.code_bg)
@@ -286,23 +303,30 @@ fn flush_code_block(
         let badge_w = badge_span.width();
         let mut top_spans = vec![badge_span];
         if full_width > badge_w {
-            top_spans.push(Span::styled("▄".repeat(full_width - badge_w), cap_style));
+            top_spans.push(Span::styled(
+                "█".repeat(full_width - badge_w),
+                Style::default().fg(palette.code_bg),
+            ));
         }
         lines.push(Line::from(top_spans));
     } else {
-        lines.push(Line::from(Span::styled("▄".repeat(full_width), cap_style)));
+        lines.push(Line::from(Span::styled("█".repeat(full_width), cap_style)));
     }
 
     let lang_kind = classify_lang(lang);
     for code_line in code_lines {
-        let mut spans = vec![Span::styled("  ", code_bg_style)];
+        let mut spans = vec![Span::styled("  ", bg_style)];
         spans.extend(highlight_code_line_with_kind(
             code_line,
             lang_kind,
             palette,
-            Some(palette.code_bg),
+            if disable_bg {
+                None
+            } else {
+                Some(palette.code_bg)
+            },
         ));
-        lines.push(Line::from(spans).style(code_bg_style));
+        lines.push(Line::from(spans).style(bg_style));
     }
 
     if closed {
@@ -310,7 +334,7 @@ fn flush_code_block(
     }
 }
 
-fn parse_opening_fence(trimmed_start: &str) -> Option<(char, usize, &str)> {
+fn parse_opening_fence(trimmed_start: &str) -> Option<(char, usize, &str, &str)> {
     let first = trimmed_start.chars().next()?;
     if first != '`' && first != '~' {
         return None;
@@ -326,8 +350,10 @@ fn parse_opening_fence(trimmed_start: &str) -> Option<(char, usize, &str)> {
     if first == '`' && info.contains('`') {
         return None;
     }
-    let lang = info.split_whitespace().next().unwrap_or("");
-    Some((first, fence_len, lang))
+    let mut parts = info.split_whitespace();
+    let lang = parts.next().unwrap_or("");
+    let rest = info[lang.len()..].trim();
+    Some((first, fence_len, lang, rest))
 }
 
 fn is_closing_fence(trimmed_start: &str, fence_ch: char, min_len: usize) -> bool {
@@ -360,7 +386,7 @@ fn parse_atx_heading(trimmed: &str) -> Option<(usize, &str)> {
 
 fn parse_setext_underline(line: &str) -> Option<usize> {
     let trimmed = line.trim();
-    if trimmed.len() < 3 {
+    if trimmed.is_empty() {
         return None;
     }
     if trimmed.bytes().all(|b| b == b'=') {
@@ -397,6 +423,7 @@ fn build_quote_bars(
         palette.magenta,
         palette.green,
         palette.yellow,
+        palette.red,
     ];
     let mut spans = Vec::new();
     if !spaces.is_empty() {
@@ -476,14 +503,22 @@ fn is_horizontal_rule(trimmed: &str) -> bool {
     chars.len() >= 3 && matches!(chars[0], '-' | '*' | '_') && chars.iter().all(|&c| c == chars[0])
 }
 
-fn split_ordered_list(s: &str) -> Option<(&str, &str)> {
-    let dot_pos = s.find(". ")?;
-    if dot_pos == 0 {
+fn split_ordered_list(s: &str) -> Option<(&str, &'static str, &str)> {
+    if let Some((num, content)) = split_numbered_prefix(s, ". ") {
+        return Some((num, ".", content));
+    }
+    let (num, content) = split_numbered_prefix(s, ") ")?;
+    Some((num, ")", content))
+}
+
+fn split_numbered_prefix<'a>(s: &'a str, suffix: &str) -> Option<(&'a str, &'a str)> {
+    let pos = s.find(suffix)?;
+    if pos == 0 {
         return None;
     }
-    let prefix = &s[..dot_pos];
+    let prefix = &s[..pos];
     if prefix.chars().all(|c| c.is_ascii_digit()) {
-        Some((prefix, &s[dot_pos + 2..]))
+        Some((prefix, &s[pos + suffix.len()..]))
     } else {
         None
     }
