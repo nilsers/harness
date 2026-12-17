@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Pressing `Enter` no longer freezes the TUI in Perforce or large non-git workspaces: shadow-git snapshots are skipped automatically for Perforce/large non-git trees, snapshot `git` commands have a 5s timeout with child cleanup, and turn checkpoints run off the UI thread [#19e6096]
+- Background session title generation no longer holds the `Agent` mutex across network requests, preventing subsequent turns from blocking on Enter [#19e6096]
+
 ## [0.29.0] – 2026-12-17
 
 ### Added
