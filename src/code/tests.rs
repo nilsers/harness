@@ -484,7 +484,8 @@ fn status_lists_bundled_languages() {
     let (_dir, ws) = workspace("status");
     let status = ws.status();
     assert!(status.treesitter_languages.contains(&"rust".to_string()));
-    assert!(!status.scip_indexed);
+    assert!(status.scip.is_none());
+    assert!(status.stale_documents.is_empty());
     assert_eq!(Provenance::SyntaxOnly.label(), "syntax-only");
 }
 
@@ -551,7 +552,7 @@ fn refs_find_call_sites_and_ignore_comments_and_strings() {
         "// helper is documented here\n// const helper = \"text\";\nuse crate::helper;\npub fn other() -> i32 { helper() }\n",
     );
 
-    let result = ws.refs("helper", 100);
+    let result = ws.refs("helper", crate::code::model::RefRoleFilter::Read, 100);
     let result = match result {
         Ok(v) => v,
         Err(e) => panic!("refs: {e}"),
@@ -1446,6 +1447,484 @@ mod scip_tests {
             config.indexes[1],
             ScipIndexEntry::WithRootPrefix { .. }
         ));
+        assert!(config.enabled);
+        assert!(!config.auto_index);
+    }
+}
+
+#[cfg(test)]
+mod phase5_tests {
+    use super::tempfile_stub::TempDir;
+    use crate::code::model::{CodeBackend, Provenance, RefRoleFilter};
+    use crate::code::scip::config::{discover_index_files, ScipConfig};
+    use crate::code::scip::model::{
+        PositionEncoding, ScipDocument, ScipIndex, ScipSymbolKind, ScipToolInfo, SymbolRoles,
+    };
+    use crate::code::{format_prompt_section, CodeWorkspace};
+
+    struct Buf(Vec<u8>);
+
+    impl Buf {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn varint(&mut self, mut value: u64) -> &mut Self {
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    self.0.push(byte);
+                    break;
+                }
+                self.0.push(byte | 0x80);
+            }
+            self
+        }
+
+        fn tag(&mut self, field: u32, wire_type: u8) -> &mut Self {
+            self.varint((u64::from(field) << 3) | u64::from(wire_type))
+        }
+
+        fn str_field(&mut self, field: u32, value: &str) -> &mut Self {
+            self.tag(field, 2);
+            self.varint(value.len() as u64);
+            self.0.extend_from_slice(value.as_bytes());
+            self
+        }
+
+        fn bytes_field(&mut self, field: u32, payload: &[u8]) -> &mut Self {
+            self.tag(field, 2);
+            self.varint(payload.len() as u64);
+            self.0.extend_from_slice(payload);
+            self
+        }
+
+        fn varint_field(&mut self, field: u32, value: u64) -> &mut Self {
+            self.tag(field, 0);
+            self.varint(value);
+            self
+        }
+
+        fn packed_i32(&mut self, field: u32, values: &[i32]) -> &mut Self {
+            let mut payload = Buf::new();
+            for value in values {
+                payload.varint(*value as u64);
+            }
+            self.bytes_field(field, &payload.0)
+        }
+    }
+
+    fn write_scip_index(dir: &TempDir, rel: &str, index: &ScipIndex) {
+        let bytes = encode_index(index);
+        let full = dir.path().join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        std::fs::write(full, bytes).ok();
+    }
+
+    fn encode_index(index: &ScipIndex) -> Vec<u8> {
+        let mut buf = Buf::new();
+        let mut meta_buf = Buf::new();
+        meta_buf
+            .varint_field(1, u64::from(index.metadata.version))
+            .str_field(3, &index.metadata.project_root);
+        match index.metadata.text_document_encoding {
+            PositionEncoding::Unspecified => {}
+            PositionEncoding::Utf8 => {
+                meta_buf.varint_field(4, 1);
+            }
+            PositionEncoding::Utf16 => {
+                meta_buf.varint_field(4, 2);
+            }
+            PositionEncoding::Utf32 => {
+                meta_buf.varint_field(4, 3);
+            }
+        }
+        if let Some(tool) = &index.metadata.tool {
+            let mut tool_buf = Buf::new();
+            tool_buf
+                .str_field(1, &tool.name)
+                .str_field(2, &tool.version);
+            meta_buf.bytes_field(2, &tool_buf.0);
+        }
+        buf.bytes_field(1, &meta_buf.0);
+        for doc in &index.documents {
+            let mut doc_buf = Buf::new();
+            doc_buf.str_field(1, &doc.relative_path);
+            for occ in &doc.occurrences {
+                let mut occ_buf = Buf::new();
+                occ_buf.packed_i32(
+                    1,
+                    &[
+                        occ.range.start_line as i32,
+                        occ.range.start_col as i32,
+                        occ.range.end_line as i32,
+                        occ.range.end_col as i32,
+                    ],
+                );
+                occ_buf
+                    .str_field(2, &occ.symbol)
+                    .varint_field(3, occ.roles.0 as u64);
+                doc_buf.bytes_field(2, &occ_buf.0);
+            }
+            for info in &doc.symbols {
+                let mut info_buf = Buf::new();
+                info_buf.str_field(1, &info.symbol);
+                for rel in &info.relationships {
+                    let mut rel_buf = Buf::new();
+                    rel_buf
+                        .str_field(1, &rel.symbol)
+                        .varint_field(2, u64::from(rel.is_reference))
+                        .varint_field(3, u64::from(rel.is_implementation))
+                        .varint_field(4, u64::from(rel.is_type_definition))
+                        .varint_field(5, u64::from(rel.is_definition));
+                    info_buf.bytes_field(3, &rel_buf.0);
+                }
+                info_buf.varint_field(4, kind_number(info.kind));
+                info_buf.str_field(5, &info.display_name);
+                doc_buf.bytes_field(3, &info_buf.0);
+            }
+            doc_buf.str_field(4, &doc.language);
+            match doc.position_encoding {
+                PositionEncoding::Unspecified => {}
+                PositionEncoding::Utf8 => {
+                    doc_buf.varint_field(6, 1);
+                }
+                PositionEncoding::Utf16 => {
+                    doc_buf.varint_field(6, 2);
+                }
+                PositionEncoding::Utf32 => {
+                    doc_buf.varint_field(6, 3);
+                }
+            }
+            buf.bytes_field(2, &doc_buf.0);
+        }
+        buf.0
+    }
+
+    fn kind_number(kind: ScipSymbolKind) -> u64 {
+        match kind {
+            ScipSymbolKind::Unspecified => 0,
+            ScipSymbolKind::Array => 1,
+            ScipSymbolKind::Singleton => 2,
+            ScipSymbolKind::Object => 3,
+            ScipSymbolKind::Property => 4,
+            ScipSymbolKind::Method => 5,
+            ScipSymbolKind::Function => 6,
+            ScipSymbolKind::Constructor => 7,
+            ScipSymbolKind::Field => 8,
+            ScipSymbolKind::Variable => 9,
+            ScipSymbolKind::Class => 10,
+            ScipSymbolKind::Interface => 11,
+            ScipSymbolKind::MethodInterface => 12,
+            ScipSymbolKind::VirtualInterface => 13,
+            ScipSymbolKind::TypeAlias => 14,
+            ScipSymbolKind::Enum => 15,
+            ScipSymbolKind::EnumMember => 16,
+            ScipSymbolKind::Constant => 17,
+            ScipSymbolKind::Struct => 18,
+            ScipSymbolKind::Event => 19,
+            ScipSymbolKind::Union => 20,
+            ScipSymbolKind::TypeParameter => 21,
+            ScipSymbolKind::Parameter => 22,
+            ScipSymbolKind::Other(n) => u64::from(n),
+        }
+    }
+
+    fn basic_index(rel: &str, symbol: &str, display: &str, kind: ScipSymbolKind) -> ScipIndex {
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.metadata.tool = Some(ScipToolInfo {
+            name: "phase5-test".to_string(),
+            version: "0.1".to_string(),
+            arguments: Vec::new(),
+        });
+        index.documents.push(ScipDocument {
+            relative_path: rel.to_string(),
+            occurrences: vec![crate::code::scip::model::ScipOccurrence {
+                range: crate::code::scip::model::ScipRange {
+                    start_line: 0,
+                    start_col: 0,
+                    end_line: 0,
+                    end_col: 4,
+                },
+                symbol: symbol.to_string(),
+                roles: SymbolRoles(SymbolRoles::DEFINITION),
+                syntax_kind: 0,
+                enclosing_range: None,
+                override_ranges: Vec::new(),
+            }],
+            symbols: vec![crate::code::scip::model::ScipSymbolInfo {
+                symbol: symbol.to_string(),
+                documentation: crate::code::scip::model::ScipSymbolDocumentation::default(),
+                relationships: Vec::new(),
+                kind,
+                display_name: display.to_string(),
+                signature_documentation: crate::code::scip::model::ScipSymbolDocumentation::default(
+                ),
+                enclosing_symbol: String::new(),
+            }],
+            language: "Test".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+        });
+        index
+    }
+
+    #[test]
+    fn scip_absent_is_syntax_only_and_upgrade_with_index() {
+        let dir = TempDir::new("p5-tier");
+        dir.write("a.rs", "fn alpha() {}\n");
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+
+        let result = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let result = match result {
+            Ok(result) => result,
+            Err(err) => panic!("def failed: {err}"),
+        };
+        assert!(result
+            .matches
+            .iter()
+            .all(|item| item.provenance == Provenance::SyntaxOnly));
+
+        write_scip_index(
+            &dir,
+            "index.scip",
+            &basic_index(
+                "a.rs",
+                "scheme h#./a.rs:alpha().",
+                "alpha()",
+                ScipSymbolKind::Function,
+            ),
+        );
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let result = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let result = match result {
+            Ok(result) => result,
+            Err(err) => panic!("def failed: {err}"),
+        };
+        assert!(result
+            .matches
+            .iter()
+            .any(|item| item.provenance == Provenance::Scip));
+
+        let result = ws.refs("alpha", RefRoleFilter::Read, 10);
+        let result = match result {
+            Ok(result) => result,
+            Err(err) => panic!("refs failed: {err}"),
+        };
+        assert_eq!(result.provenance, Provenance::Scip);
+    }
+
+    #[test]
+    fn edited_file_marks_refs_stale_but_treesitter_stays_live() {
+        let dir = TempDir::new("p5-stale");
+        dir.write("a.rs", "fn alpha() {}\n");
+        write_scip_index(
+            &dir,
+            "index.scip",
+            &basic_index(
+                "a.rs",
+                "scheme h#./a.rs:alpha().",
+                "alpha()",
+                ScipSymbolKind::Function,
+            ),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        dir.write("a.rs", "fn alpha() { /* changed */ }\n");
+
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let refs = ws.refs("alpha", RefRoleFilter::Read, 10);
+        let refs = match refs {
+            Ok(refs) => refs,
+            Err(err) => panic!("refs failed: {err}"),
+        };
+        assert_eq!(refs.provenance, Provenance::ScipStale);
+
+        let outline = ws.outline("a.rs", 10);
+        let outline = match outline {
+            Ok(outline) => outline,
+            Err(err) => panic!("outline failed: {err}"),
+        };
+        assert!(!outline.stale);
+        assert_eq!(outline.items.len(), 1);
+    }
+
+    #[test]
+    fn non_bundled_language_routes_via_scip() {
+        let dir = TempDir::new("p5-zig");
+        dir.write("main.zig", "fn alpha() {}\n");
+        write_scip_index(
+            &dir,
+            "index.scip",
+            &basic_index(
+                "main.zig",
+                "scheme h#./main.zig:alpha().",
+                "alpha()",
+                ScipSymbolKind::Function,
+            ),
+        );
+
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let outline = ws.outline("main.zig", 10);
+        let outline = match outline {
+            Ok(outline) => outline,
+            Err(err) => panic!("outline failed: {err}"),
+        };
+        assert_eq!(outline.items.len(), 1);
+
+        let def = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let def = match def {
+            Ok(def) => def,
+            Err(err) => panic!("def failed: {err}"),
+        };
+        assert!(def
+            .matches
+            .iter()
+            .any(|item| item.provenance == Provenance::Scip));
+
+        let refs = ws.refs("alpha", RefRoleFilter::Read, 10);
+        let refs = match refs {
+            Ok(refs) => refs,
+            Err(err) => panic!("refs failed: {err}"),
+        };
+        assert_eq!(refs.provenance, Provenance::Scip);
+    }
+
+    #[test]
+    fn backend_scip_without_index_errors_and_treesitter_bypasses() {
+        let dir = TempDir::new("p5-backend");
+        dir.write("a.rs", "fn alpha() {}\n");
+
+        let ws = CodeWorkspace::with_options(dir.path().to_path_buf(), CodeBackend::Scip, None);
+        let err = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        assert!(err.is_err(), "expected actionable error without index");
+        let err_text = match err {
+            Err(err) => format!("{err:#}"),
+            Ok(_) => panic!("expected error"),
+        };
+        assert!(err_text.contains("no SCIP index"), "got {err_text}");
+
+        write_scip_index(
+            &dir,
+            "index.scip",
+            &basic_index(
+                "a.rs",
+                "scheme h#./a.rs:alpha().",
+                "alpha()",
+                ScipSymbolKind::Function,
+            ),
+        );
+        let ws =
+            CodeWorkspace::with_options(dir.path().to_path_buf(), CodeBackend::TreeSitter, None);
+        let def = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let def = match def {
+            Ok(def) => def,
+            Err(err) => panic!("def failed: {err}"),
+        };
+        assert!(def
+            .matches
+            .iter()
+            .all(|item| item.provenance == Provenance::SyntaxOnly));
+    }
+
+    #[test]
+    fn prompt_section_reflects_scip_presence_without_decoding() {
+        let dir = TempDir::new("p5-prompt");
+        dir.write("a.rs", "fn alpha() {}\n");
+
+        let section = format_prompt_section(dir.path(), None);
+        let section = match section {
+            Some(section) => section,
+            None => panic!("expected code navigation section"),
+        };
+        assert!(section.contains("[syntax-only]"));
+
+        write_scip_index(
+            &dir,
+            "index.scip",
+            &basic_index(
+                "a.rs",
+                "scheme h#./a.rs:alpha().",
+                "alpha()",
+                ScipSymbolKind::Function,
+            ),
+        );
+        let section = format_prompt_section(dir.path(), None);
+        let section = match section {
+            Some(section) => section,
+            None => panic!("expected code navigation section"),
+        };
+        assert!(section.contains("# Code Navigation"));
+        assert!(section.contains("[scip]"));
+        assert!(section.contains("harness code"));
+
+        let prompt =
+            crate::config::prompt::build_default_prompt(dir.path(), false, None, false, None);
+        assert!(prompt.contains("# Code Navigation"));
+        let prompt =
+            crate::config::prompt::build_default_prompt(dir.path(), false, None, true, None);
+        assert!(!prompt.contains("# Code Navigation"));
+    }
+
+    #[test]
+    fn prompt_section_without_index_mentions_syntax_only_via_workspace() {
+        let dir = TempDir::new("p5-prompt2");
+        dir.write("a.rs", "fn alpha() {}\n");
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let section = ws.format_prompt_section();
+        let section = match section {
+            Some(section) => section,
+            None => panic!("expected section"),
+        };
+        assert!(section.contains("[syntax-only]"));
+
+        write_scip_index(
+            &dir,
+            "index.scip",
+            &basic_index(
+                "a.rs",
+                "scheme h#./a.rs:alpha().",
+                "alpha()",
+                ScipSymbolKind::Function,
+            ),
+        );
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let section = ws.format_prompt_section();
+        let section = match section {
+            Some(section) => section,
+            None => panic!("expected section"),
+        };
+        assert!(section.contains("[scip]"));
+    }
+
+    #[test]
+    fn discovery_is_stat_only_and_config_default_enabled() {
+        let dir = TempDir::new("p5-stat");
+        dir.write("a.rs", "fn alpha() {}\n");
+        write_scip_index(
+            &dir,
+            "index.scip",
+            &basic_index(
+                "a.rs",
+                "scheme h#./a.rs:alpha().",
+                "alpha()",
+                ScipSymbolKind::Function,
+            ),
+        );
+
+        let discovered = match discover_index_files(dir.path(), None) {
+            Ok(discovered) => discovered,
+            Err(err) => panic!("discovery failed: {err}"),
+        };
+        assert_eq!(discovered.len(), 1);
+        assert!(discovered[0].path.ends_with("index.scip"));
+
+        let config: ScipConfig = match serde_json::from_str("{}") {
+            Ok(config) => config,
+            Err(err) => panic!("config parse failed: {err}"),
+        };
         assert!(config.enabled);
         assert!(!config.auto_index);
     }

@@ -85,9 +85,56 @@ pub struct CodeArgs {
     #[arg(long, default_value_t = false)]
     pub json: bool,
 
+    /// Backend selection: auto (SCIP when indexed), scip (required), or treesitter (never SCIP)
+    #[arg(long, value_enum, default_value = "auto")]
+    pub backend: CodeBackendArg,
+
+    /// Explicit SCIP index file (overrides discovery)
+    #[arg(long, env = "HARNESS_SCIP_INDEX", value_name = "PATH")]
+    pub scip_index: Option<PathBuf>,
+
     /// Code intelligence action
     #[command(subcommand)]
     pub command: CodeCommands,
+}
+
+/// CLI mirror of `crate::code::model::CodeBackend`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CodeBackendArg {
+    Auto,
+    Scip,
+    Treesitter,
+}
+
+impl From<CodeBackendArg> for crate::code::model::CodeBackend {
+    fn from(value: CodeBackendArg) -> Self {
+        match value {
+            CodeBackendArg::Auto => Self::Auto,
+            CodeBackendArg::Scip => Self::Scip,
+            CodeBackendArg::Treesitter => Self::TreeSitter,
+        }
+    }
+}
+
+/// CLI mirror of `crate::code::model::RefRoleFilter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Default)]
+pub enum CodeRoleArg {
+    Def,
+    #[default]
+    Read,
+    Write,
+    Import,
+}
+
+impl From<CodeRoleArg> for crate::code::model::RefRoleFilter {
+    fn from(value: CodeRoleArg) -> Self {
+        match value {
+            CodeRoleArg::Def => Self::Def,
+            CodeRoleArg::Read => Self::Read,
+            CodeRoleArg::Write => Self::Write,
+            CodeRoleArg::Import => Self::Import,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -135,6 +182,9 @@ pub enum CodeCommands {
     Refs {
         /// Symbol name
         target: String,
+        /// Role filter: def, read (all, default), write, or import
+        #[arg(long, value_enum, default_value = "read")]
+        role: CodeRoleArg,
         /// Maximum references to emit
         #[arg(long, default_value_t = 50)]
         limit: usize,
@@ -315,6 +365,16 @@ pub struct Config {
     /// Working directory for tools and project configuration (defaults to current directory)
     #[arg(long, global = true, help_heading = "Execution & Safety")]
     pub workdir: Option<PathBuf>,
+
+    /// Disable code intelligence prompt guidance (`# Code Navigation`)
+    #[arg(
+        long,
+        global = true,
+        env = "HARNESS_NO_CODE_INTEL",
+        default_value_t = false,
+        help_heading = "Execution & Safety"
+    )]
+    pub no_code_intel: bool,
 
     /// Default per-tool execution timeout in seconds
     #[arg(long, default_value_t = 30, help_heading = "Execution & Safety")]
@@ -591,6 +651,8 @@ impl Config {
             &self.resolved_workdir(),
             self.agents_md,
             self.global_agents_md.as_deref(),
+            self.no_code_intel,
+            None,
         )
     }
 }

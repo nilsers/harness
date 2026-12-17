@@ -115,6 +115,14 @@ fn symbol_identifier_name(symbol: &str) -> &str {
     }
 }
 
+/// Compare a SCIP id with a bare name: `scheme h#./a.rs:alpha().` matches
+/// `alpha`, `alpha()`, and `alpha().` because descriptors are ignored.
+fn symbol_name_matches(symbol: &str, name: &str) -> bool {
+    let identifier = symbol_identifier_name(symbol);
+    let identifier = identifier.split('(').next().unwrap_or(identifier);
+    identifier == name
+}
+
 /// A loaded document with its owning index metadata.
 #[derive(Debug, Clone)]
 struct LoadedDoc {
@@ -156,6 +164,7 @@ struct ScipRelEntry {
 }
 
 /// Multi-index SCIP workspace.
+#[derive(Clone)]
 pub struct ScipWorkspace {
     workdir: PathBuf,
     docs: Vec<LoadedDoc>,
@@ -483,17 +492,25 @@ impl ScipWorkspace {
             // Bare SCIP ids and symbol names with scheme separators.
             return Some((target.to_string(), None));
         }
-        // Try exact match, then suffix match (unqualified name).
+        // Try exact match, then name match with descriptor-insensitive
+        // comparison, then suffix match (unqualified name).
         if self.global_symbol_docs.contains_key(target) {
             return Some((target.to_string(), None));
         }
         let mut candidates: Vec<&String> = Vec::new();
         for symbol in self.global_symbol_docs.keys() {
-            if symbol_short_name(symbol) == target
-                || symbol_descriptive_name(symbol) == target
-                || symbol_identifier_name(symbol) == target
-            {
+            if symbol_name_matches(symbol, target) {
                 candidates.push(symbol);
+            }
+        }
+        if candidates.is_empty() {
+            for symbol in self.global_symbol_docs.keys() {
+                if symbol_short_name(symbol) == target
+                    || symbol_descriptive_name(symbol) == target
+                    || symbol_identifier_name(symbol) == target
+                {
+                    candidates.push(symbol);
+                }
             }
         }
         candidates.sort();

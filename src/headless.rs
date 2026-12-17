@@ -884,7 +884,11 @@ pub fn run_code_subcommand(
     use crate::config::CodeCommands;
     use crate::tool::truncate_output;
 
-    let ws = CodeWorkspace::new(workdir.to_path_buf());
+    let ws = CodeWorkspace::with_options(
+        workdir.to_path_buf(),
+        args.backend.into(),
+        args.scip_index.clone(),
+    );
     let json = args.json;
     let result: Result<String, String> = match &args.command {
         CodeCommands::Status => {
@@ -959,7 +963,11 @@ pub fn run_code_subcommand(
                 Err(err) => Err(format!("{err:#}")),
             }
         }
-        CodeCommands::Refs { target, limit } => match ws.refs(target, *limit) {
+        CodeCommands::Refs {
+            target,
+            role,
+            limit,
+        } => match ws.refs(target, (*role).into(), *limit) {
             Ok(result) => Ok(match json {
                 true => code_format::to_json_pretty(&result),
                 false => code_format::format_refs(&result),

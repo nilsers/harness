@@ -11,37 +11,98 @@ pub mod treesitter;
 mod tests;
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::Result;
 
 pub use model::{
-    CodeStatus, DefItem, DefResult, DefTarget, FileOutline, ImplEntry, ImplsResult, LineSpan,
-    OutlineItem, Provenance, RefFileGroup, RefOccurrence, RefsResult, RepoMap, RepoMapFile,
-    SearchHit, SearchResult, ShowSelector, SymbolKind, SymbolSlice, SyntaxCheckResult,
-    SyntaxDiagnostic,
+    CodeBackend, CodeStatus, DefItem, DefResult, DefTarget, FileOutline, ImplEntry, ImplsResult,
+    LineSpan, OutlineItem, Provenance, RefFileGroup, RefOccurrence, RefRoleFilter, RefsResult,
+    RepoMap, RepoMapFile, SearchHit, SearchResult, ShowSelector, SymbolKind, SymbolSlice,
+    SyntaxCheckResult, SyntaxDiagnostic,
 };
 pub use scip::{ScipLookup, ScipStatusInfo, ScipWorkspace};
 
 /// Façade over the code intelligence backends for one workspace directory.
 pub struct CodeWorkspace {
     workdir: PathBuf,
+    backend: CodeBackend,
+    explicit_scip_index: Option<PathBuf>,
+    scip: Mutex<Option<Option<ScipWorkspace>>>,
 }
 
 impl CodeWorkspace {
     pub fn new(workdir: impl Into<PathBuf>) -> Self {
+        Self::with_options(workdir, CodeBackend::Auto, None)
+    }
+
+    pub fn with_options(
+        workdir: impl Into<PathBuf>,
+        backend: CodeBackend,
+        explicit_scip_index: Option<PathBuf>,
+    ) -> Self {
         Self {
             workdir: workdir.into(),
+            backend,
+            explicit_scip_index,
+            scip: Mutex::new(None),
         }
     }
 
     pub fn workdir(&self) -> &Path {
         &self.workdir
     }
-}
 
-impl CodeWorkspace {
-    /// Outline of one file (1-based line spans).
+    /// Lazily loaded SCIP workspace, or `None` when no index exists.
+    pub fn scip_workspace(&self) -> Result<Option<ScipWorkspace>> {
+        self.load_scip()
+    }
+
+    fn load_scip(&self) -> Result<Option<ScipWorkspace>> {
+        let mut cache = match self.scip.lock() {
+            Ok(guard) => guard,
+            Err(_) => return Ok(None),
+        };
+        let loaded = match cache.as_ref() {
+            Some(cached) => cached.clone(),
+            None => {
+                let loaded =
+                    scip::load_workspace(&self.workdir, self.explicit_scip_index.as_deref())
+                        .ok()
+                        .flatten();
+                *cache = Some(loaded.clone());
+                loaded
+            }
+        };
+        Ok(loaded)
+    }
+
+    /// Resolve the SCIP workspace per backend policy, with actionable errors.
+    fn scip_for_query(&self) -> Result<Option<ScipWorkspace>> {
+        match self.backend {
+            CodeBackend::TreeSitter => Ok(None),
+            CodeBackend::Auto => self.load_scip(),
+            CodeBackend::Scip => match self.load_scip()? {
+                Some(ws) => Ok(Some(ws)),
+                None => anyhow::bail!(
+                    "no SCIP index found for this workspace; run an indexer (for example \
+                     `ts SCIP index`) or drop `--backend scip` to use Tree-sitter syntax queries"
+                ),
+            },
+        }
+    }
+
+    /// Outline of one file (1-based line spans). Bundled grammars always use
+    /// fresh Tree-sitter output; SCIP covers languages without a grammar.
     pub fn outline(&self, rel_path: &str, limit: usize) -> Result<FileOutline> {
+        if treesitter::language_for_path(rel_path).is_some() {
+            return treesitter::outline(&self.workdir, rel_path, limit);
+        }
+        if let Some(scip) = self.scip_for_query()? {
+            if let ScipLookup::Found(outline) = scip.outline(rel_path, limit) {
+                return Ok(outline);
+            }
+        }
         treesitter::outline(&self.workdir, rel_path, limit)
     }
 
@@ -67,38 +128,115 @@ impl CodeWorkspace {
 
     /// Ranked definition search across the workspace.
     pub fn search(&self, query: &str, limit: usize) -> Result<SearchResult> {
+        if let Some(scip) = self.scip_for_query()? {
+            let result = scip.search(query, limit);
+            if !result.hits.is_empty() {
+                return Ok(result);
+            }
+        }
         treesitter::search(&self.workdir, query, limit)
     }
 
     /// Definition lookup for a `file:line[:col]` cursor or symbol name.
     pub fn def(&self, target: &DefTarget) -> Result<DefResult> {
+        let raw = match target {
+            DefTarget::Location { path, line, col } => format!("{path}:{line}:{col}"),
+            DefTarget::Symbol(name) => name.clone(),
+        };
+        if let Some(scip) = self.scip_for_query()? {
+            if let ScipLookup::Found(result) = scip.definition(&raw) {
+                if !result.matches.is_empty() {
+                    return Ok(result);
+                }
+            }
+        }
         treesitter::def(&self.workdir, target)
     }
 
-    /// Cross-file reference lookup for a symbol.
-    pub fn refs(&self, target: &str, limit: usize) -> Result<RefsResult> {
+    /// Cross-file reference lookup for a symbol with a role filter.
+    pub fn refs(&self, target: &str, role: RefRoleFilter, limit: usize) -> Result<RefsResult> {
+        if let Some(scip) = self.scip_for_query()? {
+            if let ScipLookup::Found(result) = scip.references(target, role.to_role_filter(), limit)
+            {
+                if !result.groups.is_empty() {
+                    return Ok(result);
+                }
+            }
+        }
         treesitter::refs(&self.workdir, target, limit)
     }
 
     /// Bidirectional structural impl/inheritance lookup.
     pub fn impls(&self, target: &str, limit: usize) -> Result<ImplsResult> {
+        if let Some(scip) = self.scip_for_query()? {
+            if let ScipLookup::Found(result) = scip.implementations(target, limit) {
+                if !result.entries.is_empty() {
+                    return Ok(result);
+                }
+            }
+        }
         treesitter::impls(&self.workdir, target, limit)
+    }
+
+    /// Fast stat-only prompt guidance section, or `None` when no index scope.
+    pub fn format_prompt_section(&self) -> Option<String> {
+        format_prompt_section(&self.workdir, self.explicit_scip_index.as_deref())
     }
 
     /// Backend availability status.
     pub fn status(&self) -> CodeStatus {
+        let scip = self.load_scip().ok().flatten();
+        let (scip_summary, stale_documents) = match &scip {
+            Some(ws) => {
+                let info = ws.status();
+                (Some(info.clone()), info.stale_documents.clone())
+            }
+            None => (None, Vec::new()),
+        };
         CodeStatus {
             workdir: self.workdir.display().to_string(),
             treesitter_languages: treesitter::bundled_language_names()
                 .iter()
                 .map(|name| name.to_string())
                 .collect(),
-            scip_indexed: self.scip_workspace().ok().flatten().is_some(),
+            scip: scip_summary,
+            stale_documents,
         }
     }
+}
 
-    /// Loaded SCIP workspace, or `None` when no index exists for the scope.
-    pub fn scip_workspace(&self) -> Result<Option<ScipWorkspace>> {
-        scip::load_workspace(&self.workdir, None)
-    }
+/// Build the `# Code Navigation` prompt section from fast stat checks only.
+/// Never decodes `.scip` payloads or walks repo source files. Returns `None`
+/// only when the workspace cannot be inspected at all.
+pub fn format_prompt_section(workdir: &Path, explicit_scip: Option<&Path>) -> Option<String> {
+    let has_scip = match scip::config::discover_index_files(workdir, explicit_scip) {
+        Ok(discovered) => !discovered.is_empty(),
+        Err(_) => false,
+    };
+    let mode_line = if has_scip {
+        "- Mode: `[scip]` compiler-accurate symbols when indexed; `[syntax-only]` Tree-sitter fallback elsewhere."
+    } else {
+        "- Mode: `[syntax-only]` Tree-sitter structural queries (no SCIP index found)."
+    };
+    let mut out = String::from(
+        "# Code Navigation\n\
+Use `harness code` for structural code navigation instead of reading whole files:\n\
+- `harness code map [path]` — ranked repo map of definitions.\n\
+- `harness code outline <file>` — one file's definitions with line spans.\n\
+- `harness code show <file:symbol|file:line>` — exact AST slice.\n\
+- `harness code search <query>` — ranked definition search.\n\
+- `harness code def <file:line[:col]|symbol>` — definition lookup.\n\
+- `harness code refs <symbol> [--role def|read|write|import]` — cross-file references.\n\
+- `harness code impls <trait|type>` — implementations and type definitions.\n\
+- `harness code check <files>` — syntax diagnostics.\n",
+    );
+    out.push_str(mode_line);
+    out.push_str(
+        "\n\
+- Add `--json` for machine-readable output; `--backend scip|treesitter` forces one tier.\n\
+- Results marked `[scip, stale]` come from an index older than the source files; \
+re-check the file before editing.\n\
+- Use `rg` for literal text search; code intelligence resolves symbols, not text.",
+    );
+    Some(out)
 }

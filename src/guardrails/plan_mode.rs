@@ -451,10 +451,18 @@ fn classify_harness_code_plan_mode(rest: &[&str]) -> PlanModeDecision {
     let mut i = 0;
     while rest.get(i) == Some(&"--json")
         || rest.get(i).map(|w| w.starts_with("--workdir=")) == Some(true)
+        || rest.get(i).map(|w| w.starts_with("--backend=")) == Some(true)
+        || rest.get(i).map(|w| w.starts_with("--scip-index=")) == Some(true)
     {
         i += 1;
     }
-    if rest.get(i).is_some_and(|w| *w == "--workdir") {
+    if rest
+        .get(i)
+        .is_some_and(|w| *w == "--workdir" || *w == "--scip-index")
+    {
+        i += 2;
+    }
+    if rest.get(i).is_some_and(|w| *w == "--backend") {
         i += 2;
     }
 
@@ -479,13 +487,20 @@ fn classify_harness_code_plan_mode(rest: &[&str]) -> PlanModeDecision {
             i += 1;
             continue;
         }
-        if matches!(word, "--limit" | "--max-lines") && rest.get(i + 1).is_some() {
+        if matches!(
+            word,
+            "--limit" | "--max-lines" | "--backend" | "--scip-index" | "--role"
+        ) && rest.get(i + 1).is_some()
+        {
             i += 2;
             continue;
         }
         if word.starts_with("--limit=")
             || word.starts_with("--max-lines=")
             || word.starts_with("--workdir=")
+            || word.starts_with("--backend=")
+            || word.starts_with("--scip-index=")
+            || word.starts_with("--role=")
         {
             i += 1;
             continue;

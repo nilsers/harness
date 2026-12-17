@@ -18,6 +18,8 @@ pub fn build_default_prompt(
     workdir: &std::path::Path,
     read_agents_md: bool,
     global_agents_md: Option<&std::path::Path>,
+    no_code_intel: bool,
+    explicit_scip_index: Option<&std::path::Path>,
 ) -> String {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
@@ -31,7 +33,22 @@ pub fn build_default_prompt(
         append_agents_md(&mut prompt, workdir, global_agents_md);
     }
     append_components(&mut prompt, workdir);
+    append_code_intel(&mut prompt, workdir, no_code_intel, explicit_scip_index);
     prompt
+}
+
+fn append_code_intel(
+    prompt: &mut String,
+    workdir: &std::path::Path,
+    no_code_intel: bool,
+    explicit_scip_index: Option<&std::path::Path>,
+) {
+    if no_code_intel {
+        return;
+    }
+    if let Some(section) = crate::code::format_prompt_section(workdir, explicit_scip_index) {
+        prompt.push_str(&format!("\n\n{section}"));
+    }
 }
 
 fn append_agents_md(

@@ -94,11 +94,37 @@ pub fn format_status(status: &CodeStatus) -> String {
         "tree-sitter languages: {}\n",
         status.treesitter_languages.join(", ")
     ));
-    out.push_str(if status.scip_indexed {
-        "scip index: present\n"
-    } else {
-        "scip index: none (structural [syntax-only] mode)\n"
-    });
+    match &status.scip {
+        Some(info) => {
+            out.push_str(&format!(
+                "scip index: present ({} indexes, {} documents, {} symbols)\n",
+                info.indexes.len(),
+                info.total_documents,
+                info.total_symbols
+            ));
+            for index in &info.indexes {
+                out.push_str(&format!(
+                    "  {} ({} tool, {} documents, {} symbols)\n",
+                    index.path,
+                    if index.tool.is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        format!("{} {}", index.tool, index.tool_version)
+                    },
+                    index.document_count,
+                    index.symbol_count
+                ));
+            }
+        }
+        None => out.push_str("scip index: none (structural [syntax-only] mode)\n"),
+    }
+    if !status.stale_documents.is_empty() {
+        out.push_str(&format!(
+            "stale documents ({}): {}\n",
+            status.stale_documents.len(),
+            status.stale_documents.join(", ")
+        ));
+    }
     out
 }
 
@@ -154,6 +180,18 @@ pub fn format_search(result: &SearchResult) -> String {
 
 pub fn format_def(result: &DefResult) -> String {
     let mut out = String::new();
+    let provenance = result
+        .matches
+        .iter()
+        .map(|item| item.provenance)
+        .max_by_key(|provenance| match provenance {
+            Provenance::Scip => 2,
+            Provenance::ScipStale => 1,
+            Provenance::SyntaxOnly => 0,
+        });
+    if let Some(provenance) = provenance {
+        out.push_str(&format!("[{}]\n", provenance.label()));
+    }
     for item in &result.matches {
         out.push_str(&format!(
             "{}:{}..{} {} `{}` [{}]\n",
@@ -176,6 +214,7 @@ pub fn format_def(result: &DefResult) -> String {
 
 pub fn format_refs(result: &RefsResult) -> String {
     let mut out = String::new();
+    out.push_str(&format!("[{}]\n", result.provenance.label()));
     let width = 6;
     for group in &result.groups {
         out.push_str(&format!("{}\n", group.path));

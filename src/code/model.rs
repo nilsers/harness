@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use super::scip::ScipStatusInfo;
+
 /// Where a result came from. Tree-sitter results are syntactic approximations;
 /// SCIP results are compiler-accurate and may be stale when sources changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -21,6 +23,50 @@ impl Provenance {
             Self::SyntaxOnly => "syntax-only",
             Self::Scip => "scip",
             Self::ScipStale => "scip, stale",
+        }
+    }
+}
+
+/// Selected code intelligence backend.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeBackend {
+    /// SCIP when indexed, Tree-sitter otherwise.
+    #[default]
+    Auto,
+    /// Require SCIP; fail with an actionable error when unindexed.
+    Scip,
+    /// Tree-sitter only; never consult a SCIP index.
+    TreeSitter,
+}
+
+/// Role filter for reference queries.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum RefRoleFilter {
+    /// Definitions only.
+    Def,
+    /// All occurrences (default).
+    #[default]
+    Read,
+    /// Write accesses only.
+    Write,
+    /// Import occurrences only.
+    Import,
+}
+
+impl RefRoleFilter {
+    /// Map to the SCIP role filter used by the query engine.
+    pub fn to_role_filter(self) -> crate::code::scip::RoleFilter {
+        match self {
+            Self::Def => crate::code::scip::RoleFilter::Definition,
+            Self::Read => crate::code::scip::RoleFilter::All,
+            Self::Write => crate::code::scip::RoleFilter::Write,
+            Self::Import => crate::code::scip::RoleFilter::Import,
         }
     }
 }
@@ -129,7 +175,10 @@ pub struct SyntaxCheckResult {
 pub struct CodeStatus {
     pub workdir: String,
     pub treesitter_languages: Vec<String>,
-    pub scip_indexed: bool,
+    /// Index summary, or `None` when no SCIP index exists.
+    pub scip: Option<ScipStatusInfo>,
+    /// Documents whose source changed since their index was built.
+    pub stale_documents: Vec<String>,
 }
 
 /// One file entry in a repo map.

@@ -94,6 +94,7 @@ fn no_agents_md_flag_disables_reading() {
         model: Some("test-model".to_string()),
         reasoning_effort: None,
         workdir: Some(tmpdir.clone()),
+        no_code_intel: false,
         timeout: 30,
         max_turns: None,
         max_output_bytes: None,
@@ -448,12 +449,44 @@ fn parses_code_subcommands() {
 
     let cfg = parse_code(&["harness", "code", "refs", "src/lib.rs:10:5", "--limit", "3"]);
     match &code_args(&cfg).command {
-        CodeCommands::Refs { target, limit } => {
+        CodeCommands::Refs {
+            target,
+            role,
+            limit,
+        } => {
             assert_eq!(target, "src/lib.rs:10:5");
+            assert_eq!(*role, CodeRoleArg::Read);
             assert_eq!(*limit, 3);
         }
         other => panic!("expected refs, got {other:?}"),
     }
+
+    let cfg = parse_code(&[
+        "harness",
+        "code",
+        "--backend",
+        "scip",
+        "--scip-index",
+        "idx.scip",
+        "refs",
+        "helper",
+        "--role",
+        "write",
+    ]);
+    assert_eq!(code_args(&cfg).backend, CodeBackendArg::Scip);
+    assert_eq!(
+        code_args(&cfg).scip_index.as_deref(),
+        Some(std::path::Path::new("idx.scip"))
+    );
+    match &code_args(&cfg).command {
+        CodeCommands::Refs { role, .. } => {
+            assert_eq!(*role, CodeRoleArg::Write);
+        }
+        other => panic!("expected refs, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "--backend=treesitter", "status"]);
+    assert_eq!(code_args(&cfg).backend, CodeBackendArg::Treesitter);
 
     let cfg = parse_code(&["harness", "code", "impls", "MyTrait", "--limit", "4"]);
     match &code_args(&cfg).command {

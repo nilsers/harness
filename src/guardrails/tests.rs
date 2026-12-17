@@ -233,6 +233,11 @@ fn allows_readonly_harness_code_commands() {
         "harness code impls MyTrait --limit 5",
         "harness code check src/lib.rs",
         "harness code check src/lib.rs src/main.rs | rg -n error",
+        "harness code --backend scip status",
+        "harness code --backend=scip refs MyStruct",
+        "harness code --scip-index idx.scip status",
+        "harness code --scip-index=idx.scip refs MyStruct --role def",
+        "harness code refs MyStruct --role write --limit 5",
     ];
     for cmd in allowed {
         let result = classify_plan_mode_command(ToolKind::Bash, cmd);
@@ -254,6 +259,9 @@ fn blocks_harness_code_mutations() {
         "harness code status --foo",
         "harness code outline --limit",
         "harness code outline src/lib.rs --execute rm",
+        "harness code --backend",
+        "harness code refs MyStruct --role",
+        "harness code --scip-index",
     ];
     for cmd in blocked {
         let result = classify_plan_mode_command(ToolKind::Bash, cmd);
