@@ -53,6 +53,8 @@ use events::{
 #[cfg(test)]
 pub use clipboard::CopyTarget;
 pub use commands::{matching_slash_commands, SlashCommandSpec, SLASH_COMMANDS};
+#[cfg(test)]
+pub(crate) use events::handle_agent_event as handle_agent_event_for_test;
 pub use mention::find_mention;
 pub use state::{
     AgentStatus, App, EffortSelection, ExpansionOverride, ModelSelection, ScrollState,
@@ -81,6 +83,8 @@ pub struct TuiOptions {
     pub check_for_updates: bool,
     pub herdr_resume_defaults: HerdrResumeDefaults,
     pub startup_warnings: Vec<String>,
+    /// Opt-in background SCIP auto-indexing from `--scip-auto`.
+    pub scip_auto_index: bool,
 }
 
 struct TerminalGuard {
@@ -200,6 +204,12 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
     let agent = Arc::new(Mutex::new(agent));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let mut active_task: Option<JoinHandle<()>> = None;
+
+    if commands::misc_cmds::should_auto_index(&app, opts.scip_auto_index)
+        && crate::code::scip::indexer::cache_needs_rebuild(&app.workdir)
+    {
+        commands::misc_cmds::spawn_auto_index(&mut app, &event_tx);
+    }
 
     let mut update_rx = if opts.check_for_updates {
         let (tx, rx) = mpsc::channel::<crate::upgrade::SemVer>(1);

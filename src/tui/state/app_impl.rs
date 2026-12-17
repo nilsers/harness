@@ -86,6 +86,7 @@ impl App {
             expanded_items: BTreeMap::new(),
             queued_messages: VecDeque::new(),
             jobs_dir: None,
+            code_indexing: false,
             mcp: None,
             pending_mcp_auth: None,
             active_jobs: 0,

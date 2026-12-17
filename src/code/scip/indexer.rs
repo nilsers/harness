@@ -453,3 +453,122 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
 
     Ok(report)
 }
+
+/// One loaded cache index: language, file path, and last-write time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheIndexInfo {
+    /// Language key or custom indexer name.
+    pub language: String,
+    /// Path of the `.scip` cache file.
+    pub path: std::path::PathBuf,
+    /// Last-write time of the cache file.
+    pub mtime: std::time::SystemTime,
+}
+
+/// List cached SCIP indexes for a workspace, newest last-write first.
+pub fn list_cache_indexes(workdir: &Path) -> Vec<CacheIndexInfo> {
+    let mut infos = Vec::new();
+    let dir = match default_cache_dir(workdir) {
+        Ok(dir) => dir,
+        Err(_) => return infos,
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return infos,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "scip") {
+            continue;
+        }
+        let mtime = match entry.metadata().and_then(|m| m.modified()) {
+            Ok(mtime) => mtime,
+            Err(_) => continue,
+        };
+        let language = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        infos.push(CacheIndexInfo {
+            language,
+            path,
+            mtime,
+        });
+    }
+    infos.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+    infos
+}
+
+/// Whether the cache needs a background rebuild: missing, stale vs the
+/// workspace sources, or older than the git `HEAD` commit time.
+pub fn cache_needs_rebuild(workdir: &Path) -> bool {
+    let indexes = list_cache_indexes(workdir);
+    if indexes.is_empty() {
+        return true;
+    }
+    let newest = indexes[0].mtime;
+    if sources_newer_than(workdir, &indexes) {
+        return true;
+    }
+    match head_commit_time(workdir) {
+        Some(head) => head > newest,
+        None => false,
+    }
+}
+
+/// Whether any indexed document's source file is newer than its index file.
+fn sources_newer_than(workdir: &Path, indexes: &[CacheIndexInfo]) -> bool {
+    let ws = crate::code::CodeWorkspace::new(workdir.to_path_buf());
+    match ws.scip_workspace() {
+        Ok(Some(ws)) => ws
+            .status()
+            .stale_documents
+            .iter()
+            .any(|doc| !indexes.iter().any(|index| doc.starts_with(&index.language))),
+        _ => false,
+    }
+}
+
+/// Commit time of the current `HEAD`, parsed from loose git objects.
+fn head_commit_time(workdir: &Path) -> Option<std::time::SystemTime> {
+    let head = std::fs::read_to_string(workdir.join(".git/HEAD")).ok()?;
+    let head = head.trim();
+    let sha = match head.strip_prefix("ref: ") {
+        Some(reference) => std::fs::read_to_string(workdir.join(".git").join(reference.trim()))
+            .ok()?
+            .trim()
+            .to_string(),
+        None => head.to_string(),
+    };
+    if sha.len() < 8 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let commit_path = workdir.join(".git/objects").join(&sha[..2]).join(&sha[2..]);
+    let raw = match std::fs::read(&commit_path) {
+        Ok(raw) => raw,
+        Err(_) => return None,
+    };
+    let separator = raw.windows(2).position(|w| w == [0x20, 0x00])?;
+    let body = &raw[separator + 2..];
+    let mut lines = body.split(|byte| *byte == b'\n');
+    let header = lines.next()?;
+    let mut timestamp = None;
+    for line in header.split(|byte| *byte == b' ') {
+        let field = match std::str::from_utf8(line) {
+            Ok(field) => field,
+            Err(_) => continue,
+        };
+        if let Some(unix) = field.strip_prefix("committer ") {
+            let seconds: String = unix.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(seconds) = seconds.parse::<i64>() {
+                timestamp = Some(seconds);
+            }
+        }
+    }
+    let timestamp = timestamp?;
+    let secs = match u64::try_from(timestamp) {
+        Ok(secs) => secs,
+        Err(_) => return None,
+    };
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs))
+}

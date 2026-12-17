@@ -371,7 +371,7 @@ fn compaction_and_reasoning_events_populate_transcript_and_unread_flag() {
 fn slash_command_autocomplete_matches_prefix() {
     let matches = super::matching_slash_commands("/co");
     let names: Vec<&str> = matches.iter().map(|s| s.name).collect();
-    assert_eq!(names, vec!["/context", "/compact", "/copy"]);
+    assert_eq!(names, vec!["/context", "/compact", "/copy", "/code"]);
 
     assert!(super::matching_slash_commands("/copy code").is_empty());
     assert!(super::matching_slash_commands("hello").is_empty());
@@ -1120,4 +1120,206 @@ async fn single_esc_while_idle_pops_queued_message_without_cancel() {
     assert!(app.last_esc_at.is_none());
     assert_eq!(app.input, "queued");
     assert!(app.toast_stack.is_empty());
+}
+
+fn temp_test_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "harness_tui_{}_{}_{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        panic!("create temp dir {}", dir.display());
+    }
+    dir
+}
+
+fn write_test_file(path: &std::path::Path, contents: &str) {
+    if std::fs::write(path, contents).is_err() {
+        panic!("write test file {}", path.display());
+    }
+}
+
+fn unwrap_result<T, E: std::fmt::Debug>(result: Result<T, E>, msg: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(err) => panic!("{msg}: {err:?}"),
+    }
+}
+
+#[test]
+fn parse_code_args_covers_all_actions_and_unknown() {
+    use super::commands::{parse_code_args, CodeAction};
+
+    assert_eq!(parse_code_args(""), CodeAction::Status);
+    assert_eq!(parse_code_args("status"), CodeAction::Status);
+    assert_eq!(
+        parse_code_args("map src"),
+        CodeAction::Map(Some("src".to_string()))
+    );
+    assert_eq!(parse_code_args("map"), CodeAction::Map(None));
+    assert_eq!(
+        parse_code_args("outline src/main.rs"),
+        CodeAction::Outline("src/main.rs".to_string())
+    );
+    assert_eq!(
+        parse_code_args("show src/main.rs:42"),
+        CodeAction::Show("src/main.rs:42".to_string())
+    );
+    assert_eq!(
+        parse_code_args("search foo"),
+        CodeAction::Search("foo".to_string())
+    );
+    assert_eq!(
+        parse_code_args("def run"),
+        CodeAction::Def("run".to_string())
+    );
+    assert_eq!(
+        parse_code_args("refs run"),
+        CodeAction::Refs("run".to_string())
+    );
+    assert_eq!(
+        parse_code_args("impls Trait"),
+        CodeAction::Impls("Trait".to_string())
+    );
+    assert_eq!(
+        parse_code_args("check a.rs b.rs"),
+        CodeAction::Check(vec!["a.rs".to_string(), "b.rs".to_string()])
+    );
+    assert_eq!(parse_code_args("index"), CodeAction::Index);
+    assert_eq!(parse_code_args("auto on"), CodeAction::Auto(true));
+    assert_eq!(parse_code_args("auto off"), CodeAction::Auto(false));
+    assert_eq!(
+        parse_code_args("bogus"),
+        CodeAction::Unknown("bogus".to_string())
+    );
+    assert_eq!(
+        parse_code_args("auto maybe"),
+        CodeAction::Unknown("auto maybe".to_string())
+    );
+    assert_eq!(
+        parse_code_args("auto"),
+        CodeAction::Unknown("auto".to_string())
+    );
+}
+
+#[test]
+fn code_status_action_reports_tree_sitter_and_scip_state() {
+    let dir = temp_test_dir("code_status");
+    write_test_file(&dir.join("main.rs"), "fn main() {}\n");
+    if std::fs::create_dir_all(dir.join(".harness")).is_err() {
+        panic!("create .harness dir");
+    }
+    write_test_file(
+        &dir.join(".harness").join("scip.json"),
+        r#"{"enabled": true, "auto_index": false}"#,
+    );
+
+    let text = unwrap_result(
+        super::commands::run_code_action(&dir, super::commands::CodeAction::Status),
+        "status renders",
+    );
+    assert!(text.contains("workdir:"), "status: {text}");
+    assert!(text.contains("tree-sitter languages:"), "status: {text}");
+    assert!(text.contains("scip index: none"), "status: {text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn code_auto_toggle_persists_preference() {
+    let dir = temp_test_dir("code_auto");
+    let store = crate::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+
+    let mut app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.prefs_store = Some(store);
+
+    super::commands::misc_cmds::set_auto_index(&mut app, true);
+    let prefs = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(prefs.and_then(|p| p.scip_auto_index), Some(true));
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("enabled"))),
+        "transcript: {:?}",
+        app.transcript
+    );
+
+    super::commands::misc_cmds::set_auto_index(&mut app, false);
+    let prefs = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(prefs.and_then(|p| p.scip_auto_index), Some(false));
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("disabled"))),
+        "transcript: {:?}",
+        app.transcript
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn code_index_finished_events_clear_guard_and_toast() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.code_indexing = true;
+
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::CodeIndexFinished {
+            result: Ok("SCIP index updated.".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(!app.code_indexing);
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("SCIP index updated"))),
+        "transcript: {:?}",
+        app.transcript
+    );
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|t| t.message.contains("SCIP index updated")));
+
+    app.code_indexing = true;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::CodeIndexFinished {
+            result: Err("indexer exploded".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(!app.code_indexing);
+    assert!(
+        app.transcript.iter().any(
+            |item| matches!(item, TranscriptItem::Error(text) if text.contains("indexer exploded"))
+        ),
+        "transcript: {:?}",
+        app.transcript
+    );
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|t| t.message.contains("failed")));
 }

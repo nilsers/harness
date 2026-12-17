@@ -34,6 +34,9 @@ pub struct UserPrefs {
     pub notify: Option<NotifyMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<crate::theme::Theme>,
+    /// Opt in to background SCIP auto-indexing in the TUI (default off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scip_auto_index: Option<bool>,
 }
 
 impl UserPrefs {
@@ -184,6 +187,48 @@ mod tests {
 
         let loaded = store.load().unwrap();
         assert_eq!(loaded.icon_mode, Some(IconMode::Unicode));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn unwrap_result<T, E: std::fmt::Debug>(result: Result<T, E>, msg: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(err) => panic!("{msg}: {err:?}"),
+        }
+    }
+
+    #[test]
+    fn round_trips_scip_auto_index_and_handles_missing_field() {
+        let legacy: UserPrefs = unwrap_result(
+            serde_json::from_str(r#"{"models_by_base_url":{}}"#),
+            "parse legacy",
+        );
+        assert_eq!(legacy.scip_auto_index, None);
+
+        let dir = std::env::temp_dir().join(format!(
+            "harness_prefs_auto_index_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let store = PrefsStore::at_path(dir.join("prefs.json"));
+
+        let prefs = UserPrefs {
+            scip_auto_index: Some(true),
+            ..Default::default()
+        };
+        unwrap_result(store.save(&prefs), "save prefs");
+        let loaded = unwrap_result(store.load(), "load prefs");
+        assert_eq!(loaded.scip_auto_index, Some(true));
+
+        let raw = unwrap_result(fs::read_to_string(dir.join("prefs.json")), "read raw");
+        assert!(raw.contains("\"scip_auto_index\": true"), "raw: {raw}");
+
+        let mut off = loaded;
+        off.scip_auto_index = Some(false);
+        unwrap_result(store.save(&off), "save prefs");
+        let reloaded = unwrap_result(store.load(), "load prefs");
+        assert_eq!(reloaded.scip_auto_index, Some(false));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

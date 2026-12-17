@@ -123,6 +123,18 @@ fn emit_json_event(ev: &AgentEvent) {
             "exit_code": exit_code,
             "command": command,
         }),
+        AgentEvent::CodeIndexFinished { result } => match result {
+            Ok(summary) => serde_json::json!({
+                "type": "code_index_finished",
+                "ok": true,
+                "summary": summary,
+            }),
+            Err(error) => serde_json::json!({
+                "type": "code_index_finished",
+                "ok": false,
+                "error": error,
+            }),
+        },
         AgentEvent::TurnFinished => serde_json::json!({ "type": "turn_finished" }),
         _ => return,
     };
@@ -500,6 +512,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::AutoApproveChanged(_)
             | AgentEvent::Message(_)
             | AgentEvent::McpAuthFinished { .. }
+            | AgentEvent::CodeIndexFinished { .. }
             | AgentEvent::UpgradeAvailable { .. }
             | AgentEvent::ProgressNudge { .. } => {}
         }

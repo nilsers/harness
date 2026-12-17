@@ -85,6 +85,7 @@ fn no_agents_md_flag_disables_reading() {
     )
     .unwrap();
     let cfg = Config {
+        scip_auto: false,
         command: None,
         mlx: false,
         mcp_config: None,

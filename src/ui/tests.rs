@@ -8,7 +8,10 @@ use tokio::sync::oneshot;
 use crate::agent::ExecutionMode;
 use crate::theme::{Palette, Theme};
 use crate::tool::{ToolKind, ToolOutput, ToolRoute};
-use crate::tui::{AgentStatus, App, MouseSelection, PendingApproval, ScrollState, TranscriptItem};
+use crate::tui::{
+    handle_agent_event_for_test, AgentStatus, App, MouseSelection, PendingApproval, ScrollState,
+    TranscriptItem,
+};
 
 use super::render;
 
@@ -1959,4 +1962,39 @@ fn truncate_preview_uses_display_width_for_wide_chars() {
     let width = ratatui::text::Span::raw(&preview).width();
     assert!(width <= 10, "preview width {width} exceeds 10: {preview}");
     assert!(preview.ends_with('…'));
+}
+
+#[test]
+fn renders_code_index_finished_toast_cleanly() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        crate::agent::ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.code_indexing = true;
+
+    let mut active_task = None;
+    handle_agent_event_for_test(
+        &mut app,
+        crate::agent::AgentEvent::CodeIndexFinished {
+            result: Ok("SCIP index updated.".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(!app.code_indexing);
+
+    let mut terminal = match make_terminal(90, 22) {
+        Some(terminal) => terminal,
+        None => panic!("terminal"),
+    };
+    if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+        panic!("draw");
+    }
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("SCIP index updated"),
+        "toast not rendered:\n{rendered}"
+    );
 }

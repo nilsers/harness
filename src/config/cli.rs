@@ -395,6 +395,16 @@ pub struct Config {
     #[arg(long, default_value_t = 30, help_heading = "Execution & Safety")]
     pub timeout: u64,
 
+    /// Enable opt-in background SCIP auto-indexing in the TUI
+    #[arg(
+        long,
+        global = true,
+        env = "HARNESS_SCIP_AUTO",
+        default_value_t = false,
+        help_heading = "Execution & Safety"
+    )]
+    pub scip_auto: bool,
+
     /// Maximum tool rounds per turn; 0 means unlimited (defaults to 1000)
     #[arg(long, help_heading = "Execution & Safety")]
     pub max_turns: Option<usize>,

@@ -11,12 +11,15 @@ use crate::ui::format_compact_tokens;
 use super::state::{App, ToastLevel};
 
 mod agent_cmds;
-mod misc_cmds;
+pub(crate) mod misc_cmds;
 mod session_cmds;
 
 use agent_cmds::*;
 use misc_cmds::*;
 use session_cmds::*;
+
+#[cfg(test)]
+pub(crate) use misc_cmds::{parse_code_args, run_code_action, CodeAction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandSpec {
@@ -202,6 +205,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
+        name: "/code",
+        args: "[status|map|outline|show|search|def|refs|impls|check|index|auto on|off]",
+        description: "Code intelligence: outlines, search, refs, index, auto-index",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/quit",
         args: "",
         description: "Quit harness",
@@ -317,6 +326,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/diff" => {
             diff_cmd(app, rest);
+        }
+        "/code" => {
+            code_cmd(app, rest, event_tx).await;
         }
         "/quit" | "/exit" => {
             quit_cmd(app);

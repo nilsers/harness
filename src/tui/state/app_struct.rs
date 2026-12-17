@@ -76,6 +76,8 @@ pub struct App {
     pub expanded_items: BTreeMap<usize, ExpansionOverride>,
     pub queued_messages: VecDeque<String>,
     pub jobs_dir: Option<PathBuf>,
+    /// Whether a background SCIP index run is in flight (`/code index`).
+    pub code_indexing: bool,
     pub mcp: Option<Arc<crate::mcp::McpManager>>,
     pub pending_mcp_auth: Option<PendingMcpAuth>,
     pub active_jobs: usize,

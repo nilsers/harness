@@ -89,5 +89,8 @@ pub enum AgentEvent {
         name: String,
         result: std::result::Result<usize, String>,
     },
+    CodeIndexFinished {
+        result: std::result::Result<String, String>,
+    },
     Error(String),
 }

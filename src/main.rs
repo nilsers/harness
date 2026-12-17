@@ -425,6 +425,7 @@ async fn main() -> Result<()> {
             check_for_updates: !config.no_update_check,
             herdr_resume_defaults,
             startup_warnings,
+            scip_auto_index: config.scip_auto,
         },
     )
     .await?;
