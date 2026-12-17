@@ -332,7 +332,43 @@ fn renders_gfm_table_with_alignment_markers_and_width_clamping() {
             line_text(line)
         );
     }
-    assert!(clamped.iter().any(|l| line_text(l).contains('…')));
+    assert!(!clamped.iter().any(|l| line_text(l).contains('…')));
+    let wrapped = clamped.iter().map(|l| line_text(l)).collect::<Vec<_>>();
+    assert!(
+        wrapped.iter().any(|l| l.contains("This is a v")),
+        "expected wrapped content, got {wrapped:?}"
+    );
+    assert!(
+        wrapped.iter().any(|l| l.contains("lue indeed")),
+        "expected overflow segment on later line, got {wrapped:?}"
+    );
+}
+
+#[test]
+fn differentiates_header_and_body_table_border_highlights() {
+    let palette = Palette::ansi();
+    let md = "| A | B |\n|---|---|\n| c | d |";
+    let lines = render_markdown(md, 30, &palette, IconMode::Unicode);
+    let top = &lines[0];
+    let bottom = &lines[lines.len() - 1];
+    let header_row = &lines[1];
+    let body_row = &lines[3];
+    let is_head_style = |style: ratatui::style::Style| {
+        style.fg == Some(palette.cyan) && style.add_modifier.contains(ratatui::style::Modifier::DIM)
+    };
+    let is_row_style = |style: ratatui::style::Style| {
+        style.fg.is_none() && style.add_modifier.contains(ratatui::style::Modifier::DIM)
+    };
+    assert!(is_head_style(top.spans[0].style), "top border head style");
+    assert!(
+        is_head_style(header_row.spans[0].style),
+        "header pipe head style"
+    );
+    assert!(
+        is_row_style(bottom.spans[0].style),
+        "bottom border row style"
+    );
+    assert!(is_row_style(body_row.spans[0].style), "body pipe row style");
 }
 
 #[test]
