@@ -1,7 +1,6 @@
 pub mod client;
 pub mod config;
 pub mod http;
-mod http_transport;
 pub mod oauth;
 mod stdio;
 #[cfg(test)]
