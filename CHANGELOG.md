@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Tiered code intelligence routing: `CodeWorkspace` tries SCIP first and falls back to Tree-sitter syntax queries with explicit `[scip]`, `[scip, stale]`, and `[syntax-only]` provenance, plus new `harness code` flags `--backend`, `--scip-index`, `--role`, and top-level `--no-code-intel`, and a stat-only `# Code Navigation` prompt section [#0e48770]
+
 ## [1.4.0] – 2026-12-17
 
 ### Added
