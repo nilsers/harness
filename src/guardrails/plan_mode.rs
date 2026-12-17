@@ -400,6 +400,9 @@ fn classify_harness_plan_mode(segment: &str) -> PlanModeDecision {
             };
         }
     };
+    if sub == "code" {
+        return classify_harness_code_plan_mode(&words[2..]);
+    }
     if sub != "jobs" {
         return PlanModeDecision::BlockMutation {
             reason: format!("`harness {sub}` is not allowed in Plan Mode."),
@@ -438,6 +441,67 @@ fn classify_harness_plan_mode(segment: &str) -> PlanModeDecision {
             reason: "Unrecognized `harness jobs` subcommand in Plan Mode.".to_string(),
         },
     }
+}
+
+fn classify_harness_code_plan_mode(rest: &[&str]) -> PlanModeDecision {
+    const READ_ONLY_ACTIONS: &[&str] = &[
+        "status", "map", "outline", "show", "search", "def", "refs", "impls", "check",
+    ];
+
+    let mut i = 0;
+    while rest.get(i) == Some(&"--json")
+        || rest.get(i).map(|w| w.starts_with("--workdir=")) == Some(true)
+    {
+        i += 1;
+    }
+    if rest.get(i).is_some_and(|w| *w == "--workdir") {
+        i += 2;
+    }
+
+    let action = match rest.get(i) {
+        Some(action) => *action,
+        None => {
+            return PlanModeDecision::BlockMutation {
+                reason: "Unrecognized `harness code` subcommand in Plan Mode.".to_string(),
+            };
+        }
+    };
+    if !READ_ONLY_ACTIONS.contains(&action) {
+        return PlanModeDecision::BlockMutation {
+            reason: format!("`harness code {action}` is not a read-only subcommand in Plan Mode."),
+        };
+    }
+
+    i += 1;
+    while i < rest.len() {
+        let word = rest[i];
+        if word == "--json" || word == "--workdir" {
+            i += 1;
+            continue;
+        }
+        if matches!(word, "--limit" | "--max-lines") && rest.get(i + 1).is_some() {
+            i += 2;
+            continue;
+        }
+        if word.starts_with("--limit=")
+            || word.starts_with("--max-lines=")
+            || word.starts_with("--workdir=")
+        {
+            i += 1;
+            continue;
+        }
+        if !word.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return PlanModeDecision::BlockMutation {
+            reason: format!(
+                "`{word}` is not a read-only flag for `harness code {action}` in Plan Mode."
+            ),
+        };
+    }
+
+    PlanModeDecision::AllowReadOnly
 }
 
 fn filter_global_git_options<'a>(words: &[&'a str]) -> Vec<&'a str> {

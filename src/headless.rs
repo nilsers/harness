@@ -872,3 +872,126 @@ pub async fn run_mcp_subcommand(
         }
     }
 }
+
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+pub fn run_code_subcommand(
+    args: &crate::config::CodeArgs,
+    workdir: &std::path::Path,
+    max_output_bytes: usize,
+) -> i32 {
+    use crate::code::format as code_format;
+    use crate::code::CodeWorkspace;
+    use crate::config::CodeCommands;
+    use crate::tool::truncate_output;
+
+    let ws = CodeWorkspace::new(workdir.to_path_buf());
+    let json = args.json;
+    let result: Result<String, String> = match &args.command {
+        CodeCommands::Status => {
+            let status = ws.status();
+            Ok(match json {
+                true => code_format::to_json_pretty(&status),
+                false => code_format::format_status(&status),
+            })
+        }
+        CodeCommands::Map { path, limit } => match ws.map(path.as_deref(), *limit) {
+            Ok(map) => Ok(match json {
+                true => code_format::to_json_pretty(&map),
+                false => code_format::format_repo_map(&map),
+            }),
+            Err(err) => Err(format!("{err:#}")),
+        },
+        CodeCommands::Outline { file, limit } => match ws.outline(file, *limit) {
+            Ok(outline) => Ok(match json {
+                true => code_format::to_json_pretty(&outline),
+                false => code_format::format_outline(&outline),
+            }),
+            Err(err) => Err(format!("{err:#}")),
+        },
+        CodeCommands::Show { target, max_lines } => {
+            let parsed = match crate::config::parse_show_target(target) {
+                Some(parsed) => parsed,
+                None => {
+                    return {
+                        eprintln!(
+                            "invalid show target '{target}': expected file:symbol or file:line"
+                        );
+                        1
+                    };
+                }
+            };
+            let selector = match parsed.1 {
+                crate::config::CodeShowTarget::Line(line) => {
+                    crate::code::model::ShowSelector::Line(line)
+                }
+                crate::config::CodeShowTarget::Symbol(symbol) => {
+                    crate::code::model::ShowSelector::Symbol(symbol)
+                }
+            };
+            match ws.show(&parsed.0, &selector, *max_lines) {
+                Ok(slice) => Ok(match json {
+                    true => code_format::to_json_pretty(&slice),
+                    false => code_format::format_symbol_slice(&slice),
+                }),
+                Err(err) => Err(format!("{err:#}")),
+            }
+        }
+        CodeCommands::Search { query, limit } => match ws.search(query, *limit) {
+            Ok(result) => Ok(match json {
+                true => code_format::to_json_pretty(&result),
+                false => code_format::format_search(&result),
+            }),
+            Err(err) => Err(format!("{err:#}")),
+        },
+        CodeCommands::Def { target } => {
+            let target = match crate::config::parse_locate_target(target) {
+                Some(crate::config::CodeLocateTarget::Location { path, line, col }) => {
+                    crate::code::model::DefTarget::Location { path, line, col }
+                }
+                Some(_) => crate::code::model::DefTarget::Symbol(target.to_string()),
+                None => crate::code::model::DefTarget::Symbol(target.to_string()),
+            };
+            match ws.def(&target) {
+                Ok(result) => Ok(match json {
+                    true => code_format::to_json_pretty(&result),
+                    false => code_format::format_def(&result),
+                }),
+                Err(err) => Err(format!("{err:#}")),
+            }
+        }
+        CodeCommands::Refs { target, limit } => match ws.refs(target, *limit) {
+            Ok(result) => Ok(match json {
+                true => code_format::to_json_pretty(&result),
+                false => code_format::format_refs(&result),
+            }),
+            Err(err) => Err(format!("{err:#}")),
+        },
+        CodeCommands::Impls { target, limit } => match ws.impls(target, *limit) {
+            Ok(result) => Ok(match json {
+                true => code_format::to_json_pretty(&result),
+                false => code_format::format_impls(&result),
+            }),
+            Err(err) => Err(format!("{err:#}")),
+        },
+        CodeCommands::Check { files } => match ws.check(files) {
+            Ok(result) => {
+                let text = match json {
+                    true => code_format::to_json_pretty(&result),
+                    false => code_format::format_syntax_check(&result),
+                };
+                Ok(text)
+            }
+            Err(err) => Err(format!("{err:#}")),
+        },
+    };
+    match result {
+        Ok(text) => {
+            println!("{}", truncate_output(&text, max_output_bytes));
+            0
+        }
+        Err(err) => {
+            eprintln!("code error: {err}");
+            1
+        }
+    }
+}

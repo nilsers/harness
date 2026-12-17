@@ -28,7 +28,7 @@ pub fn def_query_source(lang: BundledLanguage) -> &'static str {
               (enum_item) @item
               (trait_item) @item
               (union_item) @item
-              (mod_item) @item
+              (mod_item name: (_)) @item
               (macro_definition) @item
               (type_item) @item
               (const_item) @item

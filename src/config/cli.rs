@@ -75,6 +75,83 @@ pub enum SubCommand {
     Upgrade(UpgradeArgs),
     /// Manage MCP servers, trust, and OAuth credentials (`list`, `login`, `logout`, `trust`, `untrust`)
     Mcp(McpArgs),
+    /// Code intelligence: outlines, symbol slices, search, refs, impls, and syntax checks
+    Code(CodeArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct CodeArgs {
+    /// Emit JSON instead of text
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+
+    /// Code intelligence action
+    #[command(subcommand)]
+    pub command: CodeCommands,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum CodeCommands {
+    /// Show backend availability status
+    Status,
+    /// Ranked repo map of the workspace
+    Map {
+        /// Restrict to a subdirectory
+        path: Option<String>,
+        /// Maximum outline items to emit
+        #[arg(long, default_value_t = 80)]
+        limit: usize,
+    },
+    /// Outline one file's definitions
+    Outline {
+        /// Workspace-relative file path
+        file: String,
+        /// Maximum outline items to emit
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    /// Show a symbol or line as an exact AST slice
+    Show {
+        /// `file:symbol` or `file:line`
+        target: String,
+        /// Maximum lines to emit
+        #[arg(long, default_value_t = 120)]
+        max_lines: usize,
+    },
+    /// Ranked definition search across the workspace
+    Search {
+        /// Symbol name or substring
+        query: String,
+        /// Maximum hits to emit
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Resolve a `file:line[:col]` cursor or symbol name to definitions
+    Def {
+        /// `file:line[:col]` or symbol name
+        target: String,
+    },
+    /// Find references to a symbol across the workspace
+    Refs {
+        /// Symbol name
+        target: String,
+        /// Maximum references to emit
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Bidirectional structural impl/inheritance lookup
+    Impls {
+        /// Trait/interface/superclass name
+        target: String,
+        /// Maximum entries to emit
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Syntax check files for ERROR/MISSING nodes
+    Check {
+        /// Workspace-relative file paths
+        files: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -516,4 +593,58 @@ impl Config {
             self.global_agents_md.as_deref(),
         )
     }
+}
+
+/// Parsed `show` target: `file:symbol` or `file:line`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeShowTarget {
+    Line(usize),
+    Symbol(String),
+}
+
+/// Parse `<file>:<symbol_or_line>` into a file and selector.
+pub fn parse_show_target(target: &str) -> Option<(String, CodeShowTarget)> {
+    let (path, rest) = target.rsplit_once(':')?;
+    if path.is_empty() || rest.is_empty() {
+        return None;
+    }
+    if let Ok(line) = rest.parse::<usize>() {
+        if line > 0 {
+            return Some((path.to_string(), CodeShowTarget::Line(line)));
+        }
+    }
+    Some((path.to_string(), CodeShowTarget::Symbol(rest.to_string())))
+}
+
+/// Parsed `def` target: a `file:line[:col]` cursor or a bare symbol name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeLocateTarget {
+    Location {
+        path: String,
+        line: usize,
+        col: usize,
+    },
+    Symbol(String),
+}
+
+/// Parse `<file>:<line>[:<col>]` or a bare symbol name.
+pub fn parse_locate_target(target: &str) -> Option<CodeLocateTarget> {
+    let mut parts = target.split(':');
+    let path = parts.next()?;
+    if path.is_empty() {
+        return None;
+    }
+    let line = parts.next()?.parse::<usize>().ok()?;
+    if line == 0 {
+        return None;
+    }
+    let col = match parts.next() {
+        Some(col) => col.parse::<usize>().ok()?,
+        None => 1,
+    };
+    Some(CodeLocateTarget::Location {
+        path: path.to_string(),
+        line,
+        col: col.max(1),
+    })
 }

@@ -363,3 +363,164 @@ fn parses_sessions_subcommand_global_workdir_and_json_flag() {
     let json_cfg = Config::parse_from(["harness", "--goal", "test", "--json"]);
     assert!(json_cfg.json);
 }
+
+fn parse_code(argv: &[&str]) -> Config {
+    match Config::try_parse_from(argv) {
+        Ok(cfg) => cfg,
+        Err(err) => panic!("expected parse success, got error: {err}"),
+    }
+}
+
+fn code_args(cfg: &Config) -> &CodeArgs {
+    match &cfg.command {
+        Some(SubCommand::Code(args)) => args,
+        other => panic!("expected code subcommand, got {other:?}"),
+    }
+}
+
+#[test]
+fn parses_code_subcommands() {
+    let cfg = parse_code(&["harness", "code", "status"]);
+    assert!(!code_args(&cfg).json);
+    assert!(matches!(code_args(&cfg).command, CodeCommands::Status));
+
+    let cfg = parse_code(&["harness", "code", "--json", "status"]);
+    assert!(code_args(&cfg).json);
+    assert!(matches!(code_args(&cfg).command, CodeCommands::Status));
+
+    let cfg = parse_code(&["harness", "code", "map", "src", "--limit", "10"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Map { path, limit } => {
+            assert_eq!(path.as_deref(), Some("src"));
+            assert_eq!(*limit, 10);
+        }
+        other => panic!("expected map, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "map"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Map { path, limit } => {
+            assert!(path.is_none());
+            assert_eq!(*limit, 80);
+        }
+        other => panic!("expected map, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "outline", "src/lib.rs", "--limit", "5"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Outline { file, limit } => {
+            assert_eq!(file, "src/lib.rs");
+            assert_eq!(*limit, 5);
+        }
+        other => panic!("expected outline, got {other:?}"),
+    }
+
+    let cfg = parse_code(&[
+        "harness",
+        "code",
+        "show",
+        "src/lib.rs:42",
+        "--max-lines",
+        "9",
+    ]);
+    match &code_args(&cfg).command {
+        CodeCommands::Show { target, max_lines } => {
+            assert_eq!(target, "src/lib.rs:42");
+            assert_eq!(*max_lines, 9);
+        }
+        other => panic!("expected show, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "search", "outline", "--limit", "7"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Search { query, limit } => {
+            assert_eq!(query, "outline");
+            assert_eq!(*limit, 7);
+        }
+        other => panic!("expected search, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "def", "MyStruct"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Def { target } => assert_eq!(target, "MyStruct"),
+        other => panic!("expected def, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "refs", "src/lib.rs:10:5", "--limit", "3"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Refs { target, limit } => {
+            assert_eq!(target, "src/lib.rs:10:5");
+            assert_eq!(*limit, 3);
+        }
+        other => panic!("expected refs, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "impls", "MyTrait", "--limit", "4"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Impls { target, limit } => {
+            assert_eq!(target, "MyTrait");
+            assert_eq!(*limit, 4);
+        }
+        other => panic!("expected impls, got {other:?}"),
+    }
+
+    let cfg = parse_code(&["harness", "code", "check", "src/lib.rs", "src/main.rs"]);
+    match &code_args(&cfg).command {
+        CodeCommands::Check { files } => assert_eq!(
+            files,
+            &vec!["src/lib.rs".to_string(), "src/main.rs".to_string()]
+        ),
+        other => panic!("expected check, got {other:?}"),
+    }
+}
+
+#[test]
+fn code_subcommand_requires_action() {
+    assert!(Config::try_parse_from(["harness", "code"]).is_err());
+    assert!(Config::try_parse_from(["harness", "code", "bogus"]).is_err());
+    assert!(Config::try_parse_from(["harness", "code", "show"]).is_err());
+}
+
+#[test]
+fn parses_code_target_helpers() {
+    assert_eq!(
+        parse_show_target("src/lib.rs:42"),
+        Some(("src/lib.rs".to_string(), CodeShowTarget::Line(42)))
+    );
+    assert_eq!(
+        parse_show_target("src/lib.rs:extract_outline"),
+        Some((
+            "src/lib.rs".to_string(),
+            CodeShowTarget::Symbol("extract_outline".to_string())
+        ))
+    );
+    assert_eq!(
+        parse_show_target("src/lib.rs:0"),
+        Some((
+            "src/lib.rs".to_string(),
+            CodeShowTarget::Symbol("0".to_string())
+        ))
+    );
+    assert_eq!(parse_show_target("nocolon"), None);
+    assert_eq!(parse_show_target(":42"), None);
+
+    assert_eq!(
+        parse_locate_target("src/lib.rs:10"),
+        Some(CodeLocateTarget::Location {
+            path: "src/lib.rs".to_string(),
+            line: 10,
+            col: 1,
+        })
+    );
+    assert_eq!(
+        parse_locate_target("src/lib.rs:10:5"),
+        Some(CodeLocateTarget::Location {
+            path: "src/lib.rs".to_string(),
+            line: 10,
+            col: 5,
+        })
+    );
+    assert_eq!(parse_locate_target("MyStruct"), None);
+    assert_eq!(parse_locate_target("src/lib.rs:0"), None);
+    assert_eq!(parse_locate_target("src/lib.rs:x"), None);
+}

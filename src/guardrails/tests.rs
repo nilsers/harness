@@ -210,3 +210,56 @@ fn blocks_execute_code_in_plan_mode() {
     let result = classify_plan_mode_command(ToolKind::ExecuteCode, "print('hello')");
     assert!(matches!(result, PlanModeDecision::BlockMutation { .. }));
 }
+
+#[test]
+fn allows_readonly_harness_code_commands() {
+    let allowed = [
+        "harness code status",
+        "harness code --json status",
+        "harness code status --json",
+        "harness code map",
+        "harness code map src",
+        "harness code map --limit 10",
+        "harness code outline src/lib.rs",
+        "harness code outline src/lib.rs --limit 5 | head -n 20",
+        "harness code show src/lib.rs:42",
+        "harness code show src/lib.rs:extract_outline --max-lines 60 | rg -n fn",
+        "harness code search outline",
+        "harness code search outline --limit 5 | rg -n code",
+        "harness code def MyStruct",
+        "harness code def src/lib.rs:10:5",
+        "harness code refs MyStruct --limit 5",
+        "harness code impls MyTrait",
+        "harness code impls MyTrait --limit 5",
+        "harness code check src/lib.rs",
+        "harness code check src/lib.rs src/main.rs | rg -n error",
+    ];
+    for cmd in allowed {
+        let result = classify_plan_mode_command(ToolKind::Bash, cmd);
+        assert!(
+            matches!(result, PlanModeDecision::AllowReadOnly),
+            "Expected AllowReadOnly for safe command: {cmd}, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn blocks_harness_code_mutations() {
+    let blocked = [
+        "harness code index",
+        "harness code unknown",
+        "harness code",
+        "harness code map > out.txt",
+        "harness code show $(whoami)",
+        "harness code status --foo",
+        "harness code outline --limit",
+        "harness code outline src/lib.rs --execute rm",
+    ];
+    for cmd in blocked {
+        let result = classify_plan_mode_command(ToolKind::Bash, cmd);
+        assert!(
+            matches!(result, PlanModeDecision::BlockMutation { .. }),
+            "Expected BlockMutation for dangerous command: {cmd}, got {result:?}"
+        );
+    }
+}
