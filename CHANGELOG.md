@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Autolinks (`<https://...>`, `<user@example.com>`) now render with icons and concealed angle brackets, and footnote references (`[^1]`, `[^note]`) render with a `󰯔` icon and Unicode superscript conversion [#bc90ba5]
+
 ## [0.36.0] – 2026-12-17
 
 ### Added
