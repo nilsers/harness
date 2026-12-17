@@ -23,17 +23,17 @@ fn renders_headings_h1_through_h6_and_setext_with_icons_and_bands() {
     assert_eq!(nerd[0].spans[2].style.fg, Some(palette.heading_fg[0]));
     assert!(nerd[0].spans[2].style.add_modifier.contains(Modifier::BOLD));
 
-    assert_eq!(line_text(&nerd[1]), " 󰲣 H2");
+    assert_eq!(line_text(&nerd[1]), "  󰲣 H2");
     assert_eq!(nerd[1].style.bg, Some(palette.heading_bg[1]));
-    assert_eq!(line_text(&nerd[2]), " 󰲥 H3");
-    assert_eq!(line_text(&nerd[3]), " 󰲧 H4");
-    assert_eq!(line_text(&nerd[4]), " 󰲩 H5");
-    assert_eq!(line_text(&nerd[5]), " 󰲫 H6");
+    assert_eq!(line_text(&nerd[2]), "   󰲥 H3");
+    assert_eq!(line_text(&nerd[3]), "    󰲧 H4");
+    assert_eq!(line_text(&nerd[4]), "     󰲩 H5");
+    assert_eq!(line_text(&nerd[5]), "      󰲫 H6");
     assert_eq!(nerd[5].style.bg, Some(palette.heading_bg[5]));
 
     assert_eq!(line_text(&nerd[7]), " 󰲡 Setext One");
     assert_eq!(nerd[7].style.bg, Some(palette.heading_bg[0]));
-    assert_eq!(line_text(&nerd[9]), " 󰲣 Setext Two");
+    assert_eq!(line_text(&nerd[9]), "  󰲣 Setext Two");
     assert_eq!(nerd[9].style.bg, Some(palette.heading_bg[1]));
 
     let uni = render_markdown(
@@ -43,8 +43,8 @@ fn renders_headings_h1_through_h6_and_setext_with_icons_and_bands() {
         IconMode::Unicode,
     );
     assert_eq!(line_text(&uni[0]), " ◈ Main");
-    assert_eq!(line_text(&uni[1]), " ◆ Sub");
-    assert_eq!(line_text(&uni[2]), " · Six");
+    assert_eq!(line_text(&uni[1]), "  ◆ Sub");
+    assert_eq!(line_text(&uni[2]), "      · Six");
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn accepts_single_character_setext_underlines() {
     let palette = Palette::ansi();
     let lines = render_markdown("Title\n=\n\nSub\n-", 40, &palette, IconMode::Unicode);
     assert_eq!(line_text(&lines[0]), " ◈ Title");
-    assert_eq!(line_text(&lines[2]), " ◆ Sub");
+    assert_eq!(line_text(&lines[2]), "  ◆ Sub");
 }
 
 #[test]

@@ -257,8 +257,9 @@ fn render_heading(level: usize, rest: &str, palette: &Palette, icons: IconMode) 
     let fg = palette.heading_fg[idx];
     let bg = palette.heading_bg[idx];
     let style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
+    let indent = " ".repeat(level);
     let mut spans = vec![
-        Span::styled(" ", style),
+        Span::styled(indent, style),
         Span::styled(heading_icon(level, icons), style),
     ];
     spans.extend(parse_inline_spans(rest, style, palette, icons));
