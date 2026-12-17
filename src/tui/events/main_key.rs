@@ -43,6 +43,7 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
             app.vim_mode = Some(VimMode::Normal);
         }
         KeyCode::Esc => {
+            app.last_esc_at = None;
             if app.input.is_empty() {
                 if let Some(queued) = app.queued_messages.pop_back() {
                     app.cursor = queued.chars().count();

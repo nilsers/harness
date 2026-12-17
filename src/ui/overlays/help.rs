@@ -23,6 +23,7 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+A", "Toggle Auto / Confirm mode"),
             ("Ctrl+P", "Show system prompt & token breakdown"),
             ("Ctrl+C", "Cancel running turn / clear input"),
+            ("Esc Esc", "Cancel running turn"),
             ("Ctrl+D", "Quit harness"),
         ],
     ),
@@ -34,7 +35,7 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("/", "Browse slash commands (Tab completes)"),
             (
                 "@",
-                "Mention a file path (Tab/Enter completes, Esc dismisses)",
+                "Mention a file path (Tab/Enter completes, single Esc dismisses)",
             ),
             ("Up / Down", "Navigate input history (preserves draft)"),
             (

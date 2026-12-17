@@ -71,6 +71,7 @@ pub struct App {
     pub selection: Option<MouseSelection>,
     pub last_mouse_down: Option<(u16, u16)>,
     pub last_click_at: Option<Instant>,
+    pub last_esc_at: Option<Instant>,
     pub expand_details: bool,
     pub expanded_items: BTreeMap<usize, ExpansionOverride>,
     pub queued_messages: VecDeque<String>,

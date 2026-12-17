@@ -108,6 +108,7 @@ impl App {
             model_selection: None,
             effort_selection: None,
             turn_count: 0,
+            last_esc_at: None,
             vim_mode: None,
             vim_pending_op: None,
             active_goal: None,

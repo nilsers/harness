@@ -15,7 +15,7 @@ use super::state::{
 };
 
 mod agent;
-mod cancel;
+pub(crate) mod cancel;
 mod completions;
 mod main_key;
 mod modals;
@@ -224,6 +224,22 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         && app.session_sidebar.is_none()
         && app.rename_mode.is_none()
     {
+        handle_cancel_key(app, key, agent, event_tx, active_task).await;
+        return;
+    }
+
+    let esc_may_cancel_turn = key.modifiers == KeyModifiers::NONE
+        && key.code == KeyCode::Esc
+        && !app.has_blocking_modal()
+        && app.session_sidebar.is_none()
+        && app.rename_mode.is_none()
+        && !matches!(app.vim_mode, Some(VimMode::Normal))
+        && (active_task.is_some()
+            || matches!(
+                app.status,
+                AgentStatus::Thinking | AgentStatus::Streaming | AgentStatus::Executing(_, _)
+            ));
+    if esc_may_cancel_turn {
         handle_cancel_key(app, key, agent, event_tx, active_task).await;
         return;
     }

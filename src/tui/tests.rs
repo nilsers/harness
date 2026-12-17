@@ -955,3 +955,169 @@ async fn cmd_c_copies_mouse_selection() {
     assert!(toast.message.contains("selection"));
     assert!(app.selection.is_none());
 }
+
+#[tokio::test]
+async fn double_esc_cancels_running_turn() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+
+    let agent_for_task = Arc::clone(&agent);
+    let handle = tokio::spawn(async move {
+        drop(agent_for_task.lock().await);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let mut active_task = Some(handle);
+    app.set_status(super::state::AgentStatus::Thinking);
+
+    // First Esc arms the double-press; the turn keeps running.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.last_esc_at.is_some());
+    assert!(active_task.is_some());
+    assert!(matches!(app.status, super::state::AgentStatus::Thinking));
+    assert!(app
+        .toast_stack
+        .iter()
+        .any(|t| t.message.contains("Press Esc again")));
+
+    // Second Esc within the window cancels the turn.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.last_esc_at.is_none());
+    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+
+    // The repair task finishes the turn.
+    let mut done = false;
+    let mut finished = false;
+    for _ in 0..50 {
+        match rx.try_recv() {
+            Ok(AgentEvent::AssistantMessageDone) => done = true,
+            Ok(AgentEvent::TurnFinished) => finished = true,
+            Ok(_) => {}
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(_) => break,
+        }
+        if done && finished {
+            break;
+        }
+    }
+    assert!(done);
+    assert!(finished);
+}
+
+#[tokio::test]
+async fn stale_first_esc_does_not_cancel() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    // A turn is running, so Esc arming applies; a stale first press re-arms
+    // instead of cancelling.
+    let handle = tokio::spawn(std::future::pending::<()>());
+    let mut active_task = Some(handle);
+
+    app.last_esc_at = Some(
+        std::time::Instant::now()
+            - super::events::cancel::ESC_DOUBLE_PRESS_WINDOW
+            - std::time::Duration::from_millis(50),
+    );
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.last_esc_at.is_some());
+    assert!(active_task.is_some());
+    assert!(app
+        .toast_stack
+        .iter()
+        .any(|t| t.message.contains("Press Esc again")));
+}
+
+#[tokio::test]
+async fn single_esc_while_idle_pops_queued_message_without_cancel() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = String::new();
+    app.queued_messages.push_back("queued".to_string());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    // Idle Esc keeps its old behavior: pop the queued message, never cancel.
+    assert!(app.last_esc_at.is_none());
+    assert_eq!(app.input, "queued");
+    assert!(app.toast_stack.is_empty());
+}
