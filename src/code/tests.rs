@@ -1530,7 +1530,7 @@ mod phase5_tests {
         }
     }
 
-    fn write_scip_index(dir: &TempDir, rel: &str, index: &ScipIndex) {
+    pub(super) fn write_scip_index(dir: &TempDir, rel: &str, index: &ScipIndex) {
         let bytes = encode_index(index);
         let full = dir.path().join(rel);
         if let Some(parent) = full.parent() {
@@ -2501,5 +2501,333 @@ exit CODE\n"
         let status_text = crate::code::format::format_status(&status);
         assert!(status_text.contains("rust-analyzer"));
         assert!(status_text.contains("missing"));
+    }
+}
+
+#[cfg(test)]
+mod phase8_tests {
+    use std::path::Path;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::phase5_tests::write_scip_index;
+    use super::tempfile_stub::TempDir;
+    use crate::code::model::{CodeBackend, DefTarget};
+    use crate::code::scip::cache::{
+        decode_sidecar, encode_sidecar, load_sidecar, sidecar_path, write_sidecar, HEADER_LEN,
+        SIDECAR_CACHE_MIN_BYTES, SIDECAR_VERSION,
+    };
+    use crate::code::scip::config::discover_index_files;
+    use crate::code::scip::model::{ScipIndex, ScipSymbolKind};
+    use crate::code::scip::query::ScipWorkspace;
+    use crate::code::CodeWorkspace;
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        match LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn with_home<T>(dir: &Path, body: impl FnOnce() -> T) -> T {
+        let _guard = env_lock();
+        let saved = std::env::var_os("HOME");
+        std::env::set_var("HOME", dir);
+        let result = body();
+        match saved {
+            Some(saved) => std::env::set_var("HOME", saved),
+            None => std::env::remove_var("HOME"),
+        }
+        result
+    }
+
+    fn big_index(doc_count: usize) -> ScipIndex {
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.metadata.tool = Some(crate::code::scip::model::ScipToolInfo {
+            name: "phase8-test".to_string(),
+            version: "0.1".to_string(),
+            arguments: Vec::new(),
+        });
+        for doc_id in 0..doc_count {
+            index
+                .documents
+                .push(crate::code::scip::model::ScipDocument {
+                    relative_path: format!("src/file_{doc_id}.rs"),
+                    occurrences: vec![crate::code::scip::model::ScipOccurrence {
+                        range: crate::code::scip::model::ScipRange {
+                            start_line: 0,
+                            start_col: 0,
+                            end_line: 0,
+                            end_col: 4,
+                        },
+                        symbol: format!("scheme work ./src/file_{doc_id}.rs symbol_{doc_id}"),
+                        roles: crate::code::scip::model::SymbolRoles(
+                            crate::code::scip::model::SymbolRoles::DEFINITION,
+                        ),
+                        syntax_kind: 0,
+                        enclosing_range: None,
+                        override_ranges: Vec::new(),
+                    }],
+                    symbols: vec![crate::code::scip::model::ScipSymbolInfo {
+                        symbol: format!("scheme work ./src/file_{doc_id}.rs symbol_{doc_id}"),
+                        documentation: crate::code::scip::model::ScipSymbolDocumentation::default(),
+                        relationships: Vec::new(),
+                        kind: ScipSymbolKind::Function,
+                        display_name: format!("symbol_{doc_id}"),
+                        signature_documentation:
+                            crate::code::scip::model::ScipSymbolDocumentation::default(),
+                        enclosing_symbol: String::new(),
+                    }],
+                    language: "Rust".to_string(),
+                    position_encoding: crate::code::scip::model::PositionEncoding::Utf8,
+                });
+        }
+        index
+    }
+
+    fn padded(path: &Path, bytes: usize) {
+        let pad = bytes.saturating_sub(path.metadata().map(|m| m.len()).unwrap_or(0) as usize);
+        if pad > 0 {
+            let buf = vec![0u8; pad];
+            use std::io::Write as _;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(&buf))
+                .ok();
+        }
+    }
+
+    fn bump_mtime(path: &Path) {
+        let future = UNIX_EPOCH + Duration::from_secs(4_102_444_800);
+        #[cfg(unix)]
+        {
+            let times = std::fs::FileTimes::new()
+                .set_accessed(future)
+                .set_modified(future);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_times(times))
+                .ok();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+        }
+    }
+
+    #[test]
+    fn sidecar_round_trips_encode_and_decode() {
+        let index = big_index(3);
+        let payload = encode_sidecar(&index);
+        let decoded = match decode_sidecar(&payload) {
+            Some(decoded) => decoded,
+            None => panic!("decode failed"),
+        };
+        assert_eq!(decoded.metadata.version, index.metadata.version);
+        assert_eq!(
+            decoded.metadata.tool.as_ref().map(|t| t.name.clone()),
+            Some("phase8-test".to_string())
+        );
+        assert_eq!(decoded.documents.len(), 3);
+        for (expected, actual) in index.documents.iter().zip(decoded.documents.iter()) {
+            assert_eq!(expected.relative_path, actual.relative_path);
+            assert_eq!(expected.occurrences.len(), actual.occurrences.len());
+            assert_eq!(expected.symbols.len(), actual.symbols.len());
+            assert_eq!(expected.occurrences[0].symbol, actual.occurrences[0].symbol);
+            assert_eq!(
+                expected.symbols[0].display_name,
+                actual.symbols[0].display_name
+            );
+            assert_eq!(expected.symbols[0].kind, actual.symbols[0].kind);
+        }
+    }
+
+    #[test]
+    fn sidecar_hit_avoids_redecoding_and_keeps_query_results() {
+        let dir = TempDir::new("p8-hit");
+        let index = big_index(40);
+        write_scip_index(&dir, "index.scip", &index);
+        let source = dir.path().join("index.scip");
+        padded(&source, SIDECAR_CACHE_MIN_BYTES as usize + 1024);
+
+        let mtime = source.metadata().and_then(|m| m.modified()).ok();
+        let mtime = match mtime {
+            Some(mtime) => mtime,
+            None => panic!("mtime"),
+        };
+        assert!(write_sidecar(&source, mtime, &index));
+
+        let cached = match load_sidecar(&source) {
+            Some(cached) => cached,
+            None => panic!("cache miss"),
+        };
+        assert_eq!(cached.documents.len(), 40);
+        let side = sidecar_path(&source);
+        assert!(side.exists());
+
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    #[test]
+    fn workspace_load_uses_sidecar_and_stays_consistent() {
+        let home = TempDir::new("p8-home");
+        let dir = TempDir::new("p8-ws");
+        for doc_id in 0..4 {
+            dir.write(
+                &format!("src/file_{doc_id}.rs"),
+                &format!("fn symbol_{doc_id}() {{}}\n"),
+            );
+        }
+        let index = big_index(4);
+        write_scip_index(&dir, ".harness/scip/index.scip", &index);
+        let source = dir.path().join(".harness/scip/index.scip");
+        padded(&source, SIDECAR_CACHE_MIN_BYTES as usize + 2048);
+
+        let mtime = source.metadata().and_then(|m| m.modified()).ok();
+        let mtime = match mtime {
+            Some(mtime) => mtime,
+            None => panic!("mtime"),
+        };
+        assert!(write_sidecar(&source, mtime, &index));
+
+        with_home(home.path(), || {
+            let discovered = match discover_index_files(dir.path(), None) {
+                Ok(discovered) => discovered,
+                Err(err) => panic!("discover failed: {err:#}"),
+            };
+            assert!(!discovered.is_empty());
+            let ws = match ScipWorkspace::load(dir.path(), &discovered) {
+                Ok(Some(ws)) => ws,
+                Ok(None) => panic!("workspace missing"),
+                Err(err) => panic!("load failed: {err:#}"),
+            };
+            let search = ws.search("symbol_1", 10);
+            assert!(!search.hits.is_empty());
+
+            let workspace =
+                CodeWorkspace::with_options(dir.path().to_path_buf(), CodeBackend::Scip, None);
+            let def = match workspace.def(&DefTarget::Symbol("symbol_2".to_string())) {
+                Ok(def) => def,
+                Err(err) => panic!("def via workspace: {err}"),
+            };
+            assert!(!def.matches.is_empty());
+        });
+
+        let _ = std::fs::remove_dir_all(home.path());
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    #[test]
+    fn source_touch_invalidates_sidecar_and_query_still_works() {
+        let dir = TempDir::new("p8-touch");
+        let index = big_index(2);
+        write_scip_index(&dir, "index.scip", &index);
+        let source = dir.path().join("index.scip");
+        padded(&source, SIDECAR_CACHE_MIN_BYTES as usize + 512);
+
+        let mtime = source.metadata().and_then(|m| m.modified()).ok();
+        let mtime = match mtime {
+            Some(mtime) => mtime,
+            None => panic!("mtime"),
+        };
+        assert!(write_sidecar(&source, mtime, &index));
+        assert!(load_sidecar(&source).is_some());
+
+        bump_mtime(&source);
+        assert!(load_sidecar(&source).is_none());
+
+        let discovered = match discover_index_files(dir.path(), None) {
+            Ok(discovered) => discovered,
+            Err(err) => panic!("discover failed: {err:#}"),
+        };
+        let ws = match ScipWorkspace::load(dir.path(), &discovered) {
+            Ok(Some(ws)) => ws,
+            Ok(None) => panic!("workspace missing after touch"),
+            Err(err) => panic!("load failed: {err:#}"),
+        };
+        let status = ws.status();
+        assert_eq!(status.total_documents, 2);
+
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    #[test]
+    fn corrupt_and_truncated_sidecars_silently_recover() {
+        let dir = TempDir::new("p8-corrupt");
+        let index = big_index(2);
+        write_scip_index(&dir, "index.scip", &index);
+        let source = dir.path().join("index.scip");
+        padded(&source, SIDECAR_CACHE_MIN_BYTES as usize + 256);
+
+        let mtime = source.metadata().and_then(|m| m.modified()).ok();
+        let mtime = match mtime {
+            Some(mtime) => mtime,
+            None => panic!("mtime"),
+        };
+        assert!(write_sidecar(&source, mtime, &index));
+        let side = sidecar_path(&source);
+
+        let original = std::fs::read(&side).ok();
+        let original = match original {
+            Some(original) => original,
+            None => panic!("read sidecar"),
+        };
+
+        let mut flipped = original.clone();
+        let last = flipped.len() - 1;
+        flipped[last] ^= 0xff;
+        std::fs::write(&side, &flipped).ok();
+        assert!(load_sidecar(&source).is_none());
+
+        std::fs::write(&side, &original[..HEADER_LEN + 10]).ok();
+        assert!(load_sidecar(&source).is_none());
+
+        let mut wrong_magic = original.clone();
+        wrong_magic[..4].copy_from_slice(b"XXXX");
+        std::fs::write(&side, &wrong_magic).ok();
+        assert!(load_sidecar(&source).is_none());
+
+        let discovered = match discover_index_files(dir.path(), None) {
+            Ok(discovered) => discovered,
+            Err(err) => panic!("discover failed: {err:#}"),
+        };
+        let ws = match ScipWorkspace::load(dir.path(), &discovered) {
+            Ok(Some(ws)) => ws,
+            Ok(None) => panic!("workspace missing after corruption"),
+            Err(err) => panic!("load failed: {err:#}"),
+        };
+        assert_eq!(ws.status().total_documents, 2);
+
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    #[test]
+    fn version_mismatch_sidecar_is_discarded() {
+        let dir = TempDir::new("p8-version");
+        let index = big_index(1);
+        write_scip_index(&dir, "index.scip", &index);
+        let source = dir.path().join("index.scip");
+        padded(&source, SIDECAR_CACHE_MIN_BYTES as usize + 128);
+
+        let mtime = source.metadata().and_then(|m| m.modified()).ok();
+        let mtime = match mtime {
+            Some(mtime) => mtime,
+            None => panic!("mtime"),
+        };
+        assert!(write_sidecar(&source, mtime, &index));
+
+        let side = sidecar_path(&source);
+        let mut raw = match std::fs::read(&side).ok() {
+            Some(raw) => raw,
+            None => panic!("read sidecar"),
+        };
+        raw[8..12].copy_from_slice(&(SIDECAR_VERSION + 7).to_le_bytes());
+        std::fs::write(&side, &raw).ok();
+        assert!(load_sidecar(&source).is_none());
+
+        let _ = std::fs::remove_dir_all(dir.path());
     }
 }

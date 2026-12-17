@@ -16,7 +16,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T5.1 — Wire tiered `SCIP → Tree-sitter` routing and provenance in `CodeWorkspace`
+### `[x]` T5.1 — Wire tiered `SCIP → Tree-sitter` routing and provenance in `CodeWorkspace`
 - **Depends on:** `T4.5`
 - **Files:** `src/code/model.rs`, `src/code/mod.rs`, `src/code/format.rs`
 - **Deliverables:**
@@ -29,7 +29,7 @@
   - Update `src/code/format.rs` to show clear `[scip]`, `[scip, stale]`, or `[syntax-only]` provenance headers and stale-file warnings.
 - **Done when:** `cargo check --all-targets` compiles cleanly.
 
-### `[ ]` T5.2 — Add `--backend`, `--scip-index`, `--role`, and `--no-code-intel` CLI flags
+### `[x]` T5.2 — Add `--backend`, `--scip-index`, `--role`, and `--no-code-intel` CLI flags
 - **Depends on:** `T5.1`
 - **Files:** `src/config/cli.rs`, `src/headless.rs`, `src/guardrails/plan_mode.rs`
 - **Deliverables:**
@@ -39,7 +39,7 @@
   - Update `classify_harness_plan_mode` in `src/guardrails/plan_mode.rs` to permit read-only flags `--backend`, `--scip-index`, `--role`.
 - **Done when:** All new flags parse cleanly and remain allowed in Plan Mode for read-only subcommands.
 
-### `[ ]` T5.3 — Add fast stat-only `format_prompt_section` & wire into `build_default_prompt`
+### `[x]` T5.3 — Add fast stat-only `format_prompt_section` & wire into `build_default_prompt`
 - **Depends on:** `T5.2`
 - **Files:** `src/code/mod.rs`, `src/config/prompt.rs`, `src/config/cli.rs`
 - **Deliverables:**
@@ -49,7 +49,7 @@
   - Wire `append_code_intel(...)` into `build_default_prompt` in `src/config/prompt.rs` (skipped entirely when `--no-code-intel` is active).
 - **Done when:** `build_default_prompt` reflects workspace SCIP presence without reading any `.scip` payload bytes.
 
-### `[ ]` T5.4 — Add Phase 5 integration & prompt tests & pass verification gate
+### `[x]` T5.4 — Add Phase 5 integration & prompt tests & pass verification gate
 - **Depends on:** `T5.3`
 - **Files:** `src/code/tests.rs`, `src/config/tests.rs`, `src/guardrails/tests.rs`
 - **Tests to add:**

@@ -16,7 +16,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T2.1 — Implement `.gitignore`-aware workspace file enumeration
+### `[x]` T2.1 — Implement `.gitignore`-aware workspace file enumeration
 - **Depends on:** `T1.5`
 - **Files:** `src/code/files.rs`
 - **Deliverables:**
@@ -26,7 +26,7 @@
     - Filters to files supported by `language_for_path` (or returns all normalized paths when requested), skips files larger than `MAX_PARSE_FILE_BYTES` (e.g. `1 MiB`), and sorts deterministically.
 - **Done when:** Unit tests verify gitignored files are skipped, fallback walker skips `target/`/`node_modules/`, and `scope_rel` restricts output to a subdirectory.
 
-### `[ ]` T2.2 — Add Tree-sitter reference, impl/inheritance queries & repo-map ranker
+### `[x]` T2.2 — Add Tree-sitter reference, impl/inheritance queries & repo-map ranker
 - **Depends on:** `T2.1`
 - **Files:** `src/code/treesitter/queries.rs`
 - **Deliverables:**
@@ -40,7 +40,7 @@
   - Pure ranking helper `rank_repo_map_files(...)`: scores files and definitions by cross-file reference count (ignoring self-file hits) so central types/APIs rank ahead of leaf helpers.
 - **Done when:** Every bundled language's reference and impl queries compile cleanly in unit tests.
 
-### `[ ]` T2.3 — Implement workspace `map`, `search`, `def`, `refs`, `impls` & formatters
+### `[x]` T2.3 — Implement workspace `map`, `search`, `def`, `refs`, `impls` & formatters
 - **Depends on:** `T2.2`
 - **Files:** `src/code/model.rs`, `src/code/treesitter/mod.rs`, `src/code/format.rs`, `src/code/mod.rs`
 - **Deliverables:**
@@ -54,7 +54,7 @@
   - Add concise text formatters in `src/code/format.rs` and expose through `CodeWorkspace` in `src/code/mod.rs`.
 - **Done when:** `cargo check --all-targets` passes with zero warnings.
 
-### `[ ]` T2.4 — Add Phase 2 workspace tests & pass Phase 2 verification gate
+### `[x]` T2.4 — Add Phase 2 workspace tests & pass Phase 2 verification gate
 - **Depends on:** `T2.3`
 - **Files:** `src/code/tests.rs`
 - **Tests to add:**

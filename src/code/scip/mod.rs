@@ -1,11 +1,16 @@
 //! SCIP index decoding and multi-index query engine (pure Rust, no new crates).
 
+pub mod cache;
 pub mod config;
 pub mod indexer;
 pub mod model;
 pub mod proto;
 pub mod query;
 
+pub use cache::{
+    load_index_with_cache, load_sidecar, sidecar_path, write_sidecar, SIDECAR_CACHE_MIN_BYTES,
+    SIDECAR_EXT, SIDECAR_MAGIC, SIDECAR_VERSION,
+};
 pub use config::{
     default_cache_dir, discover_index_files, load_workspace, DiscoveredScipIndex, ScipConfig,
     ScipIndexEntry, ScipIndexerSpec,

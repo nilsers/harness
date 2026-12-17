@@ -17,7 +17,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T6.1 — Implement built-in indexer registry & `.harness/scip.json` custom indexer merger
+### `[x]` T6.1 — Implement built-in indexer registry & `.harness/scip.json` custom indexer merger
 - **Depends on:** `T5.4`
 - **Files:** `src/code/scip/indexer.rs`, `src/code/scip/config.rs`, `src/code/scip/mod.rs`
 - **Deliverables:**
@@ -32,7 +32,7 @@
   - `detect_indexers(workdir: &Path) -> Vec<DetectedIndexer>` checking marker files, custom `.harness/scip.json` `indexers`, and binary presence on `PATH` (each reporting `available: bool` + install hint).
 - **Done when:** Detection logic compiles cleanly and handles polyglot workspaces with multiple markers.
 
-### `[ ]` T6.2 — Implement sandboxed SCIP indexer execution & atomic cache swap
+### `[x]` T6.2 — Implement sandboxed SCIP indexer execution & atomic cache swap
 - **Depends on:** `T6.1`
 - **Files:** `src/code/scip/indexer.rs`, `src/tool/subprocess.rs` (make `configure_sandboxed_command` / `kill_process_group` `pub(crate)` if needed)
 - **Deliverables:**
@@ -45,7 +45,7 @@
     - Produces actionable error/summary when markers exist but indexer binaries are missing on `PATH`.
 - **Done when:** `run_indexers` compiles cleanly with zero warnings and zero `.unwrap()`/`.expect()`.
 
-### `[ ]` T6.3 — Wire `harness code index` CLI & add indexer-available prompt hint
+### `[x]` T6.3 — Wire `harness code index` CLI & add indexer-available prompt hint
 - **Depends on:** `T6.2`
 - **Files:** `src/config/cli.rs`, `src/headless.rs`, `src/code/mod.rs`, `src/code/format.rs`
 - **Deliverables:**
@@ -54,7 +54,7 @@
   - Update `format_prompt_section`: when no `.scip` index exists yet *and* at least one matching indexer binary is present on `PATH`, append a single line noting that `harness code index` (supports `background: true`) can upgrade queries from `[syntax-only]` to compiler-accurate `[scip]`.
 - **Done when:** `harness code status` and `harness code index --list-indexers` work cleanly on the `harness` repo.
 
-### `[ ]` T6.4 — Add Phase 6 indexer tests & pass Phase 6 verification gate
+### `[x]` T6.4 — Add Phase 6 indexer tests & pass Phase 6 verification gate
 - **Depends on:** `T6.3`
 - **Files:** `src/code/tests.rs`, `src/guardrails/tests.rs`
 - **Tests to add:**

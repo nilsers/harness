@@ -11,6 +11,7 @@ An interactive TUI (and headless `--goal`) AI coding agent written in Rust, equi
 - **Extensible components**: Project-local `.harness/components.json` and `.harness/bin/` commands with output filtering (`harness run`).
 - **Per-user and per-project skills**: Discover `<skill-dir>/SKILL.md` files with YAML frontmatter from `~/.harness/skills/`, `~/.agents/skills/`, `.harness/skills/`, and `.agents/skills/`. Invoke via `/skills` with an interactive modal picker, `/` filtering, `v`/`Space` detail preview, and `<skill>` XML injection into agent turns (zero system-prompt overhead).
 - **MCP (Model Context Protocol) servers**: Connect local `stdio` and remote Streamable `HTTP` MCP servers from `~/.harness/mcp.json` and `.harness/mcp.json`, including OAuth 2.1 PKCE sign-in (`/mcp login <name>`, `harness mcp login <name>`) with `0600` credential storage in `~/.harness/mcp-auth.json`.
+- **Code intelligence**: Bundled zero-install Tree-sitter grammars (Rust, TypeScript, TSX, JavaScript, Python, Go, C, C++, Java, C#, Ruby, Bash) for outlines, symbol slices, repo maps, and syntax checks, with optional SCIP indexing for compiler-accurate `def`, `refs`, and `impls` queries.
 
 ## Installation
 
@@ -97,6 +98,49 @@ Resume the most recent session:
 harness --continue
 ```
 
+## Code Intelligence
+
+`harness` ships with bundled Tree-sitter grammars, so code intelligence works with zero setup:
+
+```sh
+harness code status            # backend availability, active SCIP indexes, indexers on PATH
+harness code map               # ranked repo map of the workspace
+harness code outline src/main.rs
+harness code show src/main.rs:main
+harness code search "fn handle"
+harness code def MySymbol
+harness code refs MySymbol
+harness code impls MyTrait
+harness code check src/main.rs
+```
+
+All subcommands accept `--json` for structured output. Inside the TUI, the same capabilities are available through the `/code` slash command (`/code status`, `/code map`, `/code def <target>`, ...) and in the Python REPL through the `h.code` façade (`h.code.search(...)`, `h.code.defs(...)`).
+
+### Optional: SCIP indexing
+
+Tree-sitter answers are always fresh but structural (`[syntax-only]`). For compiler-accurate definitions, references, and implementation edges, point `harness` at a [SCIP](https://sourcegraph.com/docs/code-intelligence) index:
+
+```sh
+harness code index             # run detected indexers (e.g. rust-analyzer) and cache the result
+```
+
+Discovered index files are looked up in this order: an explicit path (`--scip-index` or `HARNESS_SCIP_INDEX`), the `indexes` list in `.harness/scip.json`, the shared cache directory `~/.harness/cache/scip/<workdir-hash>/`, `.harness/scip/`, and finally the workspace root. Large index files (≥ 2 MiB) get an automatic binary sidecar cache (`*.hcache`) next to the source index, so repeat queries skip re-decoding.
+
+Project-level configuration lives in `.harness/scip.json`:
+
+```json
+{
+  "enabled": true,
+  "auto_index": false,
+  "indexes": ["~/.harness/cache/scip/index.scip"],
+  "indexers": [
+    { "command": "rust-analyzer", "args": ["scip-emit", "--output", "{out}"] }
+  ]
+}
+```
+
+Set `auto_index` to `true` (or pass `--scip-auto` / `HARNESS_SCIP_AUTO=1`) to let the TUI re-index in the background when the index goes stale. Use `HARNESS_NO_CODE_INTEL=1` (or `--no-code-intel`) to disable the `# Code Navigation` prompt guidance entirely.
+
 ## Configuration
 
 | Environment Variable | CLI Flag | Description |
@@ -111,6 +155,9 @@ harness --continue
 | `HARNESS_NO_UPDATE_CHECK` | `--no-update-check` | Disable background startup update check |
 | `HARNESS_MCP_CONFIG` | `--mcp-config` | Additional MCP server config file merged on top of `~/.harness/mcp.json` and `.harness/mcp.json` |
 | `HARNESS_MCP` | `--mcp-servers` | Comma-separated list of MCP server names to enable |
+| `HARNESS_SCIP_INDEX` | `--scip-index` | Explicit SCIP index file (overrides discovery) |
+| `HARNESS_NO_CODE_INTEL` | `--no-code-intel` | Disable code intelligence prompt guidance |
+| `HARNESS_SCIP_AUTO` | `--scip-auto` | Opt in to background SCIP auto-indexing in the TUI |
 
 Run `harness --help` for the full list of options.
 

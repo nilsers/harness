@@ -17,7 +17,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T4.1 — Implement pure-Rust Protobuf wire reader primitives
+### `[x]` T4.1 — Implement pure-Rust Protobuf wire reader primitives
 - **Depends on:** `T3.4`
 - **Files:** `src/code/scip/mod.rs`, `src/code/scip/proto.rs`
 - **Deliverables:**
@@ -31,7 +31,7 @@
     - Explicit `MAX_NESTING_DEPTH` guard (e.g. `16`) to prevent stack overflow on crafted binary inputs.
 - **Done when:** Wire reader compiles cleanly with zero `.unwrap()`/`.expect()`.
 
-### `[ ]` T4.2 — Implement SCIP message decoders and typed data model
+### `[x]` T4.2 — Implement SCIP message decoders and typed data model
 - **Depends on:** `T4.1`
 - **Files:** `src/code/scip/model.rs`, `src/code/scip/proto.rs`
 - **Deliverables:**
@@ -46,7 +46,7 @@
   - Unknown fields are skipped cleanly for forward compatibility.
 - **Done when:** `decode_index` compiles cleanly with zero warnings.
 
-### `[ ]` T4.3 — Implement `.harness/scip.json` config and multi-index discovery
+### `[x]` T4.3 — Implement `.harness/scip.json` config and multi-index discovery
 - **Depends on:** `T4.2`
 - **Files:** `src/code/scip/config.rs`
 - **Deliverables:**
@@ -60,7 +60,7 @@
   - Returns empty `Vec` immediately if `enabled == false` or no files exist (stat-only, never reads file bytes).
 - **Done when:** Discovery returns deterministic deduplicated results and returns empty cleanly when no indexes exist.
 
-### `[ ]` T4.4 — Implement `ScipWorkspace` multi-index loader & query engine
+### `[x]` T4.4 — Implement `ScipWorkspace` multi-index loader & query engine
 - **Depends on:** `T4.3`
 - **Files:** `src/code/scip/query.rs`, `src/code/scip/mod.rs`, `src/code/mod.rs`
 - **Deliverables:**
@@ -78,7 +78,7 @@
     - `implementations(target, limit) -> ScipLookup<ImplsResult>` (bidirectional `is_implementation` / `is_type_definition` traversal).
 - **Done when:** All `ScipWorkspace` methods compile cleanly with zero warnings and zero dead code.
 
-### `[ ]` T4.5 — Add in-memory Protobuf test encoder & Phase 4 tests & pass verification gate
+### `[x]` T4.5 — Add in-memory Protobuf test encoder & Phase 4 tests & pass verification gate
 - **Depends on:** `T4.4`
 - **Files:** `src/code/tests.rs`
 - **Tests to add:**

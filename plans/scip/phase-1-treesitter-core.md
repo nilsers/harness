@@ -17,7 +17,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T1.1 — Add aligned Tree-sitter dependencies to `Cargo.toml`
+### `[x]` T1.1 — Add aligned Tree-sitter dependencies to `Cargo.toml`
 - **Depends on:** none
 - **Files:** `Cargo.toml`, `Cargo.lock`
 - **Deliverables:**
@@ -25,7 +25,7 @@
   - Confirm zero duplicate `tree-sitter` major versions and zero disallowed licenses.
 - **Done when:** `./scripts/check.sh --stage deny && ./scripts/check.sh --stage msrv` pass.
 
-### `[ ]` T1.2 — Create shared code-intel DTOs and safe file/snippet utilities
+### `[x]` T1.2 — Create shared code-intel DTOs and safe file/snippet utilities
 - **Depends on:** `T1.1`
 - **Files:** `src/code/model.rs`, `src/code/files.rs`
 - **Deliverables:**
@@ -36,7 +36,7 @@
     - `slice_utf8_safe(line: &str, max_bytes: usize) -> &str` and `extract_numbered_lines(content: &str, start_line: usize, end_line: usize, max_lines: usize) -> (String, usize)` (1-based inclusive lines, UTF-8 boundary safe).
 - **Done when:** Module compiles cleanly with zero `.unwrap()`/`.expect()` and zero warnings.
 
-### `[ ]` T1.3 — Implement bundled grammar registry & single-file Tree-sitter queries
+### `[x]` T1.3 — Implement bundled grammar registry & single-file Tree-sitter queries
 - **Depends on:** `T1.2`
 - **Files:** `src/code/treesitter/mod.rs`, `src/code/treesitter/queries.rs`
 - **Deliverables:**
@@ -46,7 +46,7 @@
   - Per-language compiled `tree_sitter::Query` definitions (cached via `OnceLock`) for definition extraction (`@def.node`, `@def.name`, kind metadata) and enclosing container names (e.g. `impl Foo` / `class Bar`).
 - **Done when:** Every bundled grammar's query compiles cleanly at runtime (verified by a unit test iterating all `BundledLanguage` variants).
 
-### `[ ]` T1.4 — Implement single-file `outline`, `show`, `check`, formatters, and library exports
+### `[x]` T1.4 — Implement single-file `outline`, `show`, `check`, formatters, and library exports
 - **Depends on:** `T1.3`
 - **Files:** `src/code/treesitter/mod.rs`, `src/code/format.rs`, `src/code/mod.rs`, `src/lib.rs`
 - **Deliverables:**
@@ -57,7 +57,7 @@
   - `src/code/mod.rs` & `src/lib.rs`: expose `pub mod code;` with `CodeWorkspace::new(workdir)` delegating `outline`, `show`, `check`.
 - **Done when:** `cargo check --all-targets` succeeds with zero warnings and zero unused code.
 
-### `[ ]` T1.5 — Add Phase 1 tests & pass Phase 1 verification gate
+### `[x]` T1.5 — Add Phase 1 tests & pass Phase 1 verification gate
 - **Depends on:** `T1.4`
 - **Files:** `src/code/tests.rs`
 - **Tests to add:**

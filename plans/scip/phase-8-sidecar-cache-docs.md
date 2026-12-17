@@ -17,7 +17,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T8.1 — Implement pure-Rust versioned binary sidecar cache (`src/code/scip/cache.rs`)
+### `[x]` T8.1 — Implement pure-Rust versioned binary sidecar cache (`src/code/scip/cache.rs`)
 - **Depends on:** `T7.4`
 - **Files:** `src/code/scip/cache.rs`, `src/code/scip/mod.rs`
 - **Deliverables:**
@@ -28,7 +28,7 @@
   - Pure safe Rust, zero external crates, zero `.unwrap()`/`.expect()`.
 - **Done when:** Cache encode/decode round-trips cleanly in unit tests.
 
-### `[ ]` T8.2 — Wire sidecar cache into `ScipWorkspace::load` & add parity/corruption tests
+### `[x]` T8.2 — Wire sidecar cache into `ScipWorkspace::load` & add parity/corruption tests
 - **Depends on:** `T8.1`
 - **Files:** `src/code/scip/query.rs`, `src/code/tests.rs`
 - **Deliverables:**
@@ -39,7 +39,7 @@
   - Truncated or bit-flipped `.hcache` file silently recovers and rebuilds cleanly.
 - **Done when:** All cache tests pass with zero warnings.
 
-### `[ ]` T8.3 — Update documentation & changelog & run final full verification gate
+### `[x]` T8.3 — Update documentation & changelog & run final full verification gate
 - **Depends on:** `T8.2`
 - **Files:** `README.md`, `CHANGELOG.md`, `plans/scip.md`, `plans/scip-tasks.md`
 - **Deliverables:**

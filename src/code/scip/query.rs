@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use anyhow::Result;
 
 use super::config::DiscoveredScipIndex;
-use super::model::{decode_index, PositionEncoding, ScipIndex, ScipRange, SymbolRoles};
+use super::model::{PositionEncoding, ScipIndex, ScipRange, SymbolRoles};
 use crate::code::files::{read_workspace_file, slice_utf8_safe};
 use crate::code::model::{
     DefItem, DefResult, FileOutline, ImplEntry, ImplsResult, LineSpan, OutlineItem, Provenance,
@@ -295,13 +295,9 @@ impl ScipWorkspace {
         };
 
         for (index_id, item) in discovered.iter().enumerate() {
-            let bytes = match std::fs::read(&item.path) {
-                Ok(bytes) => bytes,
-                Err(_) => continue,
-            };
-            let index = match decode_index(&bytes) {
-                Ok(index) => index,
-                Err(_) => continue,
+            let index = match super::cache::load_index_with_cache(&item.path) {
+                Some(index) => index,
+                None => continue,
             };
             let index_mtime = mtime_of(&item.path);
             ws.index_tools.insert(

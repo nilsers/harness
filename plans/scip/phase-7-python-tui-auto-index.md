@@ -17,7 +17,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T7.1 — Add `h.code` namespace to preloaded Python API
+### `[x]` T7.1 — Add `h.code` namespace to preloaded Python API
 - **Depends on:** `T6.4`
 - **Files:** `src/tool/harness_api.py`, `src/tool/tests.rs`
 - **Deliverables:**
@@ -27,7 +27,7 @@
   - Add Python REPL integration tests in `src/tool/tests.rs` testing `h.code.outline(...)`, `h.code.status()`, and `h.help("code")`.
 - **Done when:** `cargo test` passes all `tool::tests` with zero warnings.
 
-### `[ ]` T7.2 — Add `scip_auto_index` pref, `--scip-auto` flag, and `AgentEvent::CodeIndexFinished`
+### `[x]` T7.2 — Add `scip_auto_index` pref, `--scip-auto` flag, and `AgentEvent::CodeIndexFinished`
 - **Depends on:** `T7.1`
 - **Files:** `src/prefs.rs`, `src/config/cli.rs`, `src/agent/events.rs`, `src/headless.rs`
 - **Deliverables:**
@@ -36,7 +36,7 @@
   - Add `AgentEvent::CodeIndexFinished { result: std::result::Result<String, String> }` to `src/agent/events.rs` (and serialize cleanly in `emit_json_event` in `src/headless.rs`).
 - **Done when:** `cargo check --all-targets` passes with zero warnings.
 
-### `[ ]` T7.3 — Implement TUI `/code` slash command & opt-in background auto-index on startup
+### `[x]` T7.3 — Implement TUI `/code` slash command & opt-in background auto-index on startup
 - **Depends on:** `T7.2`
 - **Files:** `src/tui/commands/mod.rs`, `src/tui/commands/misc_cmds.rs`, `src/tui/events/agent.rs`, `src/tui/state/app_struct.rs`, `src/tui/mod.rs`, `src/main.rs`
 - **Deliverables:**
@@ -50,7 +50,7 @@
   - Zero new `crate::tui` imports in `src/ui/`.
 - **Done when:** Interactive TUI compiles and `./scripts/check.sh --stage rules` confirms `ui -> tui <= 31`.
 
-### `[ ]` T7.4 — Add Phase 7 TUI & prefs tests & pass Phase 7 verification gate
+### `[x]` T7.4 — Add Phase 7 TUI & prefs tests & pass Phase 7 verification gate
 - **Depends on:** `T7.3`
 - **Files:** `src/tui/tests.rs`, `src/prefs.rs`
 - **Tests to add:**

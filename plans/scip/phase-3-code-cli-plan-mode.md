@@ -16,7 +16,7 @@
 
 ## Atomic Tasks
 
-### `[ ]` T3.1 — Add `SubCommand::Code(CodeArgs)` to CLI definitions
+### `[x]` T3.1 — Add `SubCommand::Code(CodeArgs)` to CLI definitions
 - **Depends on:** `T2.4`
 - **Files:** `src/config/cli.rs`
 - **Deliverables:**
@@ -34,7 +34,7 @@
   - Target parser helper for `show` (`<file>:<symbol_or_line>`) and `def`/`refs`/`impls` (`<file>:<line>[:<col>]` vs `<symbol>`).
 - **Done when:** `cargo check --all-targets` compiles cleanly.
 
-### `[ ]` T3.2 — Implement `run_code_subcommand` and pre-TUI CLI dispatch
+### `[x]` T3.2 — Implement `run_code_subcommand` and pre-TUI CLI dispatch
 - **Depends on:** `T3.1`
 - **Files:** `src/headless.rs`, `src/main.rs`
 - **Deliverables:**
@@ -44,7 +44,7 @@
   - Dispatch `SubCommand::Code(ref code_args)` in `src/main.rs` before API-key validation (matching `Jobs`, `Run`, `Mcp`).
 - **Done when:** Running `cargo run -- code status` and `cargo run -- code outline src/lib.rs` work cleanly on the `harness` repo itself.
 
-### `[ ]` T3.3 — Allow read-only `harness code` subcommands in Plan Mode
+### `[x]` T3.3 — Allow read-only `harness code` subcommands in Plan Mode
 - **Depends on:** `T3.2`
 - **Files:** `src/guardrails/plan_mode.rs`
 - **Deliverables:**
@@ -54,7 +54,7 @@
     - Block any other action (e.g. `index` or unknown words) with a clear `PlanModeDecision::BlockMutation` reason.
 - **Done when:** `classify_plan_mode_command` allows read-only `harness code ...` pipelines (e.g. `harness code outline src/lib.rs | head -n 20`) and rejects redirection/mutation/unknown subcommands.
 
-### `[ ]` T3.4 — Add Phase 3 CLI & Plan Mode tests & pass Phase 3 verification gate
+### `[x]` T3.4 — Add Phase 3 CLI & Plan Mode tests & pass Phase 3 verification gate
 - **Depends on:** `T3.3`
 - **Files:** `src/config/tests.rs`, `src/guardrails/tests.rs`
 - **Tests to add:**
