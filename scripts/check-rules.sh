@@ -36,6 +36,25 @@ if search_pattern '\b(println!|print!|eprintln!|eprint!)' src \
   FAILED=1
 fi
 
+echo "check-rules: verifying markdown/theme/osc/herdr stay independent of the tui layer ..."
+if search_pattern '\bcrate::tui\b' src/markdown src/theme.rs src/osc.rs src/herdr; then
+  echo "ERROR: Modules in the markdown/theme/osc/herdr layer must not import crate::tui. Rendering layers stay independent of the TUI event loop."
+  FAILED=1
+fi
+
+echo "check-rules: verifying ui does not grow new crate::tui imports (freeze ratchet) ..."
+# ui depends on tui state types today; this ratchet freezes that coupling so
+# no NEW crate::tui import can be added to src/ui. Lower the budget when
+# removing coupling; never raise it.
+UI_TUI_BUDGET=31
+UI_TUI_COUNT=$(rg -n '\bcrate::tui\b' src/ui 2>/dev/null | wc -l | tr -d ' ')
+if [ "$UI_TUI_COUNT" -gt "$UI_TUI_BUDGET" ]; then
+  echo "ERROR: src/ui crate::tui import count $UI_TUI_COUNT exceeds frozen budget $UI_TUI_BUDGET. Do not add new ui -> tui coupling."
+  FAILED=1
+else
+  echo "check-rules: ui -> tui import count $UI_TUI_COUNT / frozen budget $UI_TUI_BUDGET."
+fi
+
 echo "check-rules: verifying no #[allow(dead_code)] suppressions ..."
 if command -v rg >/dev/null 2>&1; then
   if rg -n '#\[(allow|expect)\([^)]*dead_code' src/; then
