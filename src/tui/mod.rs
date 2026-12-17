@@ -52,7 +52,7 @@ use events::{
 
 #[cfg(test)]
 pub use clipboard::CopyTarget;
-pub use commands::{matching_slash_commands, SlashCommandSpec};
+pub use commands::{matching_slash_commands, SlashCommandSpec, SLASH_COMMANDS};
 pub use mention::find_mention;
 pub use state::{
     AgentStatus, App, EffortSelection, ExpansionOverride, ModelSelection, ScrollState,

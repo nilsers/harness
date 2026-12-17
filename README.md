@@ -116,11 +116,19 @@ Run `harness --help` for the full list of options.
 
 ## Development
 
+Install the git pre-commit hook once:
+
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+./scripts/setup-hooks.sh
 ```
+
+Run the full verification gate (repo rules, formatting, clippy, tests, `cargo-deny`, and semver checks):
+
+```sh
+./scripts/check.sh
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules, lint budgets, and release guidelines.
 
 ## License
 

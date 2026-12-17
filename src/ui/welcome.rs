@@ -208,6 +208,23 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
             ),
             Span::styled("System Prompt", muted_style()),
         ]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                " @ ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Mention files      ", muted_style()),
+            Span::styled(
+                " ? ",
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("Help & commands", muted_style()),
+        ]),
     ]);
 
     if !app.recent_sessions.is_empty() {
