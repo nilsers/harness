@@ -30,7 +30,7 @@ pub(super) fn truncate_preview(s: &str, max_width: usize) -> String {
     format!("{head}\u{2026}")
 }
 
-pub(super) fn suggest_error_remediation(err: &str) -> Option<&'static str> {
+pub fn suggest_error_remediation(err: &str) -> Option<&'static str> {
     let lower = err.to_ascii_lowercase();
     if lower.contains("session") {
         Some("Check ~/.harness/sessions/ permissions and disk space")

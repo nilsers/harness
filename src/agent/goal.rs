@@ -111,10 +111,19 @@ pub async fn run_goal<C: LlmClient>(
                 Some(GoalSignal::Complete(summary)) => {
                     if let Some(code) = verify_code {
                         let _ = events.send(AgentEvent::GoalVerifying);
-                        let verify_out = match agent
-                            .python
-                            .execute(code, agent.default_timeout, agent.budgets.max_output_bytes)
-                            .await
+                        let verify_opts = crate::tool::BashExecOptions {
+                            timeout_secs: agent.default_timeout,
+                            max_output_bytes: agent.budgets.max_output_bytes,
+                            extra_path_dirs: agent.components.extra_path_dirs().to_vec(),
+                            chunk_tx: None,
+                            jobs_dir: None,
+                        };
+                        let verify_out = match crate::tool::execute_bash_with_options(
+                            code,
+                            &agent.workdir,
+                            verify_opts,
+                        )
+                        .await
                         {
                             Ok(out) => out,
                             Err(err) => ToolOutput {

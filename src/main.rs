@@ -46,7 +46,13 @@ async fn main() -> Result<()> {
     }
 
     if let Some(SubCommand::Jobs(ref jobs_args)) = config.command {
-        let cmd = harness::headless::build_jobs_command(jobs_args);
+        let cmd = match harness::headless::try_build_jobs_command(jobs_args) {
+            Ok(cmd) => cmd,
+            Err(msg) => {
+                eprintln!("Error: {msg}");
+                std::process::exit(2);
+            }
+        };
         let output = run_job_command(cmd).await;
         println!("{output}");
         return Ok(());
@@ -194,6 +200,24 @@ async fn main() -> Result<()> {
     };
 
     let base_url = config.resolved_base_url();
+    if !config.mlx
+        && !harness::config::is_local_base_url(&base_url)
+        && config
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        let err_msg = format!("Missing API key for {base_url}");
+        eprintln!("Error: {err_msg}.");
+        if let Some(hint) = harness::ui::suggest_error_remediation(&err_msg) {
+            eprintln!("Hint: {hint}, or use `--mlx` / a local `--base-url`.");
+        } else {
+            eprintln!("Hint: export OPENAI_API_KEY=... or pass --mlx / a local --base-url.");
+        }
+        std::process::exit(2);
+    }
     let prefs_store = PrefsStore::global().ok();
     let saved_prefs = prefs_store
         .as_ref()

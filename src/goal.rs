@@ -45,7 +45,7 @@ pub fn build_goal_initial_prompt(objective: &str, verify_code: Option<&str>) -> 
     let verify_note = match verify_code {
         Some(code) => format!(
             "\n\nVerification gate: When you emit <GOAL_COMPLETE>, the harness will automatically \
-             run the following Python verification code and require exit_code == 0:\n```python\n{code}\n```"
+             run the following shell verification command via bash and require exit_code == 0:\n```bash\n{code}\n```"
         ),
         None => String::new(),
     };

@@ -23,6 +23,7 @@ use crate::theme::Palette;
 use crate::tui::{matching_slash_commands, AgentStatus, App, ToastLevel};
 
 pub use cache::TranscriptRow;
+pub use format::suggest_error_remediation;
 pub(crate) use input::compute_visual_input_lines;
 use input::{input_prefix, render_input};
 use overlays::{

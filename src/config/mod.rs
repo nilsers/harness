@@ -10,7 +10,7 @@ pub mod prompt;
 mod tests;
 
 pub use cli::{
-    Config, JobsArgs, McpArgs, McpCommands, ReasoningEffort, RunArgs, SubCommand, UpgradeArgs,
-    DEFAULT_MAX_TURNS, DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL,
-    GOAL_MAX_TURNS,
+    is_local_base_url, Config, JobsArgs, McpArgs, McpCommands, ReasoningEffort, RunArgs,
+    SubCommand, UpgradeArgs, DEFAULT_MAX_TURNS, DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL,
+    DEFAULT_OPENAI_MODEL, GOAL_MAX_TURNS,
 };

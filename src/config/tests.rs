@@ -295,3 +295,42 @@ fn parses_mcp_trust_and_untrust_subcommands() {
         other => panic!("Expected Mcp Untrust subcommand, got {other:?}"),
     }
 }
+
+#[test]
+fn parses_no_agents_md_cli_flag() {
+    let default_cfg = Config::parse_from(["harness"]);
+    assert!(default_cfg.agents_md);
+
+    let disabled_cfg = Config::parse_from(["harness", "--no-agents-md"]);
+    assert!(!disabled_cfg.agents_md);
+}
+
+#[test]
+fn detects_local_base_urls() {
+    assert!(super::is_local_base_url("http://127.0.0.1:8080/v1"));
+    assert!(super::is_local_base_url("http://localhost:11434/v1"));
+    assert!(super::is_local_base_url("http://[::1]:8000/v1"));
+    assert!(super::is_local_base_url("http://mybox.local:8080/v1"));
+    assert!(!super::is_local_base_url("https://api.openai.com/v1"));
+}
+
+#[test]
+fn validates_jobs_subcommand_actions_and_missing_id() {
+    let list_cfg = Config::parse_from(["harness", "jobs", "list"]);
+    let Some(SubCommand::Jobs(args)) = list_cfg.command else {
+        panic!("expected jobs subcommand");
+    };
+    assert!(crate::headless::try_build_jobs_command(&args).is_ok());
+
+    let bad_action = Config::parse_from(["harness", "jobs", "bogus"]);
+    let Some(SubCommand::Jobs(args)) = bad_action.command else {
+        panic!("expected jobs subcommand");
+    };
+    assert!(crate::headless::try_build_jobs_command(&args).is_err());
+
+    let missing_id = Config::parse_from(["harness", "jobs", "log"]);
+    let Some(SubCommand::Jobs(args)) = missing_id.command else {
+        panic!("expected jobs subcommand");
+    };
+    assert!(crate::headless::try_build_jobs_command(&args).is_err());
+}

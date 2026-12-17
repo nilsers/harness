@@ -6,7 +6,6 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 use crate::agent::{run_goal, Agent, AgentEvent, ApprovalDecision};
-use crate::config::DEFAULT_OPENAI_MODEL;
 use crate::goal::GoalOutcome;
 use crate::herdr::{format_approval_message, HerdrReporter, HerdrSnapshot, HerdrState};
 use crate::llm::{LlmClient, Message};
@@ -53,6 +52,8 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
     osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
 
     let title_client = Arc::clone(&agent.client);
+    let mut active_session =
+        initial_session.unwrap_or_else(|| Session::new(agent.model.clone(), agent.workdir.clone()));
     let handle = tokio::spawn(async move {
         run_goal(
             &mut agent,
@@ -214,7 +215,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 context_tokens,
             } => {
                 println!("[checkpoint] turn {turn_idx}, context ~{context_tokens} tokens");
-                save_headless_checkpoint(&snapshot, &initial_session, &session_store);
+                save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
             }
             AgentEvent::JobFinished {
                 id,
@@ -243,7 +244,13 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         }
     }
 
-    maybe_generate_headless_title(&initial_session, &session_store, objective, &title_client).await;
+    maybe_generate_headless_title(
+        &mut active_session,
+        &session_store,
+        objective,
+        &title_client,
+    )
+    .await;
 
     let exit_code = match handle.await {
         Ok(GoalOutcome::Completed(summary)) => {
@@ -264,31 +271,20 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             1
         }
     };
-    save_headless_checkpoint(&snapshot, &initial_session, &session_store);
+    save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
     herdr.release().await;
     exit_code
 }
 
 /// Ask the model for a short session title after the goal loop; failures are silent.
 async fn maybe_generate_headless_title<C: LlmClient + 'static>(
-    initial_session: &Option<Session>,
+    session: &mut Session,
     session_store: &Option<SessionStore>,
     objective: &str,
     client: &Arc<C>,
 ) {
     let Some(store) = session_store else {
         return;
-    };
-    let session_id = match initial_session {
-        Some(s) => s.id.clone(),
-        None => {
-            let mut list = store.list().unwrap_or_default();
-            list.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-            match list.first() {
-                Some(s) => s.id.clone(),
-                None => return,
-            }
-        }
     };
     let prompt = build_session_title_prompt(objective);
     let messages = vec![
@@ -306,16 +302,14 @@ async fn maybe_generate_headless_title<C: LlmClient + 'static>(
     let Some(raw) = raw else {
         return;
     };
-    if let Ok(mut session) = store.load(&session_id) {
-        if session.set_generated_title(&raw).is_some() {
-            let _ = store.save(&mut session);
-        }
+    if session.set_generated_title(&raw).is_some() {
+        let _ = store.save(session);
     }
 }
 
 fn save_headless_checkpoint(
     snapshot: &Arc<RwLock<Arc<Vec<Message>>>>,
-    initial_session: &Option<Session>,
+    session: &mut Session,
     session_store: &Option<SessionStore>,
 ) {
     let Some(store) = session_store else {
@@ -325,49 +319,54 @@ fn save_headless_checkpoint(
         Ok(guard) => guard.clone(),
         Err(_) => return,
     };
-    let mut session = initial_session.clone().unwrap_or_else(|| {
-        Session::new(
-            DEFAULT_OPENAI_MODEL.to_string(),
-            std::env::current_dir().unwrap_or_default(),
-        )
-    });
     session.messages = (*messages).clone();
-    let _ = store.save(&mut session);
+    let _ = store.save(session);
+}
+
+pub fn try_build_jobs_command(
+    args: &crate::config::JobsArgs,
+) -> Result<JobCommand<'static>, String> {
+    let action = args.action.trim().to_ascii_lowercase();
+    match action.as_str() {
+        "list" => Ok(JobCommand::List),
+        "log" => args
+            .id
+            .map(|id| JobCommand::Log {
+                id,
+                tail: args.tail.clamp(1, 1024 * 1024),
+            })
+            .ok_or_else(|| {
+                "Missing job id for `harness jobs log <id>`.\nUsage: harness jobs <list|log|wait|kill> [id]"
+                    .to_string()
+            }),
+        "wait" => args
+            .id
+            .map(|id| JobCommand::Wait {
+                id,
+                timeout_secs: args.timeout.unwrap_or(DEFAULT_JOB_TIMEOUT_SECS),
+            })
+            .ok_or_else(|| {
+                "Missing job id for `harness jobs wait <id>`.\nUsage: harness jobs <list|log|wait|kill> [id]"
+                    .to_string()
+            }),
+        "kill" => args
+            .id
+            .map(|id| JobCommand::Kill { id })
+            .ok_or_else(|| {
+                "Missing job id for `harness jobs kill <id>`.\nUsage: harness jobs <list|log|wait|kill> [id]"
+                    .to_string()
+            }),
+        other => Err(format!(
+            "Unknown jobs action '{other}'.\nUsage: harness jobs <list|log|wait|kill> [id]"
+        )),
+    }
 }
 
 #[allow(clippy::needless_pass_by_value)]
 pub fn build_jobs_command(args: &crate::config::JobsArgs) -> JobCommand<'static> {
-    let action = args.action.trim().to_ascii_lowercase();
-    match action.as_str() {
-        "list" => JobCommand::List,
-        "log" => match args.id {
-            Some(id) => JobCommand::Log {
-                id,
-                tail: args.tail.clamp(1, 1024 * 1024),
-            },
-            None => JobCommand::Parse {
-                raw: "harness jobs list",
-            },
-        },
-        "wait" => match args.id {
-            Some(id) => JobCommand::Wait {
-                id,
-                timeout_secs: args.timeout.unwrap_or(DEFAULT_JOB_TIMEOUT_SECS),
-            },
-            None => JobCommand::Parse {
-                raw: "harness jobs list",
-            },
-        },
-        "kill" => match args.id {
-            Some(id) => JobCommand::Kill { id },
-            None => JobCommand::Parse {
-                raw: "harness jobs list",
-            },
-        },
-        _ => JobCommand::Parse {
-            raw: "harness jobs list",
-        },
-    }
+    try_build_jobs_command(args).unwrap_or(JobCommand::Parse {
+        raw: "harness jobs list",
+    })
 }
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
