@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Resume session list rows now show only session id, date, and title (UTC date replaces relative age, message count, and model) [#097a382]
+
 ## [0.29.1] – 2026-12-17
 
 ### Fixed
