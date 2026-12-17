@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Breaking: goal mode now reports completion via a `[!SUMMARY]` callout line instead of the `<GOAL_COMPLETE>` XML-style tag; the legacy tag is still accepted as a fallback, and transcripts and headless output show the summary without the raw marker [#43dd3e1]
+
 ## [0.37.0] – 2026-12-17
 
 ### Added
