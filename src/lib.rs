@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod browser;
+pub mod code;
 pub mod components;
 pub mod config;
 pub mod crypto;
