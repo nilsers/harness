@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Pure-Rust SCIP `.scip` index support: a hand-written protobuf wire decoder, `.harness/scip.json` configuration with multi-index discovery and priority ordering, and a multi-index query engine (outlines, search, definitions, references with role filters, and implementation traversal) with per-document scoping of local symbols, UTF-8/16/32 position handling, and staleness detection [#c959c69]
+
 ## [1.3.0] – 2026-12-17
 
 ### Added
