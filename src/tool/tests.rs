@@ -176,3 +176,86 @@ fn format_for_llm_sanitizes_ansi_and_progress_bars() {
     assert!(!formatted.contains('\x1b'));
     assert!(formatted.contains("warn\n"));
 }
+
+fn unwrap_tool_result(result: anyhow::Result<super::ToolOutput>) -> super::ToolOutput {
+    match result {
+        Ok(output) => output,
+        Err(err) => panic!("tool call failed: {err:#}"),
+    }
+}
+
+#[tokio::test]
+async fn preloads_h_code_namespace() {
+    let mut session = PythonSession::new(PathBuf::from("."));
+    let output = unwrap_tool_result(
+        session
+        .execute(
+            "r = h.code.status(); print(r.summary().splitlines()[0]); print(h.help('code').splitlines()[0])",
+            30,
+            4096,
+        )
+        .await
+    );
+    assert!(
+        output.stdout.contains("code status: OK"),
+        "stdout: {}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("h.code"),
+        "stdout: {}",
+        output.stdout
+    );
+}
+
+#[tokio::test]
+async fn h_code_outline_returns_structured_items() {
+    let mut session = PythonSession::new(PathBuf::from("."));
+    let output = unwrap_tool_result(
+        session
+        .execute(
+            "r = h.code.outline('src/tool/harness_api.py', limit=5); \nprint(r.ok); \nprint(len(r.items) > 0); \nprint(r.items[0]['kind'] if r.items else 'none'); \nprint(r.summary().splitlines()[0])",
+            30,
+            4096,
+        )
+        .await
+    );
+    let lines: Vec<&str> = output.stdout.lines().collect();
+    assert_eq!(
+        lines.first().copied(),
+        Some("True"),
+        "stdout: {}",
+        output.stdout
+    );
+    assert_eq!(
+        lines.get(1).copied(),
+        Some("True"),
+        "stdout: {}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("code outline: OK"),
+        "stdout: {}",
+        output.stdout
+    );
+}
+
+#[tokio::test]
+async fn h_help_covers_code_topics() {
+    let mut session = PythonSession::new(PathBuf::from("."));
+    let output = unwrap_tool_result(
+        session
+        .execute(
+            "print('code' in h.help('code')); print('CodeResult' in h.help('CodeResult')); print('code' in h.help())",
+            30,
+            4096,
+        )
+        .await
+    );
+    assert!(output.stdout.contains("True"), "stdout: {}", output.stdout);
+    assert!(
+        !output.stdout.contains("False"),
+        "stdout: {}",
+        output.stdout
+    );
+}

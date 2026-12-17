@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import os
 import re
 import shlex
 import subprocess
 import time
-from typing import Iterable, Optional, Union
+from typing import Any, Iterable, Optional, Union
 
 MAX_TIMEOUT_SECS = 300
 
@@ -662,6 +663,329 @@ def verify(
     )
 
 
+class CodeResult:
+    """Structured result of an `h.code.*` query, kept in Python memory to save LLM context.
+
+    The full JSON payload stays on the object so you can call `.summary()` or
+    inspect `.provenance`, `.stale_files`, `.items`, and `.data` directly.
+    """
+
+    action: str
+    ok: bool
+    data: dict
+    command: str
+    exit_code: int
+    timed_out: bool
+
+    def __init__(
+        self,
+        action: str,
+        ok: bool,
+        data: dict,
+        command: str,
+        exit_code: int,
+        timed_out: bool,
+        stderr: str = "",
+    ):
+        self.action = action
+        self.ok = ok
+        self.data = data if isinstance(data, dict) else {}
+        self.command = command
+        self.exit_code = exit_code
+        self.timed_out = timed_out
+        self.stderr = stderr or ""
+
+    @property
+    def provenance(self) -> Optional[str]:
+        """Result provenance: `scip`, `scip, stale`, `syntax-only`, or None."""
+        value = self.data.get("provenance")
+        if isinstance(value, str):
+            return value
+        scip = self.data.get("scip")
+        if isinstance(scip, dict):
+            stale = scip.get("stale_documents") or []
+            return "scip, stale" if stale else "scip"
+        if self.data.get("stale"):
+            return "scip, stale"
+        return None
+
+    @property
+    def stale_files(self) -> list[str]:
+        """Files whose source changed since the SCIP index was built."""
+        scip = self.data.get("scip")
+        if isinstance(scip, dict):
+            stale = scip.get("stale_documents")
+            if isinstance(stale, list):
+                return [str(item) for item in stale]
+        stale = self.data.get("stale_documents")
+        if isinstance(stale, list):
+            return [str(item) for item in stale]
+        return []
+
+    @property
+    def items(self) -> list[dict]:
+        """Compact item dicts extracted from the payload (bounded list)."""
+        out: list[dict] = []
+        data = self.data
+
+        def add(kind: str, name: str, path: str = "", line: Any = None, extra: str = ""):
+            if len(out) >= 200:
+                return
+            out.append(
+                {"kind": kind, "name": name, "path": path, "line": line, "extra": extra}
+            )
+
+        def take_items(key: str, kind: str):
+            entries = data.get(key)
+            if not isinstance(entries, list):
+                return
+            for entry in entries[:200]:
+                if not isinstance(entry, dict):
+                    continue
+                item = entry.get("item") if isinstance(entry.get("item"), dict) else entry
+                item_path = entry.get("path") or item.get("path") or ""
+                span = item.get("span") if isinstance(item.get("span"), dict) else {}
+                add(
+                    kind,
+                    str(item.get("qualified_name") or item.get("name") or "?"),
+                    str(item_path),
+                    span.get("start_line"),
+                    str(item.get("signature") or "")[:80],
+                )
+
+        for key, kind in (
+            ("items", "outline"),
+            ("files", "file"),
+            ("hits", "search"),
+            ("matches", "def"),
+            ("entries", "impl"),
+        ):
+            take_items(key, kind)
+
+        groups = data.get("groups")
+        if isinstance(groups, list):
+            for group in groups[:50]:
+                if not isinstance(group, dict):
+                    continue
+                gpath = str(group.get("path") or "")
+                for occ in (group.get("occurrences") or [])[:50]:
+                    if not isinstance(occ, dict):
+                        continue
+                    add(
+                        "ref",
+                        str(data.get("target") or "?"),
+                        gpath,
+                        occ.get("line"),
+                        str(occ.get("excerpt") or "").strip()[:80],
+                    )
+
+        diagnostics = data.get("diagnostics")
+        if isinstance(diagnostics, list):
+            for diag in diagnostics[:200]:
+                if not isinstance(diag, dict):
+                    continue
+                add(
+                    "diag",
+                    str(diag.get("kind") or "?"),
+                    str(diag.get("path") or ""),
+                    diag.get("line"),
+                    str(diag.get("excerpt") or "").strip()[:80],
+                )
+
+        if not out and isinstance(data.get("text"), str):
+            span = data.get("span")
+            start = span.get("start_line") if isinstance(span, dict) else None
+            add(
+                "slice",
+                str(data.get("qualified_name") or data.get("name") or "?"),
+                str(data.get("path") or ""),
+                start,
+            )
+
+        if not out and self.data and all(
+            isinstance(v, (str, int, float, bool, type(None))) for v in data.values()
+        ):
+            add("info", self.action, "", None, str(self.data)[:120])
+
+        return out
+
+    def summary(self, max_items: int = 20) -> str:
+        """Return a compact one-screen summary suitable for printing into LLM context."""
+        limit = max(1, int(max_items))
+        status = "OK" if self.ok else ("TIMEOUT" if self.timed_out else "FAIL")
+        prov = self.provenance
+        prov_part = f" [{prov}]" if prov else ""
+        head = f"code {self.action}: {status}{prov_part}"
+        if not self.ok:
+            detail = self.stderr.strip()
+            first = detail.splitlines()[0] if detail else "no output"
+            return f"{head}\n  {first}"
+        lines = [head]
+        stale = self.stale_files
+        if stale:
+            more = f" +{len(stale) - 5} more" if len(stale) > 5 else ""
+            lines.append(f"  stale files ({len(stale)}): {', '.join(stale[:5])}{more}")
+        items = self.items
+        if items:
+            for item in items[:limit]:
+                if item["line"] is not None:
+                    loc = f" {item['path']}:{item['line']}"
+                elif item["path"]:
+                    loc = f" {item['path']}"
+                else:
+                    loc = ""
+                extra = f" — {item['extra']}" if item["extra"] else ""
+                lines.append(f"  - [{item['kind']}] {item['name']}{loc}{extra}")
+            if len(items) > limit:
+                lines.append(f"  ... (+{len(items) - limit} more items)")
+        else:
+            total = self.data.get("total_errors")
+            if isinstance(total, int):
+                lines.append(f"  total_errors: {total}")
+            else:
+                keys = ", ".join(list(self.data)[:8])
+                lines.append(f"  (no items; keys: {keys})")
+        return "\n".join(lines)
+
+
+_CODE_SUBCOMMAND_CACHE = None
+
+
+def _has_code_subcommand(exe):
+    """True when `exe code` is a known subcommand (result cached)."""
+    global _CODE_SUBCOMMAND_CACHE
+    if _CODE_SUBCOMMAND_CACHE is None:
+        try:
+            proc = subprocess.run(
+                [exe, "code", "--help"],
+                capture_output=True,
+                timeout=10,
+            )
+            _CODE_SUBCOMMAND_CACHE = proc.returncode == 0
+        except Exception:
+            _CODE_SUBCOMMAND_CACHE = False
+    return _CODE_SUBCOMMAND_CACHE
+
+
+def _harness_exe():
+    """Resolve the harness binary: HARNESS_EXE env when valid, then PATH."""
+    exe = os.environ.get("HARNESS_EXE", "")
+    if exe and os.path.isfile(exe) and os.access(exe, os.X_OK) and _has_code_subcommand(exe):
+        return exe
+    import shutil
+
+    found = shutil.which("harness")
+    return found or "harness"
+
+
+class _CodeNamespace:
+    """`h.code` facade over the `harness code` CLI with structured results."""
+
+    def _run(self, action: str, args: list[str], timeout: int = 60) -> CodeResult:
+        argv = [_harness_exe(), "code", "--json", *args]
+        command = " ".join(shlex.quote(a) for a in argv)
+        exit_code, timed_out, _duration, stdout, stderr = _run_subprocess(argv, timeout)
+        data: dict = {}
+        if exit_code == 0 and stdout.strip():
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict):
+                    data = parsed
+            except (ValueError, TypeError):
+                data = {"raw": stdout[:4000]}
+        return CodeResult(
+            action=action,
+            ok=(exit_code == 0 and not timed_out),
+            data=data,
+            command=command,
+            exit_code=exit_code,
+            timed_out=timed_out,
+            stderr=stderr,
+        )
+
+    def status(self, timeout: int = 30) -> CodeResult:
+        """Backend availability: Tree-sitter languages, SCIP index, indexers."""
+        return self._run("status", ["status"], timeout=timeout)
+
+    def map(self, path: Optional[str] = None, limit: int = 80, timeout: int = 60) -> CodeResult:
+        """Ranked repo map of definitions."""
+        args = ["map"]
+        if path:
+            args.append(path)
+        args.extend(["--limit", str(max(1, int(limit)))])
+        return self._run("map", args, timeout=timeout)
+
+    def outline(self, file: str, limit: int = 200, timeout: int = 60) -> CodeResult:
+        """One file's definitions with line spans."""
+        return self._run(
+            "outline", ["outline", file, "--limit", str(max(1, int(limit)))], timeout=timeout
+        )
+
+    def show(self, target: str, max_lines: int = 120, timeout: int = 60) -> CodeResult:
+        """Exact AST slice for `file:symbol` or `file:line`."""
+        return self._run(
+            "show", ["show", target, "--max-lines", str(max(1, int(max_lines)))], timeout=timeout
+        )
+
+    def search(self, query: str, limit: int = 30, timeout: int = 60) -> CodeResult:
+        """Ranked definition search across the workspace."""
+        return self._run(
+            "search", ["search", query, "--limit", str(max(1, int(limit)))], timeout=timeout
+        )
+
+    def definition(self, target: str, timeout: int = 60) -> CodeResult:
+        """Resolve `file:line[:col]` or a symbol name to definitions."""
+        return self._run("definition", ["def", target], timeout=timeout)
+
+    def references(
+        self,
+        target: str,
+        role: str = "read",
+        limit: int = 50,
+        timeout: int = 60,
+    ) -> CodeResult:
+        """Cross-file references; role is def, read, write, or import."""
+        return self._run(
+            "references",
+            ["refs", target, "--role", role, "--limit", str(max(1, int(limit)))],
+            timeout=timeout,
+        )
+
+    def implementations(self, target: str, limit: int = 50, timeout: int = 60) -> CodeResult:
+        """Bidirectional structural impl/inheritance lookup."""
+        return self._run(
+            "implementations",
+            ["impls", target, "--limit", str(max(1, int(limit)))],
+            timeout=timeout,
+        )
+
+    def check(
+        self, files: Optional[Union[Iterable[str], str]] = None, timeout: int = 60
+    ) -> CodeResult:
+        """Syntax diagnostics for files (all workspace files when omitted)."""
+        args = ["check"]
+        if files is not None:
+            args.extend(_normalize_args(files))
+        return self._run("check", args, timeout=timeout)
+
+    def index(
+        self,
+        indexer: Optional[str] = None,
+        timeout: int = 120,
+        list_indexers: bool = False,
+    ) -> CodeResult:
+        """Run detected SCIP indexers and cache the produced index."""
+        args = ["index"]
+        if list_indexers:
+            args.append("--list-indexers")
+        if indexer:
+            args.extend(["--indexer", indexer])
+        return self._run("index", args, timeout=timeout)
+
+
+code = _CodeNamespace()
+
+
 _HELP_TOPICS = {
     "run_tests": (
         "h.run_tests(filter=None, runner='auto', args=None, cmd=None, timeout=120) -> TestRun\n"
@@ -703,6 +1027,29 @@ _HELP_TOPICS = {
         "  Runs `cargo clippy --all-targets -- -D warnings` silently.\n"
         "  CheckResult: .ok, .issues, .summary(), .grep(), .stdout, .stderr"
     ),
+    "code": (
+        "h.code — structured code intelligence over `harness code --json`:\n"
+        "  h.code.status()                        -> CodeResult (backends, indexers, staleness)\n"
+        "  h.code.map(path=None, limit=80)        -> ranked repo map\n"
+        "  h.code.outline(file, limit=200)        -> one file's definitions\n"
+        "  h.code.show(target, max_lines=120)     -> exact AST slice (file:symbol|file:line)\n"
+        "  h.code.search(query, limit=30)         -> ranked definition search\n"
+        "  h.code.definition(target)              -> def for file:line[:col] or symbol\n"
+        "  h.code.references(target, role='read', limit=50) -> cross-file refs\n"
+        "  h.code.implementations(target, limit=50) -> impl/inheritance lookup\n"
+        "  h.code.check(files=None)               -> syntax diagnostics\n"
+        "  h.code.index(indexer=None, timeout=120, list_indexers=False) -> run SCIP indexers\n"
+        "CodeResult: .ok, .data (full JSON), .provenance, .stale_files, .items, .summary(max_items=20)"
+    ),
+    "CodeResult": (
+        "CodeResult fields:\n"
+        "  ok, action, exit_code, timed_out, stderr\n"
+        "  .data          -> full parsed JSON payload from `harness code --json`\n"
+        "  .provenance    -> 'scip' | 'scip, stale' | 'syntax-only' | None\n"
+        "  .stale_files   -> list[str] documents stale vs the SCIP index\n"
+        "  .items         -> compact [{'kind','name','path','line','extra'}] items\n"
+        "  .summary(max_items=20) -> compact status + item bullets"
+    ),
 }
 
 
@@ -721,12 +1068,15 @@ def help(topic: Optional[str] = None) -> str:
         "- TestRun: .ok, .passed, .failed, .ignored, .failures, .compile_errors,\n"
         "           .summary(), .grep(pat), .diff(other), .rerun_failed(), .stdout, .stderr\n"
         "- TestFailure: .name, .location, .message, .output, .snippet(max_lines=12)\n"
-        "- h.help(topic=None): topics = 'verify', 'fmt_check', 'clippy', 'run_tests', 'TestRun', 'TestFailure'"
+        "- h.code.status()/map/outline/show/search/definition/references/implementations/check/index -> CodeResult\n"
+        "- CodeResult: .ok, .data, .provenance, .stale_files, .items, .summary(max_items=20)\n"
+        "- h.help(topic=None): topics = 'verify', 'fmt_check', 'clippy', 'run_tests', 'TestRun', 'TestFailure', 'code', 'CodeResult'"
     )
 
 
 __all__ = [
     "CheckResult",
+    "CodeResult",
     "TestFailure",
     "TestRun",
     "VerifyRun",
