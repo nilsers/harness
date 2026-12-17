@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Performance
+
+- Versioned binary sidecar cache (`*.hcache`) for large SCIP index files (≥ 2 MiB) with string interning, SHA-256 integrity checks, and automatic invalidation on source changes; corruption, truncation, or version mismatches silently fall back to decoding the source index and rebuilding the cache [#b343fd4]
+
+### Documentation
+
+- README: new Code Intelligence section covering `harness code` subcommands, bundled Tree-sitter languages, optional SCIP indexing with `.harness/scip.json`, `harness code index`, the `/code` TUI command, and `HARNESS_SCIP_INDEX`, `HARNESS_NO_CODE_INTEL`, and `HARNESS_SCIP_AUTO` env vars [#b343fd4]
+
 ## [1.7.0] – 2026-12-17
 
 ### Added
