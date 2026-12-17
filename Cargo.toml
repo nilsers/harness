@@ -1,6 +1,6 @@
 [package]
 name = "harness"
-version = "0.28.0"
+version = "0.29.0"
 edition = "2021"
 rust-version = "1.90"
 description = "Interactive TUI AI agent harness with bash and stateful Python tools"
