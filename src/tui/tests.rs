@@ -872,3 +872,40 @@ async fn vim_normal_j_k_scroll_transcript() {
     .await;
     assert_eq!(app.scroll_state, ScrollState::FollowBottom);
 }
+
+fn run_hint_subprocess(test_name: &str) -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return String::new();
+    };
+    let Ok(output) = std::process::Command::new(exe)
+        .arg("--exact")
+        .args([test_name])
+        .env("RUST_TEST_NOCAPTURE", "1")
+        .output()
+    else {
+        return String::new();
+    };
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+#[test]
+fn resume_hint_prints_resume_command_for_active_session() {
+    let stdout = run_hint_subprocess("tui::tests::resume_hint_stdout_capture");
+    assert!(stdout.contains("Resume this session with: harness --resume"));
+}
+
+#[test]
+fn resume_hint_stdout_capture() {
+    super::print_resume_hint("1234-abcd", true);
+}
+
+#[test]
+fn resume_hint_skipped_without_conversation() {
+    let stdout = run_hint_subprocess("tui::tests::resume_hint_silent_without_conversation");
+    assert!(!stdout.contains("Resume this session with:"));
+}
+
+#[test]
+fn resume_hint_silent_without_conversation() {
+    super::print_resume_hint("1234-abcd", false);
+}

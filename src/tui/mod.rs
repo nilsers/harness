@@ -489,6 +489,10 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
     }
 
     let should_relaunch = app.upgrade_pending;
+    let (resume_session_id, resume_has_conversation) = (
+        app.session.id.clone(),
+        app.history.iter().any(|h| !h.trim().is_empty()),
+    );
     if !should_relaunch {
         osc_status.clear(guard.terminal.backend_mut());
         osc_resume.clear(guard.terminal.backend_mut());
@@ -499,9 +503,23 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
 
     if should_relaunch {
         crate::upgrade::self_relaunch()?;
+    } else {
+        print_resume_hint(&resume_session_id, resume_has_conversation);
     }
 
     Ok(0)
+}
+
+fn print_resume_hint(session_id: &str, has_conversation: bool) {
+    if !has_conversation {
+        return;
+    }
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let _ = writeln!(
+        out,
+        "Resume this session with: harness --resume {session_id}"
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
