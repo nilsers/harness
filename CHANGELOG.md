@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Automatic terminal background detection at TUI startup (OSC 11 query with DA1 sentinel, `COLORFGBG` fallback, defaulting to `dark`) so headings, code blocks, user messages, and tool bands render with matching dark or light tints out of the box, plus `/theme auto` to reset any saved theme override [#e5b8fe9]
+
+### Fixed
+
+- Code blocks in `Theme::Ansi` no longer draw solid foreground-colored `█`/`▀` bars when `code_bg` is `Color::Reset`, rendering dimmed `─` borders instead; tinted `dark`/`light` code headers now fill with seamless `code_bg` spaces and unlabeled fences use symmetric `▄`/`▀` half-block caps [#60ebf86]
+- `Palette::is_band_bg` now rejects `Color::Reset`, and `extend_band_backgrounds` matches code cap rows by `palette.code_bg` so headings containing block glyphs still extend full-width backgrounds [#e5b8fe9] [#60ebf86]
+
 ## [1.8.0] – 2026-12-17
 
 ### Performance
