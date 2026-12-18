@@ -135,29 +135,131 @@ mod tests {
         assert!(!msg.chars().any(char::is_control));
     }
 
+    struct MockHerdr {
+        dir: std::path::PathBuf,
+        bin: std::path::PathBuf,
+    }
+
+    impl MockHerdr {
+        fn new(tag: &str) -> Self {
+            let dir = Self::make_dir(tag);
+            let log_path = dir.join("calls.log");
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
+                log_path.display()
+            );
+            Self::with_script(dir, script)
+        }
+
+        fn new_slow(tag: &str) -> Self {
+            let dir = Self::make_dir(tag);
+            let started = dir.join("calls.started");
+            let log = dir.join("calls.log");
+            let script = format!(
+                "#!/bin/sh\nprintf 'x' >> '{started}'\nsleep 0.15\nprintf '%s\\n' \"$*\" >> '{log}'\n",
+                log = log.display(),
+                started = started.display()
+            );
+            Self::with_script(dir, script)
+        }
+
+        fn make_dir(tag: &str) -> std::path::PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "harness_herdr_test_{}_{}",
+                tag,
+                SeqGenerator::new().next()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn with_script(dir: std::path::PathBuf, script: String) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+
+            let bin = dir.join("mock-herdr");
+            std::fs::write(&bin, script).unwrap();
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+            Self { dir, bin }
+        }
+
+        fn started(&self) -> bool {
+            self.dir.join("calls.started").exists()
+        }
+
+        async fn wait_started(&self) {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while !self.started() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "mock herdr never started the first report"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        fn wait_idle(&self) {
+            let deadline = std::time::Instant::now() + Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+                if std::fs::metadata(self.dir.join("calls.log"))
+                    .map(|m| {
+                        std::time::SystemTime::now()
+                            .duration_since(m.modified().unwrap_or(std::time::UNIX_EPOCH))
+                            .map(|age| age >= Duration::from_millis(250))
+                            .unwrap_or(true)
+                    })
+                    .unwrap_or(true)
+                {
+                    return;
+                }
+            }
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.dir.join("calls.log")).unwrap_or_default()
+        }
+
+        fn log_lines(&self) -> Vec<String> {
+            self.log().lines().map(str::to_string).collect()
+        }
+    }
+
+    impl Drop for MockHerdr {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn wait_for_lines(
+        mock: &MockHerdr,
+        want: usize,
+        extra: impl Fn(&[String]) -> bool,
+    ) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let lines = mock.log_lines();
+            if lines.len() >= want && extra(&lines) {
+                return lines;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {want} log lines, got: {lines:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn wait_for_reports(mock: &MockHerdr, want: usize) -> Vec<String> {
+        wait_for_lines(mock, want, |_| true).await
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn reporter_sends_reports_coalesces_and_releases() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!(
-            "harness_herdr_test_{}_{}",
-            std::process::id(),
-            SeqGenerator::new().next()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("calls.log");
-        let mock_bin = dir.join("mock-herdr");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
-            log_path.display()
-        );
-        std::fs::write(&mock_bin, script).unwrap();
-        let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&mock_bin, perms).unwrap();
-
-        let env = HerdrEnv::from_parts("pane-42".to_string(), mock_bin);
+        let mock = MockHerdr::new("collapse");
+        let env = HerdrEnv::from_parts("pane-42".to_string(), mock.bin.clone());
         let mut reporter =
             HerdrReporter::with_env(env, Duration::from_secs(2), Duration::from_secs(2));
 
@@ -173,19 +275,23 @@ mod tests {
             },
         };
         reporter.report(idle_snap.clone());
+        // The worker reports one snapshot at a time. Wait until the first
+        // report completes before queueing more, so later snapshots are not
+        // coalesced into the in-flight one.
+        wait_for_reports(&mock, 1).await;
+        mock.wait_idle();
         // Duplicate snapshot should be deduplicated.
         reporter.report(idle_snap);
-        tokio::time::sleep(Duration::from_millis(120)).await;
 
         reporter.report(HerdrSnapshot::state_only(HerdrState::Blocked {
             message: Some("Approval required for bash: rm -rf".to_string()),
         }));
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        wait_for_reports(&mock, 2).await;
+        mock.wait_idle();
 
         reporter.release().await;
 
-        let content = std::fs::read_to_string(&log_path).unwrap();
-        let lines: Vec<&str> = content.lines().collect();
+        let lines = wait_for_reports(&mock, 3).await;
         assert_eq!(lines.len(), 3, "unexpected log lines: {lines:?}");
         assert!(lines[0]
             .contains("pane report-agent pane-42 --source harness --agent harness --state idle"));
@@ -194,35 +300,13 @@ mod tests {
         assert!(lines[1].contains("--message Approval required for bash: rm -rf"));
         assert!(lines[2]
             .starts_with("pane release-agent pane-42 --source harness --agent harness --seq "));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn reporter_coalesces_burst_while_in_flight() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!(
-            "harness_herdr_coalesce_{}_{}",
-            std::process::id(),
-            SeqGenerator::new().next()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("calls.log");
-        let mock_bin = dir.join("mock-herdr");
-        let started_path = dir.join("calls.started");
-        let script = format!(
-            "#!/bin/sh\nprintf 'x' >> '{started}'\nsleep 0.15\nprintf '%s\\n' \"$*\" >> '{log}'\n",
-            log = log_path.display(),
-            started = started_path.display()
-        );
-        std::fs::write(&mock_bin, script).unwrap();
-        let mut perms = std::fs::metadata(&mock_bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&mock_bin, perms).unwrap();
-
-        let env = HerdrEnv::from_parts("pane-99".to_string(), mock_bin);
+        let mock = MockHerdr::new_slow("coalesce");
+        let env = HerdrEnv::from_parts("pane-99".to_string(), mock.bin.clone());
         let mut reporter =
             HerdrReporter::with_env(env, Duration::from_secs(2), Duration::from_secs(2));
 
@@ -230,32 +314,28 @@ mod tests {
         // Wait until the first mock command starts (it touches calls.started
         // before sleeping), then queue transitions so the worker coalesces
         // them into a single final report.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while !started_path.exists() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "mock herdr never started the first report"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        mock.wait_started().await;
         reporter.report(HerdrSnapshot::state_only(HerdrState::Working));
         reporter.report(HerdrSnapshot::state_only(HerdrState::Blocked {
             message: Some("wait".to_string()),
         }));
         reporter.report(HerdrSnapshot::state_only(HerdrState::Idle));
 
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        // The coalesced report lands before release: the worker's mock
+        // sleeps 0.15s per call, and release aborts an in-flight worker.
+        wait_for_reports(&mock, 2).await;
+        mock.wait_idle();
+
         reporter.release().await;
 
-        let content = std::fs::read_to_string(&log_path).unwrap();
-        let lines: Vec<&str> = content.lines().collect();
+        let lines = wait_for_lines(&mock, 3, |lines| {
+            lines[0].contains("--state idle")
+                && lines[1].contains("--state idle")
+                && lines[2].contains("pane release-agent")
+        })
+        .await;
         // Expect initial idle, coalesced final idle (dropping working & blocked), and release.
         assert_eq!(lines.len(), 3, "expected coalesced lines, got: {lines:?}");
-        assert!(lines[0].contains("--state idle"));
-        assert!(lines[1].contains("--state idle"));
-        assert!(lines[2].contains("pane release-agent"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
