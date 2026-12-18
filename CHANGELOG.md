@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- System-prompt `# Code Navigation` section now instructs the agent to run `harness code refs` on touched symbols before editing, so changes account for callers, implementors, and importers [#11619e7]
 - SCIP code intelligence eval (`evals/scip/`) runs the `code` CLI against a fixture workspace indexed with rust-analyzer and gates both release scripts on all cases passing [#960eacb]
 
 ## [1.12.0] – 2026-12-18
