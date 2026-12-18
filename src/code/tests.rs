@@ -852,9 +852,7 @@ mod scip_tests {
             let mut info_buf = Buf::new();
             info_buf.str_field(1, &info.symbol);
             if !info.documentation.text.is_empty() {
-                let mut doc_buf = Buf::new();
-                doc_buf.str_field(1, &info.documentation.text);
-                info_buf.bytes_field(2, &doc_buf.0);
+                info_buf.str_field(3, &info.documentation.text);
             }
             for rel in &info.relationships {
                 let mut rel_buf = Buf::new();
@@ -864,16 +862,16 @@ mod scip_tests {
                     .varint_field(3, u64::from(rel.is_implementation))
                     .varint_field(4, u64::from(rel.is_type_definition))
                     .varint_field(5, u64::from(rel.is_definition));
-                info_buf.bytes_field(3, &rel_buf.0);
+                info_buf.bytes_field(4, &rel_buf.0);
             }
-            info_buf.varint_field(4, kind_number(info.kind));
-            info_buf.str_field(5, &info.display_name);
+            info_buf.varint_field(5, kind_number(info.kind));
+            info_buf.str_field(6, &info.display_name);
             if !info.signature_documentation.text.is_empty() {
                 let mut sig_buf = Buf::new();
-                sig_buf.str_field(1, &info.signature_documentation.text);
-                info_buf.bytes_field(6, &sig_buf.0);
+                sig_buf.str_field(5, &info.signature_documentation.text);
+                info_buf.bytes_field(7, &sig_buf.0);
             }
-            info_buf.str_field(7, &info.enclosing_symbol);
+            info_buf.str_field(8, &info.enclosing_symbol);
             buf.bytes_field(3, &info_buf.0);
         }
         buf.str_field(4, &doc.language);
@@ -978,7 +976,6 @@ mod scip_tests {
             roles: SymbolRoles(roles),
             syntax_kind: 0,
             enclosing_range: None,
-            override_ranges: Vec::new(),
         }
     }
 
@@ -1126,6 +1123,60 @@ mod scip_tests {
     }
 
     #[test]
+    fn decode_skips_packed_scalar_payloads_without_reinterpreting() {
+        // Packed repeated int32 payloads are raw varints, not nested messages.
+        // Re-parsing them as protobuf misreads the bytes and fails on valid
+        // index files; skipping must treat them as opaque.
+        let range = [0x00u8, 0x00, 0xb9, 0x03, 0x00];
+        let mut occ_buf = Buf::new();
+        occ_buf.bytes_field(1, &range);
+        let mut doc_buf = Buf::new();
+        doc_buf.str_field(1, "a.rs");
+        doc_buf.bytes_field(2, &occ_buf.0);
+        let mut index_buf = Buf::new();
+        index_buf.bytes_field(2, &doc_buf.0);
+        let decoded = match decode_index(&index_buf.0) {
+            Ok(decoded) => decoded,
+            Err(_) => panic!("decode failed on packed scalar payload"),
+        };
+        assert_eq!(decoded.documents.len(), 1);
+        assert_eq!(decoded.documents[0].occurrences.len(), 1);
+    }
+
+    #[test]
+    fn decode_real_rust_analyzer_symbol_info() {
+        // Real SymbolInformation payload from a rust-analyzer `.scip` index:
+        // symbol string, kind enum (field 5), and a nested
+        // signature_documentation (field 7, nested text in field 5).
+        let info_payload: Vec<u8> = vec![
+            0x0a, 0x28, 0x72, 0x75, 0x73, 0x74, 0x2d, 0x61, 0x6e, 0x61, 0x6c, 0x79, 0x7a, 0x65,
+            0x72, 0x20, 0x63, 0x61, 0x72, 0x67, 0x6f, 0x20, 0x68, 0x61, 0x72, 0x6e, 0x65, 0x73,
+            0x73, 0x20, 0x31, 0x2e, 0x39, 0x2e, 0x30, 0x20, 0x63, 0x72, 0x61, 0x74, 0x65, 0x2f,
+            0x28, 0x1d, 0x3a, 0x1e, 0x22, 0x04, 0x72, 0x75, 0x73, 0x74, 0x2a, 0x14, 0x65, 0x78,
+            0x74, 0x65, 0x72, 0x6e, 0x20, 0x63, 0x72, 0x61, 0x74, 0x65, 0x20, 0x68, 0x61, 0x72,
+            0x6e, 0x65, 0x73, 0x73, 0x30, 0x01,
+        ];
+        let mut index_buf = Buf::new();
+        let mut doc_buf = Buf::new();
+        doc_buf.str_field(1, "src/lib.rs");
+        doc_buf.bytes_field(3, &info_payload);
+        index_buf.bytes_field(2, &doc_buf.0);
+
+        let decoded = match decode_index(&index_buf.0) {
+            Ok(decoded) => decoded,
+            Err(err) => panic!("decode failed: {err}"),
+        };
+        assert_eq!(decoded.documents.len(), 1);
+        let info = &decoded.documents[0].symbols[0];
+        assert!(info.symbol.starts_with("rust-analyzer cargo harness"));
+        assert!(info
+            .signature_documentation
+            .text
+            .contains("extern crate harness"));
+        assert!(info.enclosing_symbol.is_empty());
+    }
+
+    #[test]
     fn decode_rejects_corrupt_input() {
         assert!(decode_index(&[0x08]).is_err());
         assert!(decode_index(&[0x0a, 0x50, b'a']).is_err());
@@ -1134,23 +1185,25 @@ mod scip_tests {
     }
 
     #[test]
-    fn wire_reader_rejects_deep_nesting() {
-        // Innermost payload is a valid message (field 2, len 1), so every
-        // nesting level up to 30 must be decoded, exceeding the depth cap.
-        let mut payload = vec![0x12, 0x01, 0x00];
+    fn wire_reader_for_each_field_enforces_depth_cap() {
+        // 30 nested for_each_field walks exceed the depth cap; the innermost
+        // payload is a valid empty message.
+        let mut payload = vec![0x00];
         for _ in 0..30 {
             let mut outer = vec![0x0a];
             outer.push(payload.len() as u8);
             outer.extend_from_slice(&payload);
             payload = outer;
         }
-        let mut top = vec![0x0a];
-        top.push(payload.len() as u8);
-        top.extend_from_slice(&payload);
-        assert!(decode_index(&top).is_err());
 
         let mut reader = WireReader::new(&payload);
         assert!(reader.read_tag().is_ok());
+        assert!(reader
+            .for_each_field(|r, _f, _w| {
+                r.skip_field(2)?;
+                Ok(())
+            })
+            .is_err());
     }
 
     #[test]
@@ -1211,7 +1264,6 @@ mod scip_tests {
                 roles: SymbolRoles(SymbolRoles::READ_ACCESS),
                 syntax_kind: 0,
                 enclosing_range: None,
-                override_ranges: Vec::new(),
             }],
             symbols: vec![info("local 0 0 emoji", ScipSymbolKind::Variable, "emoji")],
             language: "Rust".to_string(),
@@ -1595,10 +1647,10 @@ mod phase5_tests {
                         .varint_field(3, u64::from(rel.is_implementation))
                         .varint_field(4, u64::from(rel.is_type_definition))
                         .varint_field(5, u64::from(rel.is_definition));
-                    info_buf.bytes_field(3, &rel_buf.0);
+                    info_buf.bytes_field(4, &rel_buf.0);
                 }
-                info_buf.varint_field(4, kind_number(info.kind));
-                info_buf.str_field(5, &info.display_name);
+                info_buf.varint_field(5, kind_number(info.kind));
+                info_buf.str_field(6, &info.display_name);
                 doc_buf.bytes_field(3, &info_buf.0);
             }
             doc_buf.str_field(4, &doc.language);
@@ -1669,7 +1721,6 @@ mod phase5_tests {
                 roles: SymbolRoles(SymbolRoles::DEFINITION),
                 syntax_kind: 0,
                 enclosing_range: None,
-                override_ranges: Vec::new(),
             }],
             symbols: vec![crate::code::scip::model::ScipSymbolInfo {
                 symbol: symbol.to_string(),
@@ -1990,7 +2041,6 @@ mod phase6_tests {
             roles: SymbolRoles(SymbolRoles::DEFINITION),
             syntax_kind: 0,
             enclosing_range: None,
-            override_ranges: Vec::new(),
         }
     }
 
@@ -2567,7 +2617,6 @@ mod phase8_tests {
                         ),
                         syntax_kind: 0,
                         enclosing_range: None,
-                        override_ranges: Vec::new(),
                     }],
                     symbols: vec![crate::code::scip::model::ScipSymbolInfo {
                         symbol: format!("scheme work ./src/file_{doc_id}.rs symbol_{doc_id}"),

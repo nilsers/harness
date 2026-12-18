@@ -53,7 +53,8 @@ async fn main() -> Result<()> {
             config
                 .max_output_bytes
                 .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES_CAP),
-        );
+        )
+        .await;
         if exit_code != 0 {
             std::process::exit(exit_code);
         }

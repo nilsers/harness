@@ -887,7 +887,7 @@ pub async fn run_mcp_subcommand(
 }
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
-pub fn run_code_subcommand(
+pub async fn run_code_subcommand(
     args: &crate::config::CodeArgs,
     workdir: &std::path::Path,
     max_output_bytes: usize,
@@ -1020,11 +1020,7 @@ pub fn run_code_subcommand(
                 timeout_secs: *timeout,
                 out: out.clone(),
             };
-            let runtime = match tokio::runtime::Runtime::new() {
-                Ok(runtime) => runtime,
-                Err(err) => return emit_code_err(&format!("{err:#}")),
-            };
-            match runtime.block_on(crate::code::scip::indexer::run_indexers(workdir, opts)) {
+            match crate::code::scip::indexer::run_indexers(workdir, opts).await {
                 Ok(report) => {
                     let text = code_format::format_index_run_report(&report);
                     return emit_code_text(&text, json, max_output_bytes);

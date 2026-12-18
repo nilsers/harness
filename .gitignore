@@ -4,3 +4,5 @@
 !.env.example
 .DS_Store
 *.log
+
+.harness/scip/

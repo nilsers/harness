@@ -17,7 +17,7 @@ use crate::crypto::sha256_bytes;
 /// Magic prefix plus format version marker.
 pub const SIDECAR_MAGIC: &[u8; 8] = b"HSCIP01\0";
 /// Sidecar cache format version; bump when the payload layout changes.
-pub const SIDECAR_VERSION: u32 = 1;
+pub const SIDECAR_VERSION: u32 = 2;
 /// Minimum source `.scip` size that justifies a sidecar cache.
 pub const SIDECAR_CACHE_MIN_BYTES: u64 = 2 * 1024 * 1024;
 /// Fixed header size: magic (8) + version (4) + len (8) + mtime secs (8) +
@@ -499,7 +499,6 @@ pub fn decode_sidecar(bytes: &[u8]) -> Option<ScipIndex> {
                     roles,
                     syntax_kind,
                     enclosing_range,
-                    override_ranges: Vec::new(),
                 });
             }
             let mut resolved_symbols: Vec<ScipSymbolInfo> = Vec::with_capacity(symbols.len());

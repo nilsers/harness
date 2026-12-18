@@ -100,6 +100,20 @@ fn symbol_short_name(symbol: &str) -> &str {
     }
 }
 
+/// Last identifier segment of a SCIP id, tolerating ids without a `:`
+/// descriptor separator. rust-analyzer emits ids like
+/// `rust-analyzer cargo harness 1.9.0 code/scip/indexer/run_indexers().`;
+/// the short name is the text after the last `/`, with descriptor suffixes
+/// such as `()` removed.
+fn symbol_last_identifier(symbol: &str) -> &str {
+    let short = symbol_short_name(symbol);
+    let tail = short.rsplit('/').next().unwrap_or(short);
+    match tail.split_once('(') {
+        Some((head, _)) => head,
+        None => tail,
+    }
+}
+
 fn symbol_descriptive_name(symbol: &str) -> &str {
     match symbol.rsplit_once('/') {
         Some((_, tail)) => tail,
@@ -111,7 +125,7 @@ fn symbol_descriptive_name(symbol: &str) -> &str {
 fn symbol_identifier_name(symbol: &str) -> &str {
     match symbol.rsplit_once(':') {
         Some((_, tail)) => tail,
-        None => symbol,
+        None => symbol_last_identifier(symbol),
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Field numbers follow the `scip.proto` schema:
 //! Index=1..3, Metadata=1..4, ToolInfo=1..3, Document=1..6,
-//! Occurrence=1..10, SymbolInformation=1..7, Relationship=1..5.
+//! Occurrence=1..7, SymbolInformation=1..8, Relationship=1..5.
 
 use anyhow::Result;
 
@@ -100,8 +100,6 @@ pub struct ScipOccurrence {
     pub roles: SymbolRoles,
     pub syntax_kind: u32,
     pub enclosing_range: Option<ScipRange>,
-    /// Typed ranges for override documentation (occurrence fields 7..=10).
-    pub override_ranges: Vec<ScipRange>,
 }
 
 /// Kinds from `SymbolInformation.Kind` (partial, rest map to Other).
@@ -268,7 +266,6 @@ fn decode_occurrence(bytes: &[u8]) -> Result<ScipOccurrence> {
         roles: SymbolRoles::default(),
         syntax_kind: 0,
         enclosing_range: None,
-        override_ranges: Vec::new(),
     };
     let mut range_values: Vec<i32> = Vec::new();
     let mut enclosing_values: Vec<i32> = Vec::new();
@@ -292,14 +289,6 @@ fn decode_occurrence(bytes: &[u8]) -> Result<ScipOccurrence> {
         }
         (5, wt @ (WIRE_VARINT | WIRE_LEN)) => {
             reader.read_i32_field(wt, &mut enclosing_values)?;
-            Ok(())
-        }
-        (7..=10, wt @ (WIRE_VARINT | WIRE_LEN)) => {
-            let mut values = Vec::new();
-            reader.read_i32_field(wt, &mut values)?;
-            if let Some(range) = parse_range_4(&values).or_else(|| parse_range_3(&values)) {
-                occ.override_ranges.push(range);
-            }
             Ok(())
         }
         _ => reader.skip_field(wire_type),
@@ -356,36 +345,28 @@ fn decode_symbol_info(bytes: &[u8]) -> Result<ScipSymbolInfo> {
             info.symbol = reader.read_string()?;
             Ok(())
         }
-        (2, WIRE_LEN) => {
-            let bytes = reader.read_bytes()?;
-            let mut nested = WireReader::new(bytes);
-            nested.for_each_field(|nested, inner, inner_type| match (inner, inner_type) {
-                (1, WIRE_VARINT | WIRE_LEN) => {
-                    info.documentation.text = nested.read_string()?;
-                    Ok(())
-                }
-                _ => nested.skip_field(inner_type),
-            })?;
+        (3, WIRE_VARINT | WIRE_LEN) => {
+            info.documentation.text = reader.read_string()?;
             Ok(())
         }
-        (3, WIRE_LEN) => {
+        (4, WIRE_LEN) => {
             info.relationships
                 .push(decode_relationship(reader.read_bytes()?)?);
             Ok(())
         }
-        (4, WIRE_VARINT) => {
+        (5, WIRE_VARINT) => {
             info.kind = ScipSymbolKind::Other(reader.read_u32()?);
             Ok(())
         }
-        (5, WIRE_VARINT | WIRE_LEN) => {
+        (6, WIRE_VARINT | WIRE_LEN) => {
             info.display_name = reader.read_string()?;
             Ok(())
         }
-        (6, WIRE_LEN) => {
+        (7, WIRE_LEN) => {
             let bytes = reader.read_bytes()?;
             let mut nested = WireReader::new(bytes);
             nested.for_each_field(|nested, inner, inner_type| match (inner, inner_type) {
-                (1, WIRE_VARINT | WIRE_LEN) => {
+                (5, WIRE_VARINT | WIRE_LEN) => {
                     info.signature_documentation.text = nested.read_string()?;
                     Ok(())
                 }
@@ -393,7 +374,7 @@ fn decode_symbol_info(bytes: &[u8]) -> Result<ScipSymbolInfo> {
             })?;
             Ok(())
         }
-        (7, WIRE_VARINT | WIRE_LEN) => {
+        (8, WIRE_VARINT | WIRE_LEN) => {
             info.enclosing_symbol = reader.read_string()?;
             Ok(())
         }

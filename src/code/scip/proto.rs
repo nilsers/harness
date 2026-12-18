@@ -154,45 +154,11 @@ impl<'a> WireReader<'a> {
         Ok(())
     }
 
-    /// Skip a length-delimited payload. The bytes may be a nested message or
-    /// opaque data; valid protobuf is walked with a depth cap, and anything
-    /// that is not valid protobuf is treated as opaque bytes.
-    fn skip_len_payload(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.depth + 1 > MAX_NESTING_DEPTH {
-            bail!("protobuf nesting depth exceeds {MAX_NESTING_DEPTH}");
-        }
-        let mut nested = WireReader::new(bytes);
-        nested.depth = self.depth + 1;
-        while !nested.is_empty() {
-            let (_, wire_type) = match nested.read_tag() {
-                Ok(Some(tag)) => tag,
-                // Not valid protobuf; treat the remaining bytes as opaque.
-                Ok(None) | Err(_) => return Ok(()),
-            };
-            match wire_type {
-                WIRE_VARINT => {
-                    nested.read_varint()?;
-                }
-                WIRE_FIXED_64 => {
-                    nested.read_fixed_64()?;
-                }
-                WIRE_FIXED_32 => {
-                    nested.skip_fixed_32()?;
-                }
-                WIRE_LEN => {
-                    let saved_depth = nested.depth;
-                    match nested.read_bytes() {
-                        Ok(inner) => {
-                            nested.depth = 0;
-                            self.skip_len_payload(inner)?;
-                            nested.depth = saved_depth;
-                        }
-                        Err(_) => return Ok(()),
-                    }
-                }
-                other => bail!("invalid protobuf wire type {other}"),
-            }
-        }
+    /// Skip a length-delimited payload. Unknown fields are opaque bytes per
+    /// the protobuf spec: re-parsing them as nested messages misreads packed
+    /// scalar payloads (for example SCIP's packed `range` varints) and can
+    /// fail on valid index files, so the payload is skipped without walking.
+    fn skip_len_payload(&mut self, _bytes: &[u8]) -> Result<()> {
         Ok(())
     }
 
