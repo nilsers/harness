@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `harness code index --incremental` skips indexers whose recorded sources are still fresh per the SCIP manifest, reported as `skipped (sources unchanged)`; runs without the flag keep the full-run behavior [#1a716fe]
+- `h.code.index(incremental=True)` mirrors the CLI flag in the Python code namespace [#1a716fe]
+- TUI: `/code index --incremental` passes the flag through, and background auto-index is gated on manifest freshness with an optional `--scip-auto-interval` (or `HARNESS_SCIP_AUTO_INTERVAL`) re-check interval [#a2b4a2c]
+
 ## [1.10.0] – 2026-12-18
 
 ### Added
