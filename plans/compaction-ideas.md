@@ -1,6 +1,6 @@
 # Plan: Auto-compaction ideas from FreeHand
 
-Status: draft
+Status: implemented (ideas 13, 16 deferred; see Dispositions below)
 Source: /Users/nisse/workspace/github/FreeHand (src/freehand/runtime/compaction.py, runtime/agent.py)
 
 ## How FreeHand works
@@ -158,3 +158,14 @@ Later requests then open with the checkpoint as one user message:
 14. **Dense-content char-per-token tuning**: 3.5 chars/token for tool output and code vs 4.0 for prose. One-line change to harness estimation.
 15. **Context-usage breakdown**: bucket the prompt (system, tools, messages) by tokens for a `/usage`-style readout. Useful for deciding reserve/keep sizes.
 16. **Stored recent-tail text**: persist the kept tail as plain text in the compaction record so history rebuild is cheap and the raw transcript stays intact.
+
+## Dispositions
+
+- Ideas 1–3, 5–8, 11: not implemented; remain open ideas.
+- Idea 4/10 (reactive overflow recovery): already implemented (`is_context_length_error` + compact-and-retry in `run_llm_round`).
+- Idea 9 (stale-trigger guard): implemented in `[#41940c1]` via `context_tokens_stale`.
+- Idea 12 (prompt-cache-preserving summary request): implemented in `[#ea831a8]` — the summary request re-aligns the shrunk history to the exact conversation prefix.
+- Idea 13 (exchange-level rendering): already covered — `shrink_messages_for_summary` drops whole exchange groups, so tool-call pairing is intact by construction.
+- Idea 14 (dense-content tuning): implemented in `[#a07fc5d]`.
+- Idea 15 (context-usage breakdown): implemented in `[#104105b]` in `/stats`.
+- Idea 16 (stored recent-tail text): deferred — harness has no compaction-record persistence; needs a new storage layer.

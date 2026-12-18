@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Compaction now keeps the last two tool-call groups verbatim instead of summarizing them, so recent tool results survive compaction intact [#c8f5a7e]
+- `/stats` now shows a context-usage breakdown: estimated tokens for the system prompt, tool definitions, and message history [#104105b]
+
+### Fixed
+
+- Proactive compaction no longer triggers from stale token usage recorded before a model switch to a different context window [#41940c1]
+
+### Changed
+
+- Token estimates now use 3.5 chars/token for dense content (fenced code, tool output, tool calls) and 4.0 for prose, improving compaction-trigger accuracy [#a07fc5d]
+- The compaction summary request now re-sends the exact conversation prefix (with the kept tail) so providers with prompt caching can reuse the cached prefix [#ea831a8]
+
 ## [1.13.0] – 2026-12-18
 
 ### Fixed
