@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "auto_index": false,
+  "indexers": [
+    { "command": "rust-analyzer", "args": ["scip", "{workdir}", "--output", "{out}"] }
+  ]
+}
