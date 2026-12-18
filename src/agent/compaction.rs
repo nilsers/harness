@@ -53,8 +53,20 @@ impl CompactionOutcome {
     }
 }
 
+fn apply_chars_per_token(chars: usize, chars_per_token: f64) -> u64 {
+    (chars as f64 / chars_per_token) as u64
+}
+
+/// Dense content (tool output, code, logs) packs ~3.5 chars per token; prose ~4.
+fn is_dense_text(s: &str) -> bool {
+    s.contains("```")
+        || s.lines().filter(|l| !l.trim().is_empty()).count() >= 3
+            && s.lines().filter(|l| l.starts_with(' ')).count() >= 2
+}
+
 pub(super) fn estimate_text_tokens(s: &str) -> u64 {
-    (s.chars().count() / 4) as u64 + 4
+    let chars_per_token = if is_dense_text(s) { 3.5 } else { 4.0 };
+    apply_chars_per_token(s.chars().count(), chars_per_token) + 4
 }
 
 pub(super) fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
@@ -93,8 +105,13 @@ fn count_json_chars(value: &serde_json::Value, acc: &mut usize) {
 
 pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
     let mut chars = 0usize;
+    let mut chars_per_token = 4.0;
     if let Some(content) = &msg.content {
-        chars += content.chars().count();
+        let content_chars = content.chars().count();
+        chars += content_chars;
+        if msg.role == "tool" || is_dense_text(content) {
+            chars_per_token = 3.5;
+        }
     }
     if let Some(calls) = &msg.tool_calls {
         for call in calls {
@@ -102,8 +119,9 @@ pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
             chars += call.function.arguments.chars().count();
             chars += 16;
         }
+        chars_per_token = 3.5;
     }
-    (chars / 4) as u64 + 8
+    apply_chars_per_token(chars, chars_per_token) + 8
 }
 
 pub(super) fn estimate_messages_tokens(messages: &[Message]) -> u64 {
