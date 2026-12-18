@@ -1482,3 +1482,44 @@ fn theme_cmd_auto_clears_saved_pref_and_selects_tinted_theme() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn job_finished_updates_badge_without_transcript_line() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::Executing {
+            kind: ToolRoute::Builtin(ToolKind::Bash),
+            command: "[background] sleep 1".to_string(),
+        },
+        &mut active_task,
+    );
+    assert_eq!(app.active_jobs, 1);
+
+    handle_agent_event(
+        &mut app,
+        AgentEvent::JobFinished {
+            id: 1,
+            exit_code: Some(0),
+            command: "sleep 1".to_string(),
+        },
+        &mut active_task,
+    );
+
+    assert_eq!(app.active_jobs, 0);
+    assert!(
+        !app.transcript.iter().any(
+            |item| matches!(item, TranscriptItem::System(text) if text.contains("finished (exit"))
+        ),
+        "job completion should not add a transcript line, got: {:?}",
+        app.transcript
+    );
+}

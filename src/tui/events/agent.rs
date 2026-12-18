@@ -228,20 +228,8 @@ Press Enter or 'u' in the popup to upgrade.",
                 }
             }
         }
-        AgentEvent::JobFinished {
-            id,
-            exit_code,
-            command,
-        } => {
+        AgentEvent::JobFinished { .. } => {
             app.active_jobs = app.active_jobs.saturating_sub(1);
-            let code = exit_code
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "signal".to_string());
-            app.push_transcript(TranscriptItem::System(format!(
-                "[job {id}] finished (exit {code}): {}",
-                command.lines().next().unwrap_or("")
-            )));
-            app.mark_unread_if_manual();
         }
         AgentEvent::McpAuthFinished { name, result } => {
             if app
