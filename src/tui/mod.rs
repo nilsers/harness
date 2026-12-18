@@ -85,6 +85,8 @@ pub struct TuiOptions {
     pub startup_warnings: Vec<String>,
     /// Opt-in background SCIP auto-indexing from `--scip-auto`.
     pub scip_auto_index: bool,
+    /// Periodic freshness re-check interval in seconds; 0 disables.
+    pub scip_auto_interval: u64,
 }
 
 struct TerminalGuard {
@@ -205,9 +207,13 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let mut active_task: Option<JoinHandle<()>> = None;
 
-    if commands::misc_cmds::should_auto_index(&app, opts.scip_auto_index)
-        && crate::code::scip::indexer::cache_needs_rebuild(&app.workdir)
-    {
+    let mut auto_index = commands::misc_cmds::AutoIndexPolicy::new(
+        opts.scip_auto_index,
+        opts.scip_auto_interval,
+        &app.prefs_store,
+        &app.workdir,
+    );
+    if auto_index.needs_run(&app) {
         commands::misc_cmds::spawn_auto_index(&mut app, &event_tx);
     }
 
@@ -486,6 +492,9 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
             _ = tick.tick() => {
                 if app.expire_toast() {
                     needs_redraw = true;
+                }
+                if auto_index.due() && auto_index.needs_run(&app) {
+                    commands::misc_cmds::spawn_auto_index(&mut app, &event_tx);
                 }
                 if app
                     .last_esc_at

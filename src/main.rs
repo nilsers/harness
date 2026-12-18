@@ -434,6 +434,7 @@ async fn main() -> Result<()> {
             herdr_resume_defaults,
             startup_warnings,
             scip_auto_index: config.scip_auto,
+            scip_auto_interval: config.scip_auto_interval,
         },
     )
     .await?;

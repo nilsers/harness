@@ -1191,7 +1191,11 @@ fn parse_code_args_covers_all_actions_and_unknown() {
         parse_code_args("check a.rs b.rs"),
         CodeAction::Check(vec!["a.rs".to_string(), "b.rs".to_string()])
     );
-    assert_eq!(parse_code_args("index"), CodeAction::Index);
+    assert_eq!(parse_code_args("index"), CodeAction::Index(false));
+    assert_eq!(
+        parse_code_args("index --incremental"),
+        CodeAction::Index(true)
+    );
     assert_eq!(parse_code_args("auto on"), CodeAction::Auto(true));
     assert_eq!(parse_code_args("auto off"), CodeAction::Auto(false));
     assert_eq!(
@@ -1229,6 +1233,123 @@ fn code_status_action_reports_tree_sitter_and_scip_state() {
     assert!(text.contains("scip index: none"), "status: {text}");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_index_policy_disabled_never_runs() {
+    let dir = temp_test_dir("auto_idx_off");
+    let app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let mut policy = super::commands::misc_cmds::AutoIndexPolicy::new(false, 0, &None, &dir);
+    assert!(!policy.needs_run(&app));
+    assert!(!policy.due());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_index_policy_due_respects_interval() {
+    let dir = temp_test_dir("auto_idx_due");
+    let mut policy = super::commands::misc_cmds::AutoIndexPolicy::new(true, 3600, &None, &dir);
+    assert!(policy.due());
+    assert!(!policy.due());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_index_policy_detects_manifest_fingerprint_changes() {
+    use crate::code::scip::manifest::{IndexerManifest, Manifest, ManifestSource};
+    use std::collections::BTreeMap;
+
+    let dir = temp_test_dir("auto_idx_fp");
+    std::fs::create_dir_all(dir.join("src")).ok();
+    write_test_file(&dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n");
+    write_test_file(&dir.join("src/main.rs"), "fn main() {}\n");
+    let cache_dir = crate::code::scip::config::default_cache_dir(&dir)
+        .unwrap_or_else(|err| panic!("cache dir: {err}"));
+    std::fs::create_dir_all(&cache_dir).ok();
+    std::fs::write(
+        cache_dir.join("rust.scip"),
+        crate::code::tests::phase6_tests::encode_min_index_pub(&scip_index_with_main()),
+    )
+    .unwrap_or_else(|err| panic!("write index: {err}"));
+    let manifest_path = crate::code::scip::manifest::manifest_path(&cache_dir);
+
+    let app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let mut policy = super::commands::misc_cmds::AutoIndexPolicy::new(true, 0, &None, &dir);
+
+    let entry = IndexerManifest {
+        sources: BTreeMap::new(),
+        index: Some("rust.scip".to_string()),
+    };
+    let mut manifest = Manifest::new();
+    manifest.indexers.insert("rust".to_string(), entry);
+    crate::code::scip::manifest::write_manifest(&cache_dir, &manifest);
+
+    assert!(policy.needs_run(&app), "first check sees new manifest");
+    assert!(
+        !crate::code::scip::indexer::cache_needs_rebuild(&app.workdir),
+        "cache should be considered fresh"
+    );
+    assert!(!policy.needs_run(&app), "unchanged manifest is not re-run");
+
+    let entry = IndexerManifest {
+        sources: BTreeMap::from([(
+            "src/main.rs".to_string(),
+            ManifestSource {
+                mtime: 1_700_000_000,
+                mtime_nanos: 0,
+                size: 4,
+                hash: "ab12".to_string(),
+            },
+        )]),
+        index: Some("rust.scip".to_string()),
+    };
+    manifest.indexers.insert("rust".to_string(), entry);
+    crate::code::scip::manifest::write_manifest(&cache_dir, &manifest);
+    assert!(policy.needs_run(&app), "changed manifest triggers a run");
+    assert!(!policy.needs_run(&app), "and only once");
+
+    std::fs::remove_file(&manifest_path).ok();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn scip_index_with_main() -> crate::code::scip::model::ScipIndex {
+    use crate::code::scip::model::{
+        PositionEncoding, ScipDocument, ScipIndex, ScipOccurrence, ScipRange, SymbolRoles,
+    };
+    let mut index = ScipIndex::default();
+    index.metadata.version = 1;
+    index.metadata.text_document_encoding = PositionEncoding::Utf8;
+    index.documents.push(ScipDocument {
+        relative_path: "src/main.rs".to_string(),
+        occurrences: vec![ScipOccurrence {
+            range: ScipRange {
+                start_line: 0,
+                start_col: 0,
+                end_line: 0,
+                end_col: 3,
+            },
+            symbol: "scheme h#./src/main.rs:main().".to_string(),
+            roles: SymbolRoles(SymbolRoles::DEFINITION),
+            syntax_kind: 0,
+            enclosing_range: None,
+        }],
+        symbols: vec![],
+        language: "Rust".to_string(),
+        position_encoding: PositionEncoding::Utf8,
+    });
+    index
 }
 
 #[test]

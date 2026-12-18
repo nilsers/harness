@@ -656,7 +656,7 @@ pub(crate) fn parse_code_args(rest: &str) -> CodeAction {
         Some("refs") => CodeAction::Refs(parts.next().unwrap_or("").to_string()),
         Some("impls") => CodeAction::Impls(parts.next().unwrap_or("").to_string()),
         Some("check") => CodeAction::Check(parts.map(str::to_string).collect()),
-        Some("index") => CodeAction::Index,
+        Some("index") => CodeAction::Index(incremental_flag(&mut parts)),
         Some("auto") => match parts.next() {
             Some("on") | Some("true") | Some("1") => CodeAction::Auto(true),
             Some("off") | Some("false") | Some("0") => CodeAction::Auto(false),
@@ -679,9 +679,14 @@ pub(crate) enum CodeAction {
     Refs(String),
     Impls(String),
     Check(Vec<String>),
-    Index,
+    Index(bool),
     Auto(bool),
     Unknown(String),
+}
+
+/// Consume any `--incremental` tokens from the remaining args.
+fn incremental_flag(parts: &mut std::str::SplitWhitespace<'_>) -> bool {
+    parts.any(|arg| arg == "--incremental")
 }
 
 fn code_usage() -> String {
@@ -786,7 +791,7 @@ pub(crate) fn run_code_action(
         CodeAction::Check(files) => Ok(code_format::format_syntax_check(
             &ws.check(&files).map_err(|err| format!("{err:#}"))?,
         )),
-        CodeAction::Index => Err(
+        CodeAction::Index(_) => Err(
             "`/code index` runs asynchronously; the result arrives when indexing finishes."
                 .to_string(),
         ),
@@ -812,15 +817,114 @@ pub(crate) fn spawn_auto_index(app: &mut App, event_tx: &mpsc::UnboundedSender<A
     app.scroll_to_bottom();
     let tx = event_tx.clone();
     tokio::spawn(async move {
-        let result = run_indexers_summary(workdir).await;
+        let result = run_indexers_summary(
+            workdir,
+            crate::code::scip::indexer::Strategy::ReindexOnSourceChange,
+        )
+        .await;
         let _ = tx.send(AgentEvent::CodeIndexFinished { result });
     });
 }
 
-/// Whether background auto-index should start at TUI startup (opt-in via flag,
-/// `~/.harness/prefs.json`, or `.harness/scip.json`) with a missing/stale cache.
-pub(crate) fn should_auto_index(app: &App, flag: bool) -> bool {
-    flag || stored_auto_index(app) == Some(true)
+/// Policy deciding when background auto-index should run: at startup when
+/// opted in and the cache needs rebuilding, and periodically (when
+/// `interval_secs > 0`) when sources changed since the last manifest write.
+pub(crate) struct AutoIndexPolicy {
+    enabled: bool,
+    interval: std::time::Duration,
+    last_checked: Option<std::time::Instant>,
+    fingerprint: Option<String>,
+}
+
+impl AutoIndexPolicy {
+    /// Build a policy from the flag, prefs, and workspace config.
+    pub(crate) fn new(
+        flag: bool,
+        interval_secs: u64,
+        prefs_store: &Option<crate::prefs::PrefsStore>,
+        workdir: &std::path::Path,
+    ) -> Self {
+        let enabled = flag || Self::stored_auto_index(prefs_store, workdir) == Some(true);
+        Self {
+            enabled,
+            interval: std::time::Duration::from_secs(interval_secs),
+            last_checked: None,
+            fingerprint: None,
+        }
+    }
+
+    /// Whether a background index run should start now.
+    pub(crate) fn needs_run(&mut self, app: &App) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if app.code_indexing {
+            return false;
+        }
+        if crate::code::scip::indexer::cache_needs_rebuild(&app.workdir) {
+            return true;
+        }
+        let fingerprint = match manifest_fingerprint(&app.workdir) {
+            Some(fingerprint) => fingerprint,
+            None => return false,
+        };
+        let changed = self.fingerprint.as_ref() != Some(&fingerprint);
+        self.fingerprint = Some(fingerprint);
+        changed
+    }
+
+    /// Whether the periodic interval elapsed since the last check.
+    pub(crate) fn due(&mut self) -> bool {
+        if self.interval.is_zero() {
+            return false;
+        }
+        match self.last_checked {
+            Some(at) if at.elapsed() < self.interval => false,
+            _ => {
+                self.last_checked = Some(std::time::Instant::now());
+                true
+            }
+        }
+    }
+
+    fn stored_auto_index(
+        prefs_store: &Option<crate::prefs::PrefsStore>,
+        workdir: &std::path::Path,
+    ) -> Option<bool> {
+        let from_prefs = prefs_store
+            .as_ref()
+            .and_then(|store| store.load().ok())
+            .and_then(|prefs| prefs.scip_auto_index);
+        match from_prefs {
+            Some(value) => Some(value),
+            None => crate::code::scip::config::ScipConfig::load(workdir)
+                .ok()
+                .map(|config| config.auto_index),
+        }
+    }
+}
+
+/// Hash of manifest mtimes and per-indexer source counts; `None` without a manifest.
+fn manifest_fingerprint(workdir: &std::path::Path) -> Option<String> {
+    let cache_dir = crate::code::scip::config::default_cache_dir(workdir).ok()?;
+    let path = crate::code::scip::manifest::manifest_path(&cache_dir);
+    let meta = std::fs::metadata(&path).ok()?;
+    let mtime = meta.modified().ok()?;
+    let manifest = crate::code::scip::manifest::load_manifest(&cache_dir);
+    let mut parts = vec![format!(
+        "{}",
+        mtime
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    )];
+    let mut names: Vec<&String> = manifest.indexers.keys().collect();
+    names.sort();
+    for name in names {
+        let entry = &manifest.indexers[name];
+        parts.push(format!("{}:{}", name, entry.sources.len()));
+    }
+    Some(parts.join("|"))
 }
 
 /// Persist the auto-index preference and confirm via toast.
@@ -856,23 +960,11 @@ pub(crate) fn set_auto_index(app: &mut App, enabled: bool) {
     app.show_toast(msg, ToastLevel::Info);
 }
 
-/// Read the stored auto-index preference; `None` when unset anywhere.
-fn stored_auto_index(app: &App) -> Option<bool> {
-    let from_prefs = app
-        .prefs_store
-        .as_ref()
-        .and_then(|store| store.load().ok())
-        .and_then(|prefs| prefs.scip_auto_index);
-    match from_prefs {
-        Some(value) => Some(value),
-        None => crate::code::scip::config::ScipConfig::load(&app.workdir)
-            .ok()
-            .map(|config| config.auto_index),
-    }
-}
-
 /// Run detected and custom indexers, returning a human summary of the report.
-async fn run_indexers_summary(workdir: std::path::PathBuf) -> Result<String, String> {
+async fn run_indexers_summary(
+    workdir: std::path::PathBuf,
+    strategy: crate::code::scip::indexer::Strategy,
+) -> Result<String, String> {
     use crate::code::scip::indexer::{self, IndexRunOptions, DEFAULT_INDEX_TIMEOUT_SECS};
     let report = indexer::run_indexers(
         &workdir,
@@ -880,12 +972,19 @@ async fn run_indexers_summary(workdir: std::path::PathBuf) -> Result<String, Str
             indexer: None,
             timeout_secs: DEFAULT_INDEX_TIMEOUT_SECS,
             out: None,
-            incremental: false,
+            strategy,
         },
     )
     .await
     .map_err(|err| format!("{err:#}"))?;
     let summary = crate::code::format::format_index_run_report(&report);
+    if report
+        .outcomes
+        .iter()
+        .all(|o| o.status == indexer::IndexerStatus::SkippedFresh)
+    {
+        return Ok("SCIP index is fresh; no indexer needed a rerun.".to_string());
+    }
     Ok(if report.any_success() {
         format!("SCIP index updated.\n{}", summary.trim_end())
     } else {
@@ -894,7 +993,11 @@ async fn run_indexers_summary(workdir: std::path::PathBuf) -> Result<String, Str
 }
 
 /// Spawn a background indexer run guarded by `app.code_indexing`.
-pub(super) fn spawn_code_index(app: &mut App, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
+pub(super) fn spawn_code_index(
+    app: &mut App,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    strategy: crate::code::scip::indexer::Strategy,
+) {
     if app.code_indexing {
         app.push_transcript(TranscriptItem::System(
             "SCIP index already running; wait for it to finish.".to_string(),
@@ -910,7 +1013,7 @@ pub(super) fn spawn_code_index(app: &mut App, event_tx: &mpsc::UnboundedSender<A
     let workdir = app.workdir.clone();
     let tx = event_tx.clone();
     tokio::spawn(async move {
-        let result = run_indexers_summary(workdir).await;
+        let result = run_indexers_summary(workdir, strategy).await;
         let _ = tx.send(AgentEvent::CodeIndexFinished { result });
     });
 }
@@ -923,8 +1026,13 @@ pub(super) async fn code_cmd(
 ) {
     let action = parse_code_args(rest);
     let action = match action {
-        CodeAction::Index => {
-            spawn_code_index(app, event_tx);
+        CodeAction::Index(incremental) => {
+            let strategy = if incremental {
+                crate::code::scip::indexer::Strategy::ReindexOnSourceChange
+            } else {
+                crate::code::scip::indexer::Strategy::FullOnly
+            };
+            spawn_code_index(app, event_tx, strategy);
             return;
         }
         CodeAction::Auto(enabled) => {
