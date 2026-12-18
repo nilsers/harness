@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- SCIP indexes from rust-analyzer and other spec-compliant indexers now decode: `SymbolInformation` field numbers were corrected (documentation=3, relationships=4, kind=5, display_name=6, signature_documentation=7 with nested text=5, enclosing_symbol=8), unknown length-delimited protobuf payloads are skipped opaquely instead of being re-parsed as nested messages, and symbol name matching tolerates SCIP ids without a `:` descriptor separator, so `def` and `refs` resolve through the SCIP backend [#6f27004]
+- `harness code index` no longer panics with "Cannot start a runtime from within a runtime"; the headless code path awaits the indexer directly [#6f27004]
+
 ## [1.9.0] – 2026-12-18
 
 ### Added
