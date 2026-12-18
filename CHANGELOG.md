@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Filtered tool output now saves a raw log and appends a `[full output: <path>]` line whenever a clean pass summary would be uninformative (cargo-test with no result line, clean rustc/pytest/go-test runs with no parseable summary), and cargo-test failures without structured failure blocks inline the full raw output instead of dropping it [#62ba55f]
+- README documents the `HARNESS_RAW=1` / `harness run --raw` escape hatch for disabling output filtering [#62ba55f]
+
 - `harness code index --incremental` skips indexers whose recorded sources are still fresh per the SCIP manifest, reported as `skipped (sources unchanged)`; runs without the flag keep the full-run behavior [#1a716fe]
 - `h.code.index(incremental=True)` mirrors the CLI flag in the Python code namespace [#1a716fe]
 - TUI: `/code index --incremental` passes the flag through, and background auto-index is gated on manifest freshness with an optional `--scip-auto-interval` (or `HARNESS_SCIP_AUTO_INTERVAL`) re-check interval [#a2b4a2c]
