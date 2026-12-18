@@ -520,7 +520,7 @@ pub struct Config {
     #[arg(long, default_value_t = false, help_heading = "Sessions")]
     pub sessions: bool,
 
-    /// Color theme for the TUI (ansi, dark, or light)
+    /// Color theme for the TUI (ansi, dark, or light; auto-detects dark/light when omitted)
     #[arg(
         long,
         env = "HARNESS_THEME",

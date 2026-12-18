@@ -1323,3 +1323,41 @@ fn code_index_finished_events_clear_guard_and_toast() {
         .as_ref()
         .is_some_and(|t| t.message.contains("failed")));
 }
+
+#[test]
+fn theme_cmd_auto_clears_saved_pref_and_selects_tinted_theme() {
+    let dir = temp_test_dir("theme_auto");
+    let store = crate::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+
+    let mut app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.prefs_store = Some(store);
+
+    super::commands::misc_cmds::theme_cmd(&mut app, "ansi");
+    assert_eq!(app.theme, Theme::Ansi);
+    let saved = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(saved.and_then(|p| p.theme), Some(Theme::Ansi));
+
+    super::commands::misc_cmds::theme_cmd(&mut app, "auto");
+    assert!(
+        matches!(app.theme, Theme::Dark | Theme::Light),
+        "expected auto theme to resolve to dark or light, got {:?}",
+        app.theme
+    );
+    let cleared = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(cleared.and_then(|p| p.theme), None);
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("Theme set to auto ("))),
+        "transcript: {:?}",
+        app.transcript
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

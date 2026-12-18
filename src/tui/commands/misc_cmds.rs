@@ -485,14 +485,26 @@ pub(super) fn icons_cmd(app: &mut App, rest: &str) {
     }
 }
 
-pub(super) fn theme_cmd(app: &mut App, rest: &str) {
+pub(crate) fn theme_cmd(app: &mut App, rest: &str) {
     let arg = rest.trim();
     if arg.is_empty() {
         app.push_transcript(TranscriptItem::System(format!(
-            "Current theme: {} (use `/theme ansi`, `/theme dark`, or `/theme light` to switch).",
+            "Current theme: {} (use `/theme auto`, `/theme dark`, `/theme light`, or `/theme ansi` to switch).",
             app.theme
         )));
         app.scroll_to_bottom();
+    } else if arg.eq_ignore_ascii_case("auto") {
+        let theme = crate::theme::resolve_auto_theme();
+        app.theme = theme;
+        if let Some(ref store) = app.prefs_store {
+            let mut prefs = store.load().unwrap_or_default();
+            prefs.theme = None;
+            let _ = store.save(&prefs);
+        }
+        let msg = format!("Theme set to auto ({theme}).");
+        app.push_transcript(TranscriptItem::System(msg.clone()));
+        app.scroll_to_bottom();
+        app.show_toast(msg, ToastLevel::Info);
     } else {
         match arg.parse::<crate::theme::Theme>() {
             Ok(theme) => {

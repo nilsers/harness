@@ -395,11 +395,18 @@ async fn main() -> Result<()> {
     }
 
     let theme_explicit = std::env::args().any(|a| a == "--theme" || a.starts_with("--theme="))
-        || std::env::var_os("HARNESS_THEME").is_some();
+        || std::env::var_os("HARNESS_THEME").is_some_and(|v| !v.is_empty());
     let effective_theme = if theme_explicit {
         config.theme
+    } else if let Some(saved) = saved_prefs.theme {
+        saved
     } else {
-        saved_prefs.theme.unwrap_or(config.theme)
+        let detected = harness::theme::detect_terminal_theme();
+        harness::debug_log::log(
+            "theme",
+            &format!("auto-detected terminal theme: {detected}"),
+        );
+        detected
     };
     let initial_mode = agent.execution_mode();
     let initial_budgets = agent.budgets();

@@ -182,8 +182,8 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         name: "/theme",
-        args: "[ansi|dark|light]",
-        description: "Inspect or switch color theme (ansi, dark, or light)",
+        args: "[auto|ansi|dark|light]",
+        description: "Inspect or switch color theme (auto, ansi, dark, or light)",
         takes_args: true,
     },
     SlashCommandSpec {

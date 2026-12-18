@@ -149,7 +149,7 @@ Set `auto_index` to `true` (or pass `--scip-auto` / `HARNESS_SCIP_AUTO=1`) to le
 | `OPENAI_BASE_URL` | `--base-url` | Base URL (default: `https://api.openai.com/v1`, or `http://localhost:8000/v1` with `--mlx`) |
 | `OPENAI_MODEL` | `--model` | Model name (default: `gpt-4o`, auto-detected with `--mlx`) |
 | `OPENAI_REASONING_EFFORT` | `--reasoning-effort` | Reasoning effort: `none`, `minimal`, `low`, `medium`, `high` |
-| `HARNESS_THEME` | `--theme` | TUI theme: `ansi`, `dark`, `light` |
+| `HARNESS_THEME` | `--theme` | TUI theme: `ansi`, `dark`, `light` (auto-detects `dark`/`light` when omitted) |
 | `HARNESS_DEBUG` | `--debug` | Enable file-backed debug logging |
 | `HARNESS_DEBUG_LOG` | `--debug-log` | Custom debug log file path |
 | `HARNESS_NO_UPDATE_CHECK` | `--no-update-check` | Disable background startup update check |
