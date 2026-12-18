@@ -1,7 +1,7 @@
 # Plan: Incremental SCIP Re-index for `harness`
 
 Parent plan: [`plans/scip.md`](scip.md)  
-Status: proposed  
+Status: in progress (Phase 1 done: f4c0546)  
 Created: 2026-12-19
 
 ## Problem
