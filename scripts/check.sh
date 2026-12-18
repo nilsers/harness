@@ -32,7 +32,15 @@ run_stage() {
       cargo check --quiet
       ;;
     semver)
-      cargo +stable semver-checks
+      if ! command -v rustup >/dev/null 2>&1; then
+        echo "check: semver stage needs rustup to select the stable toolchain; install rustup or run 'cargo semver-checks' manually." >&2
+        exit 1
+      fi
+      if ! rustup run stable cargo semver-checks --version >/dev/null 2>&1; then
+        echo "check: stable toolchain or cargo-semver-checks unavailable; run 'rustup toolchain install stable' and 'cargo install cargo-semver-checks'." >&2
+        exit 1
+      fi
+      rustup run stable cargo semver-checks
       ;;
     "")     run_stage rules; run_stage fmt; run_stage clippy; run_stage test; run_stage deny; run_stage semver ;;
     *)      echo "check: unknown stage '$1' (expected rules, fmt, clippy, test, deny, msrv, semver)"; exit 2 ;;
