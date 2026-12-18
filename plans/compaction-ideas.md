@@ -26,9 +26,32 @@ Source: /Users/nisse/workspace/github/FreeHand (src/freehand/runtime/compaction.
 4. **Reactive overflow fallback**: on provider "context too long" errors, compact once and retry before giving up, even when proactive compaction is off.
 5. **Archive before edit**: save the pre-compaction history to a file so compaction is reversible.
 
+## Decision: trigger placement (resolved)
+
+Keep the existing proactive checks as-is; add one reactive hook.
+
+- **Primary trigger: per LLM round** (already implemented at `turn.rs:148` via
+  `needs_compaction_with`). This is the only point that sees the true prompt size —
+  tool results grow context mid-turn, and per-turn checks would miss a large
+  `bash` output until the next turn. Keep.
+- **Incoming-message check stays** (`turn.rs:1258`, `goal.rs:74` via
+  `needs_compaction_for_incoming`, which already projects incoming text). No change.
+- **New: reactive overflow recovery** (ideas 4/10) in `run_llm_round` — on a
+  context-overflow error from the client, compact once, retry the request once,
+  then surface a clear error. One-shot flag per turn to prevent loops.
+  Highest value, lowest risk.
+- **New: stale-trigger guard** (idea 9) — record whether `context_tokens` was
+  measured before the last compaction; skip the trigger if so. Matters once
+  `context_tokens` is anchored to real usage (idea 6).
+- **New: skip when window source changed** (pi's guard) — harness already models
+  `ContextWindowSource`; skip overflow checks when the user switched to a
+  larger-window model.
+- Per-turn-only placement rejected (misses mid-turn growth). Background/idle
+  trigger (opencode idea 11) deferred — doesn't fit harness's single-shot goal
+  loop yet; revisit if long waits become common.
+
 ## Open questions
 
-- Where to hook triggers in harness: per-turn in the agent loop vs. before each LLM call.
 - Config surface: reuse existing config style; defaults for reserve/keep-recent budgets.
 - Interaction with `truncate_output` and filtered tool output (already limits tool bytes).
 
@@ -80,3 +103,58 @@ Guards:
 8. **Split-turn two-part summary** when the cut lands mid tool-call group.
 9. **Stale-trigger guards**: don't retrigger compaction from usage/errors recorded before the last compaction.
 10. **One-shot overflow recovery with clear failure**: compact + retry once, then a helpful error instead of a loop.
+
+---
+
+## Independent: opencode
+
+Source: `packages/core/src/session/compaction.ts` (1464 lines), `runner/llm.ts`, `runner/step.ts`, `compaction-background.ts`, `compaction-subagents.ts`, `recent-text.ts`, `context-usage*.ts` in `/Users/nisse/workspace/github/opencode`.
+
+### Triggers
+- **Auto (threshold)**: before each request, `estimatePrompt` on the checked context; if over the ceiling, `compact({ reason: "auto", context, estimate })`.
+- **Overflow recovery**: on a stream failure tagged `ContextOverflow` or `PayloadTooLarge`, `compact({ reason: "overflow", context, estimate })` then retry.
+- **Idle/background precompute**: on a `Completed` outcome with no continuation, `precompute(...)` runs with `{ idle: outcome.cache }`. The session is about to go idle, so the summary has time to finish off the critical path. No deltas streamed; tokens bill into `usage`. The result is held until automatic compaction is due.
+- **Idle anchor gate**: background precompute only when `settings.auto && settings.background`, no `parentID`, last assistant message has measured prompt tokens, same model id+variant, `promptTokens >= 200_000` (input + cache.read + cache.write), `flags.enabled("idle_compaction")`, and no outstanding background jobs.
+- Unknown model window never triggers auto compaction, but the request still aims at `calculateCeiling({ ...model.limit, context: UNKNOWN_WINDOW }, buffer)`.
+
+### Prompt-cache-aware summary request
+The summary request sends the **whole conversation including the kept tail**, plus the summary prompt, so the summary reuses the prompt cache of the normal request:
+`[system][S1 + "E9 E10"][E11…E18][E19][summary prompt]`.
+Later requests then open with the checkpoint as one user message:
+`<conversation-checkpoint><summary>S2</summary><recent-context>E19</recent-context></conversation-checkpoint>`.
+`tailLimit` = the longest tail since `keepID` that compaction still accepts. `failures` counter tracks repeated attempts.
+
+### Tail selection (exchange-based, multi-fidelity)
+- `splitConversation(messages, keep)` groups messages into **exchanges** (a user message plus all replies until the next user message).
+- Each exchange renders at multiple `TRANSCRIPT_LEVELS` fidelity levels, including `OMITTED`.
+- Adds an `[N older exchanges omitted]` note; reserves room for the longest note before choosing what to keep.
+- Sizes via `Token.estimate(text) + 1`.
+- The kept tail is also stored as plain text (`recent-text.ts`: `[User]:`, `[Assistant]:`, `[Assistant tool call]:`, `[Tool result]:` with tool output truncated at 1250 chars, code-point-safe) so history can rebuild it from `metadata.keepID`.
+
+### Native compaction
+`context.model.compaction?.type === "native"` skips background precompute entirely; `Result.native?: SessionMessage.Native` fills a replacement window produced by the provider instead of a text summary. `SessionModelRequest.Interface["compaction"]` produces `Prepared`.
+
+### Media estimation
+`estimateMedia(mime, base64Length)`: images `IMAGE_TOKEN_ESTIMATE`; PDF `PDF_TOKEN_ESTIMATE`; video `max(IMAGE_TOKEN_ESTIMATE, ceil(base64/VIDEO_BASE64_PER_TOKEN))`; audio `ceil(base64/AUDIO_BASE64_PER_TOKEN)`.
+
+### Prompt/context accounting
+- `context-usage.ts` (1028 lines) buckets the whole prompt: system sections, tool definitions, MCP guidance, skills, agent instructions, messages — each with `chars`, `tokens`, `category`, and a source ref.
+- `context-usage-classify.ts`: `estimateTokens(chars, cpt)` uses 4.0 chars/token for prose and **3.5 for dense code, schemas, and tool I/O** (`promptCharsPerToken` by source). Classifies tool calls into buckets (files/shell/other) by tool name and input.
+- `cacheLifetime(ttl)` parses `cache.ttl` strings like "5m"/"1h"; default `CACHE_LIFETIME`.
+
+### Dedicated compaction agent
+`agents.get(Agent.ID.make("compaction"))` can resolve a **different, cheaper model** (`kind: "compaction"`). `buildPrompt(previousExists, legacyHeading, flags.enabled("compaction_jobs"))`; `SUMMARY_TEMPLATE` headings validated with a `filled(text)` check.
+
+### Checkpoint metadata blocks
+- `<background-work>`: this session's running background jobs at checkpoint time (max 20, commands truncated to 200 chars), each reports back with `<background-result>` when done.
+- `<subagents>`: direct child sessions with running/idle status (max 20, running first).
+- Both are durable compaction-event metadata, rendered beside the summary.
+
+## Additional ideas for harness (from opencode)
+
+11. **Background/idle precompute**: when the agent loop goes idle and usage is high, generate the summary off the critical path and hold it until compaction is due. Harness is single-shot per goal, so the window is narrow — but it maps well to a long `bash` job or a waiting user.
+12. **Prompt-cache-preserving summary request**: send the full conversation plus the summary prompt so the summary reuses the normal request's prompt cache. Big cost win on Anthropic-style caching; harness currently sends a separate small request.
+13. **Exchange-level multi-fidelity rendering**: group history into exchanges and drop/shorten whole exchanges rather than individual messages; keeps tool-call pairing intact by construction.
+14. **Dense-content char-per-token tuning**: 3.5 chars/token for tool output and code vs 4.0 for prose. One-line change to harness estimation.
+15. **Context-usage breakdown**: bucket the prompt (system, tools, messages) by tokens for a `/usage`-style readout. Useful for deciding reserve/keep sizes.
+16. **Stored recent-tail text**: persist the kept tail as plain text in the compaction record so history rebuild is cheap and the raw transcript stays intact.

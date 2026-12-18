@@ -192,6 +192,12 @@ fn group_messages(msgs: &[Message]) -> Vec<Vec<Message>> {
     groups
 }
 
+fn recent_group_messages(messages: &[Message], keep_groups: usize) -> Vec<Message> {
+    let groups = group_messages(messages);
+    let start = groups.len().saturating_sub(keep_groups);
+    groups[start..].iter().flatten().cloned().collect()
+}
+
 fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec<Message> {
     let (system, rest) = match messages.split_first() {
         Some((first, tail)) if first.role == "system" => (Some(first.clone()), tail),
@@ -550,7 +556,8 @@ impl<C: LlmClient> Agent<C> {
 
         if let Some(summary) = summary {
             self.last_summary = Some(summary.clone());
-            self.messages = match mode {
+            let keep = recent_group_messages(&self.messages, MIN_RECENT_GROUPS);
+            let mut head = match mode {
                 CompactionMode::BetweenTurns => vec![
                     Message::system(self.system_prompt.clone()),
                     Message::user(format!("Conversation summary so far:\n{summary}")),
@@ -574,6 +581,8 @@ impl<C: LlmClient> Agent<C> {
                     )),
                 ],
             };
+            head.extend(keep);
+            self.messages = head;
             self.context_tokens = estimate_messages_tokens(&self.messages)
                 + estimate_tools_tokens(&self.current_tool_definitions);
             let after = self.messages.len();

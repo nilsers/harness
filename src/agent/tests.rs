@@ -158,11 +158,19 @@ async fn mid_turn_proactive_compaction_resumes_work() {
 
     let seen = client.seen_requests();
     assert_eq!(seen.len(), 3);
-    assert_eq!(seen[2].len(), 2);
     assert_eq!(seen[2][0].role, "system");
     let resume_prompt = seen[2][1].content.as_deref().unwrap_or("");
     assert!(resume_prompt.contains("Do multi-step work"));
     assert!(resume_prompt.contains("Completed step 1"));
+    assert!(
+        seen[2].len() >= 4,
+        "compaction should keep the recent tool-call groups verbatim"
+    );
+    assert_eq!(
+        seen[2].iter().filter(|m| m.role == "tool").count(),
+        1,
+        "the most recent tool result should survive compaction"
+    );
     assert_eq!(agent.context_tokens, 300);
     assert_eq!(agent.cumulative_tokens, 1_650);
 }
