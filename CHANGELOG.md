@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- SCIP source manifest (`manifest.json` in the workspace cache dir) tracks per-indexer source files with mtime, size, and SHA-256 hash; workspace walks rehash only changed files, the manifest persists atomically and recovers from corruption, and `.harness/scip.json` gains a `skip_dirs` option. `harness code status` reports manifest state per indexer [#f4c0546]
+
+### Fixed
+
+- Flaky SCIP test races: the mock-indexer payload env var is now set through a dedicated helper instead of after the test wrapper had removed it, and all SCIP env mutations share one mutex [#f4c0546]
+
 ## [1.9.1] – 2026-12-18
 
 ### Fixed
