@@ -1273,3 +1273,66 @@ async fn auto_mode_runs_workspace_destructive_command_without_approval() {
     assert!(!dir.join("build").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        Err(anyhow!(
+            "API error (400 Bad Request): {{\"error\":{{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}}"
+        )),
+        text_response("Summary keeps working state.", 100),
+        bash_tool_response("call_2", "echo second", 300),
+        text_response("Done.", 50),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(10_000);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+
+    agent.load_messages(vec![
+        Message::system("sys".to_string()),
+        Message::user("First request".to_string()),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "old_call".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("old_call", "y".repeat(30_000)),
+    ]);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Next task", &tx).await;
+    let events = drain_events(&mut rx);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::ContextCompacted { .. })));
+
+    let summary_req = client
+        .seen_requests()
+        .iter()
+        .find(|req| req.last().is_some_and(|m| m.role == "user"))
+        .cloned();
+    let summary_req = summary_req.expect("summary request should be recorded");
+    let conversation = summary_req[..summary_req.len() - 1].to_vec();
+    assert_eq!(
+        conversation.first().map(|m| m.role.as_str()),
+        Some("system"),
+        "summary request must start with the system message for prefix caching"
+    );
+    assert!(
+        conversation.iter().any(|m| m.role == "tool"
+            && m.content
+                .as_deref()
+                .is_some_and(|c| c.contains(&"y".repeat(100)))),
+        "summary request must keep the full conversation prefix"
+    );
+}

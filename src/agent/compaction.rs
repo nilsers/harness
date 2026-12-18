@@ -403,6 +403,34 @@ fn build_compaction_request_prompt(
     }
 }
 
+fn cache_aligned_summary_messages(conversation: &[Message], shrunk: Vec<Message>) -> Vec<Message> {
+    if shrunk == conversation {
+        return shrunk;
+    }
+    let mut out = Vec::with_capacity(conversation.len() + 2);
+    let mut shrunk_iter = shrunk.into_iter().peekable();
+    for msg in conversation {
+        let aligned = match shrunk_iter.peek() {
+            Some(next) if *next == *msg => shrunk_iter.next(),
+            Some(next) if next.role == "tool" && msg.role == "assistant" => {
+                out.push(Message {
+                    role: "assistant".to_string(),
+                    content: None,
+                    tool_calls: None,
+                    tool_call_id: None,
+                });
+                shrunk_iter.next()
+            }
+            _ => None,
+        };
+        match aligned {
+            Some(next) => out.push(next),
+            None => out.push(msg.clone()),
+        }
+    }
+    out
+}
+
 fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> bool {
     let groups = group_messages(messages);
     let recent_start = groups.len().saturating_sub(MIN_RECENT_GROUPS);
@@ -650,10 +678,11 @@ impl<C: LlmClient> Agent<C> {
 
     async fn request_compaction_summary(
         &mut self,
-        mut summary_messages: Vec<Message>,
+        summary_messages: Vec<Message>,
         request_prompt: &str,
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> Option<String> {
+        let mut summary_messages = cache_aligned_summary_messages(&self.messages, summary_messages);
         summary_messages.push(Message::user(request_prompt));
 
         let resp = match self.client.chat_completion(&summary_messages, &[]).await {
