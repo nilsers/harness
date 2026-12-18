@@ -462,6 +462,9 @@ fn build_mid_turn_resume_prompt(user_input: &str, summary: &str) -> String {
 
 impl<C: LlmClient> Agent<C> {
     pub(super) fn needs_compaction_with(&self, policy: CompactionPolicy) -> bool {
+        if self.context_tokens_stale {
+            return false;
+        }
         let token_triggered =
             policy.compact_tokens > 0 && self.context_tokens >= policy.compact_tokens;
         let message_triggered = policy.compact_tokens == 0
@@ -478,7 +481,7 @@ impl<C: LlmClient> Agent<C> {
         if self.needs_compaction_with(policy) {
             return true;
         }
-        if self.messages.len() > 2 && policy.compact_tokens > 0 {
+        if !self.context_tokens_stale && self.messages.len() > 2 && policy.compact_tokens > 0 {
             let projected = self
                 .context_tokens
                 .saturating_add(estimate_text_tokens(incoming_text));
@@ -518,6 +521,7 @@ impl<C: LlmClient> Agent<C> {
             offloaded = self.context_tokens < self.budgets.compact_tokens;
         }
         if offloaded {
+            self.context_tokens_stale = false;
             return CompactionOutcome::Skipped;
         }
 
@@ -585,6 +589,7 @@ impl<C: LlmClient> Agent<C> {
             self.messages = head;
             self.context_tokens = estimate_messages_tokens(&self.messages)
                 + estimate_tools_tokens(&self.current_tool_definitions);
+            self.context_tokens_stale = false;
             let after = self.messages.len();
             let _ = events.send(AgentEvent::ContextCompacted { before, after });
             let _ = events.send(AgentEvent::ContextUpdated {
@@ -610,6 +615,7 @@ impl<C: LlmClient> Agent<C> {
                 }
                 self.context_tokens = estimate_messages_tokens(&self.messages)
                     + estimate_tools_tokens(&self.current_tool_definitions);
+                self.context_tokens_stale = false;
                 let after = self.messages.len();
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
                 let _ = events.send(AgentEvent::ContextUpdated {

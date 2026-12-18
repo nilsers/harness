@@ -55,6 +55,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) compact_message_count: usize,
     pub(super) max_tokens: Option<u64>,
     pub(super) context_tokens: u64,
+    pub(super) context_tokens_stale: bool,
     pub(super) cumulative_tokens: u64,
     pub(super) stream: bool,
     pub(super) mode: SharedExecutionMode,
@@ -123,6 +124,7 @@ impl<C: LlmClient> Agent<C> {
             compact_message_count: config.compact_message_count,
             max_tokens: config.max_tokens,
             context_tokens: 0,
+            context_tokens_stale: false,
             cumulative_tokens: 0,
             stream: config.streaming_enabled(),
             mode,
@@ -230,9 +232,13 @@ impl<C: LlmClient> Agent<C> {
     }
 
     fn recompute_budgets(&mut self) -> ModelSwitchOutcome {
+        let prev_window = self.budgets.context_window;
         self.budgets = self.budgets_for_model(&self.model);
         if self.context_tokens == 0 && self.messages.len() > 1 {
             self.context_tokens = compaction::estimate_messages_tokens(&self.messages);
+            self.context_tokens_stale = false;
+        } else if self.budgets.context_window != prev_window {
+            self.context_tokens_stale = true;
         }
         let exceeds_compact_threshold = self.budgets.compact_tokens > 0
             && self.messages.len() > 2
@@ -317,6 +323,7 @@ impl<C: LlmClient> Agent<C> {
     pub fn clear_history(&mut self) {
         self.messages = vec![Message::system(self.system_prompt.clone())];
         self.context_tokens = 0;
+        self.context_tokens_stale = false;
         self.cumulative_tokens = 0;
         self.last_summary = None;
         self.progress = ProgressTracker::new();
@@ -403,6 +410,7 @@ impl<C: LlmClient> Agent<C> {
     pub(super) fn recompute_context_tokens(&mut self) {
         self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
             + estimate_tools_tokens(&self.current_tool_definitions);
+        self.context_tokens_stale = false;
     }
 
     pub async fn compact_conversation(

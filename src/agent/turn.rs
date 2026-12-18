@@ -346,6 +346,7 @@ pub(super) async fn run_llm_round<C: LlmClient>(
         } else {
             usage.total_tokens
         };
+        agent.context_tokens_stale = false;
         agent.cumulative_tokens = agent.cumulative_tokens.saturating_add(usage.total_tokens);
         if let Some(cost) = crate::pricing::estimate_cost(
             &agent.model,
@@ -362,6 +363,7 @@ pub(super) async fn run_llm_round<C: LlmClient>(
         });
     } else {
         agent.context_tokens = agent.context_tokens.saturating_add(assistant_est);
+        agent.context_tokens_stale = false;
         let _ = events.send(AgentEvent::ContextUpdated {
             budgets: agent.budgets,
             context_tokens: agent.context_tokens,

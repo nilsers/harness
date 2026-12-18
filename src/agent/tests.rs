@@ -176,6 +176,44 @@ async fn mid_turn_proactive_compaction_resumes_work() {
 }
 
 #[tokio::test]
+async fn stale_usage_after_model_switch_skips_proactive_compaction() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "echo small", 300),
+        text_response("Done on the larger model.", 300),
+        text_response("Second task done.", 300),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.model = Some("llama-3-8b".to_string());
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+    assert_eq!(agent.budgets().context_window, 8_192);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    run_turn(&mut agent, "Run echo and report", &tx).await;
+    assert!(agent.context_tokens >= 300);
+
+    // Switch to a model with a much larger window; the recorded usage predates it.
+    let outcome = agent.set_model("gpt-4.1".to_string());
+    assert_eq!(outcome.budgets.context_window, 1_047_576);
+    assert!(agent.context_tokens_stale);
+
+    run_turn(&mut agent, "Second task", &tx).await;
+    let events = drain_events(&mut rx);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ContextCompacted { .. })),
+        "stale pre-switch usage must not trigger proactive compaction"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, AgentEvent::Error(_))),
+        "should not emit an error"
+    );
+    assert!(!agent.context_tokens_stale);
+}
+
+#[tokio::test]
 async fn mid_turn_reactive_overflow_compacts_and_retries() {
     let client = Arc::new(MockLlmClient::new(vec![
         bash_tool_response("call_1", "echo hello", 500),
