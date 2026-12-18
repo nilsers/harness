@@ -115,7 +115,11 @@ mod tests {
         let dir = tmp_dir("spawn");
         let mut registry = JobRegistry::with_dir(dir.clone());
         let spawned = registry
-            .spawn("sleep 30 & wait", std::env::temp_dir().as_path(), 300)
+            .spawn(
+                "trap '' TERM; sleep 30 & wait",
+                std::env::temp_dir().as_path(),
+                300,
+            )
             .await
             .unwrap();
         assert!(spawned.pid > 0);
@@ -146,7 +150,7 @@ mod tests {
         let mut registry = JobRegistry::with_dir(dir.clone());
         let spawned = registry
             .spawn(
-                "echo done-job && sleep 0.05",
+                "echo done-job && sleep 0.3",
                 std::env::temp_dir().as_path(),
                 30,
             )
