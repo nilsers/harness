@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The TUI no longer prints background job completion lines in the transcript; the footer job badge still updates and headless output is unchanged [#37a3d97]
+
 ## [1.11.0] – 2026-12-18
 
 ### Fixed
