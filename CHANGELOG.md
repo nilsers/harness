@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Progress-update prompt section now starts the body on its own line; the heading no longer runs into the first sentence [#5936cb4]
 - SCIP name matching now strips descriptor suffixes (`(...)` and trailing `#`) that rust-analyzer emits on type symbols, so bare-name `def`/`refs` lookups resolve via SCIP instead of falling back to Tree-sitter [#957af4c]
 
 ### Added
