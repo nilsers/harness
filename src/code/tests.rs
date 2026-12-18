@@ -2013,13 +2013,13 @@ mod phase5_tests {
 }
 
 #[cfg(test)]
-mod phase6_tests {
+pub mod phase6_tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::tempfile_stub::{set_file_mtime, TempDir};
     use crate::code::scip::config::default_cache_dir;
     use crate::code::scip::indexer::{
-        custom_indexers, detect_indexers, run_indexers, IndexRunOptions, IndexRunReport,
+        custom_indexers, detect_indexers, run_indexers, IndexRunOptions, IndexRunReport, Strategy,
     };
     use crate::code::scip::manifest::{load_manifest, write_manifest, IndexerManifest, Manifest};
     use crate::code::scip::model::{
@@ -2083,7 +2083,7 @@ mod phase6_tests {
             language: "Rust".to_string(),
             position_encoding: PositionEncoding::Utf8,
         });
-        encode_min_index(&index)
+        encode_min_index_pub(&index)
     }
 
     struct Buf(Vec<u8>);
@@ -2139,7 +2139,7 @@ mod phase6_tests {
         }
     }
 
-    fn encode_min_index(index: &ScipIndex) -> Vec<u8> {
+    pub fn encode_min_index_pub(index: &ScipIndex) -> Vec<u8> {
         let mut buf = Buf::new();
         let mut meta_buf = Buf::new();
         meta_buf
@@ -2376,7 +2376,7 @@ exit CODE\n"
                     IndexRunOptions {
                         indexer: None,
                         timeout_secs: 30,
-                        incremental: false,
+                        strategy: Strategy::FullOnly,
                         out: None,
                     },
                 );
@@ -2400,6 +2400,106 @@ exit CODE\n"
                 let report_text = crate::code::format::format_index_run_report(&report);
                 assert!(report_text.contains("rust indexed"));
             },
+        );
+    }
+
+    #[test]
+    fn incremental_run_skips_fresh_indexer_and_reruns_after_source_change() {
+        let dir = unique_dir("incr");
+        dir.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+        source(dir.path(), "src/main.rs", "fn main() {}\n", 1_700_000_000);
+        let counter = unique_dir("incr-count");
+        let count_file = counter.path().join("count");
+        let wrapper = format!(
+            "#!/bin/sh\nn_file={}\nif [ -f \"$n_file\" ]; then n=$(cat \"$n_file\"); else n=0; fi\nn=$((n + 1))\necho \"$n\" > \"$n_file\"\nlast=\"\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    -*) ;;\n    *) last=\"$arg\" ;;\n  esac\ndone\nif [ -n \"$last\" ] && [ -f \"$(dirname \"$0\")/payload.scip\" ]; then cp \"$(dirname \"$0\")/payload.scip\" \"$last\"; fi\necho \"mock stdout\"\nexit 0\n",
+            count_file.display()
+        );
+        std::fs::write(counter.path().join("rust-analyzer"), &wrapper)
+            .unwrap_or_else(|err| panic!("write wrapper failed: {err}"));
+        set_executable(&counter.path().join("rust-analyzer"));
+        std::fs::write(
+            counter.path().join("payload.scip"),
+            index_bytes("scheme h#./src/main.rs:main().", "src/main.rs", 0),
+        )
+        .ok();
+        let cache_dir = match default_cache_dir(dir.path()) {
+            Ok(cache) => cache,
+            Err(_) => panic!("cache dir unavailable"),
+        };
+        std::fs::create_dir_all(&cache_dir).ok();
+
+        let opts = |strategy| IndexRunOptions {
+            indexer: None,
+            timeout_secs: 30,
+            strategy,
+            out: None,
+        };
+
+        let first = with_path(counter.path(), || {
+            run(dir.path(), opts(Strategy::ReindexOnSourceChange))
+        });
+        assert_eq!(
+            first.outcomes.len(),
+            1,
+            "outcomes: {:?} missing: {:?}",
+            first.outcomes,
+            first.missing
+        );
+        assert_eq!(first.outcomes[0].name, "rust");
+        assert!(
+            first.outcomes[0].success,
+            "first run failed: {:?} {:?}",
+            first.outcomes[0].status, first.outcomes[0].message
+        );
+        assert!(matches!(
+            first.outcomes[0].status,
+            crate::code::scip::indexer::IndexerStatus::Indexed
+        ));
+        assert!(first.manifest_updated);
+        assert_eq!(
+            std::fs::read_to_string(&count_file).ok().as_deref(),
+            Some("1\n")
+        );
+
+        let second = with_path(counter.path(), || {
+            run(dir.path(), opts(Strategy::ReindexOnSourceChange))
+        });
+        assert!(!second.outcomes[0].success);
+        assert!(matches!(
+            second.outcomes[0].status,
+            crate::code::scip::indexer::IndexerStatus::SkippedFresh
+        ));
+        let text = crate::code::format::format_index_run_report(&second);
+        assert!(text.contains("skipped (sources unchanged)"), "text: {text}");
+        assert_eq!(
+            std::fs::read_to_string(&count_file).ok().as_deref(),
+            Some("1\n")
+        );
+
+        let forced = with_path(counter.path(), || run(dir.path(), opts(Strategy::FullOnly)));
+        assert!(forced.outcomes[0].success);
+        assert_eq!(
+            std::fs::read_to_string(&count_file).ok().as_deref(),
+            Some("2\n")
+        );
+
+        source(
+            dir.path(),
+            "src/main.rs",
+            "fn main() { let x = 1; }\n",
+            1_700_000_100,
+        );
+        let third = with_path(counter.path(), || {
+            run(dir.path(), opts(Strategy::ReindexOnSourceChange))
+        });
+        assert!(third.outcomes[0].success);
+        assert!(matches!(
+            third.outcomes[0].status,
+            crate::code::scip::indexer::IndexerStatus::Indexed
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&count_file).ok().as_deref(),
+            Some("3\n")
         );
     }
 
@@ -2433,7 +2533,7 @@ exit CODE\n"
                     IndexRunOptions {
                         indexer: Some("mock".to_string()),
                         timeout_secs: 30,
-                        incremental: false,
+                        strategy: Strategy::FullOnly,
                         out: Some(out.clone()),
                     },
                 );
@@ -2490,7 +2590,7 @@ exit CODE\n"
                     IndexRunOptions {
                         indexer: None,
                         timeout_secs: 30,
-                        incremental: false,
+                        strategy: Strategy::FullOnly,
                         out: None,
                     },
                 );
@@ -2521,7 +2621,7 @@ exit CODE\n"
                     IndexRunOptions {
                         indexer: None,
                         timeout_secs: 30,
-                        incremental: false,
+                        strategy: Strategy::FullOnly,
                         out: None,
                     },
                 )
@@ -2631,7 +2731,7 @@ exit CODE\n"
                     IndexRunOptions {
                         indexer: Some("mock".to_string()),
                         timeout_secs: 30,
-                        incremental: false,
+                        strategy: Strategy::FullOnly,
                         out: None,
                     },
                 );

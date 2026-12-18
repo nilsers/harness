@@ -1008,6 +1008,7 @@ pub async fn run_code_subcommand(
             timeout,
             out,
             list_indexers,
+            incremental,
         } => {
             if *list_indexers {
                 let detected = crate::code::scip::indexer::detect_indexers(workdir);
@@ -1019,7 +1020,11 @@ pub async fn run_code_subcommand(
                 indexer: indexer.clone(),
                 timeout_secs: *timeout,
                 out: out.clone(),
-                incremental: false,
+                strategy: if *incremental {
+                    crate::code::scip::indexer::Strategy::ReindexOnSourceChange
+                } else {
+                    crate::code::scip::indexer::Strategy::FullOnly
+                },
             };
             match crate::code::scip::indexer::run_indexers(workdir, opts).await {
                 Ok(report) => {

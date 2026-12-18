@@ -216,6 +216,9 @@ pub enum CodeCommands {
         /// List detected indexers without running them
         #[arg(long, default_value_t = false)]
         list_indexers: bool,
+        /// Skip indexers whose sources are unchanged per the source manifest
+        #[arg(long, default_value_t = false)]
+        incremental: bool,
     },
 }
 
@@ -404,6 +407,16 @@ pub struct Config {
         help_heading = "Execution & Safety"
     )]
     pub scip_auto: bool,
+
+    /// Re-check SCIP index freshness every N seconds in the TUI; 0 disables periodic checks
+    #[arg(
+        long,
+        global = true,
+        env = "HARNESS_SCIP_AUTO_INTERVAL",
+        default_value_t = 0,
+        help_heading = "Execution & Safety"
+    )]
+    pub scip_auto_interval: u64,
 
     /// Maximum tool rounds per turn; 0 means unlimited (defaults to 1000)
     #[arg(long, help_heading = "Execution & Safety")]

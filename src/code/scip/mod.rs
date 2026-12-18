@@ -18,7 +18,8 @@ pub use config::{
 };
 pub use indexer::{
     custom_indexers, detect_indexers, run_indexers, CustomIndexer, DetectedIndexer,
-    IndexRunOptions, IndexRunReport, IndexerRunOutcome, DEFAULT_INDEX_TIMEOUT_SECS,
+    IndexRunOptions, IndexRunReport, IndexerRunOutcome, IndexerStatus, Strategy,
+    DEFAULT_INDEX_TIMEOUT_SECS,
 };
 pub use manifest::{
     build_indexer_manifest, freshness_of, load_manifest, manifest_path, write_manifest, Freshness,

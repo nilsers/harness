@@ -124,6 +124,7 @@ fn no_agents_md_flag_disables_reading() {
         debug: false,
         debug_log: None,
         no_update_check: false,
+        scip_auto_interval: 0,
     };
     let prompt = cfg.resolved_system_prompt();
     assert!(!prompt.contains("# Rules"));

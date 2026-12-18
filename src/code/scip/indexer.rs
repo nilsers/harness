@@ -11,7 +11,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::config::default_cache_dir;
-use super::manifest::{build_indexer_manifest, load_manifest, write_manifest, Manifest};
+use super::manifest::{
+    build_indexer_manifest, freshness_of, load_manifest, write_manifest, Manifest,
+};
 use super::model::decode_index;
 use crate::tool::MAX_TIMEOUT_SECS;
 
@@ -190,6 +192,16 @@ pub fn custom_indexers(workdir: &Path) -> Vec<CustomIndexer> {
         .collect()
 }
 
+/// How an incremental index run treats indexers with unchanged sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub enum Strategy {
+    /// Run every resolved indexer, ignoring the manifest.
+    #[default]
+    FullOnly,
+    /// Skip indexers whose manifest sources match the current workspace.
+    ReindexOnSourceChange,
+}
+
 /// Options for one indexer run.
 #[derive(Debug, Clone, Default)]
 pub struct IndexRunOptions {
@@ -199,8 +211,20 @@ pub struct IndexRunOptions {
     pub timeout_secs: u64,
     /// Explicit output file; defaults to the cache dir.
     pub out: Option<PathBuf>,
-    /// Skip indexers whose sources are unchanged per the source manifest.
-    pub incremental: bool,
+    /// Index execution strategy; `ReindexOnSourceChange` skips fresh indexers.
+    pub strategy: Strategy,
+}
+
+/// Outcome status of one indexer invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IndexerStatus {
+    /// The indexer ran and produced a valid index.
+    Indexed,
+    /// The indexer was skipped because its sources are unchanged.
+    SkippedFresh,
+    /// The indexer failed.
+    Failed,
 }
 
 /// Outcome of one indexer run.
@@ -210,6 +234,8 @@ pub struct IndexerRunOutcome {
     pub name: String,
     /// Whether the run succeeded and the output decoded cleanly.
     pub success: bool,
+    /// Typed status of this invocation.
+    pub status: IndexerStatus,
     /// Final `.scip` path when the run succeeded.
     pub output: Option<PathBuf>,
     /// Error or diagnostic message when the run failed.
@@ -365,6 +391,7 @@ async fn run_one(
             return IndexerRunOutcome {
                 name: name.to_string(),
                 success: false,
+                status: IndexerStatus::Failed,
                 output: None,
                 message: Some(format!("{err:#}")),
             };
@@ -389,6 +416,7 @@ async fn run_one(
             return IndexerRunOutcome {
                 name: name.to_string(),
                 success: false,
+                status: IndexerStatus::Failed,
                 output: None,
                 message: Some(format!("{err:#}")),
             };
@@ -399,6 +427,7 @@ async fn run_one(
         return IndexerRunOutcome {
             name: name.to_string(),
             success: false,
+            status: IndexerStatus::Failed,
             output: None,
             message: Some(match exit_code {
                 Some(code) => format!("indexer `{command}` exited with status {code}"),
@@ -413,6 +442,7 @@ async fn run_one(
             return IndexerRunOutcome {
                 name: name.to_string(),
                 success: false,
+                status: IndexerStatus::Failed,
                 output: None,
                 message: Some(format!(
                     "indexer produced no readable output at {}: {err}",
@@ -426,6 +456,7 @@ async fn run_one(
         return IndexerRunOutcome {
             name: name.to_string(),
             success: false,
+            status: IndexerStatus::Failed,
             output: None,
             message: Some(format!("indexer output is not a valid SCIP index: {err}")),
         };
@@ -435,6 +466,7 @@ async fn run_one(
         return IndexerRunOutcome {
             name: name.to_string(),
             success: false,
+            status: IndexerStatus::Failed,
             output: None,
             message: Some(format!("failed to move index into place: {err}")),
         };
@@ -443,7 +475,48 @@ async fn run_one(
     IndexerRunOutcome {
         name: name.to_string(),
         success: true,
+        status: IndexerStatus::Indexed,
         output: Some(target),
+        message: None,
+    }
+}
+
+/// Whether an incremental run may skip this indexer because its sources
+/// are unchanged: a recorded manifest entry exists, its guarded index file
+/// exists, and a fresh workspace walk reports no changes.
+fn may_skip(ctx: &RunContext<'_>, name: &str) -> bool {
+    if ctx.opts.strategy != Strategy::ReindexOnSourceChange {
+        return false;
+    }
+    let manifest = match ctx.manifest.indexers.get(name) {
+        Some(entry) => entry,
+        None => return false,
+    };
+    let index_rel = match manifest.index.as_deref() {
+        Some(rel) => rel,
+        None => return false,
+    };
+    let Some(cache_dir) = ctx.cache_dir else {
+        return false;
+    };
+    if !cache_dir.join(index_rel).is_file() {
+        return false;
+    }
+    let extra_skips = match super::config::ScipConfig::load(ctx.workdir) {
+        Ok(config) => config.skip_dirs,
+        Err(_) => Vec::new(),
+    };
+    let current =
+        build_indexer_manifest(ctx.workdir, Some(index_rel), &extra_skips, Some(manifest));
+    freshness_of(manifest, &current).is_fresh()
+}
+
+fn skipped_fresh(name: &str) -> IndexerRunOutcome {
+    IndexerRunOutcome {
+        name: name.to_string(),
+        success: false,
+        status: IndexerStatus::SkippedFresh,
+        output: None,
         message: None,
     }
 }
@@ -473,13 +546,17 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
             report.missing.push(indexer.clone());
             continue;
         }
-        let args: Vec<String> = indexer.args.iter().map(|arg| (*arg).to_string()).collect();
         let mut ctx = RunContext {
             workdir,
             opts: &opts,
             cache_dir: cache_dir.as_deref(),
             manifest: &mut manifest,
         };
+        if may_skip(&ctx, indexer.language) {
+            report.outcomes.push(skipped_fresh(indexer.language));
+            continue;
+        }
+        let args: Vec<String> = indexer.args.iter().map(|arg| (*arg).to_string()).collect();
         let outcome = run_one(indexer.language, indexer.binary, &args, None, &mut ctx).await;
         report.outcomes.push(outcome);
     }
@@ -492,16 +569,20 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
         if !matches {
             continue;
         }
-        let mut args = custom.args.clone();
-        if !args.iter().any(|arg| arg.contains("{out}")) {
-            args.push("{out}".to_string());
-        }
         let mut ctx = RunContext {
             workdir,
             opts: &opts,
             cache_dir: cache_dir.as_deref(),
             manifest: &mut manifest,
         };
+        if may_skip(&ctx, &custom.name) {
+            report.outcomes.push(skipped_fresh(&custom.name));
+            continue;
+        }
+        let mut args = custom.args.clone();
+        if !args.iter().any(|arg| arg.contains("{out}")) {
+            args.push("{out}".to_string());
+        }
         let outcome = run_one(
             &custom.name,
             &custom.command,

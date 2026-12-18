@@ -349,23 +349,29 @@ pub fn format_index_run_report(report: &super::scip::indexer::IndexRunReport) ->
         );
     }
     for outcome in &report.outcomes {
-        if outcome.success {
-            let _ = writeln!(
-                out,
-                "{} indexed → {}\n",
-                outcome.name,
-                outcome
-                    .output
+        match outcome.status {
+            super::scip::indexer::IndexerStatus::Indexed => {
+                let _ = writeln!(
+                    out,
+                    "{} indexed → {}\n",
+                    outcome.name,
+                    outcome
+                        .output
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                );
+            }
+            super::scip::indexer::IndexerStatus::SkippedFresh => {
+                let _ = writeln!(out, "{} skipped (sources unchanged)\n", outcome.name);
+            }
+            super::scip::indexer::IndexerStatus::Failed => {
+                let message = outcome
+                    .message
                     .as_deref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            );
-        } else {
-            let message = outcome
-                .message
-                .as_deref()
-                .unwrap_or("indexer failed without a message");
-            let _ = writeln!(out, "{} failed: {}\n", outcome.name, message);
+                    .unwrap_or("indexer failed without a message");
+                let _ = writeln!(out, "{} failed: {}\n", outcome.name, message);
+            }
         }
     }
     if report.missing.is_empty() && report.outcomes.is_empty() {

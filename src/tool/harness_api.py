@@ -973,13 +973,20 @@ class _CodeNamespace:
         indexer: Optional[str] = None,
         timeout: int = 120,
         list_indexers: bool = False,
+        incremental: bool = False,
     ) -> CodeResult:
-        """Run detected SCIP indexers and cache the produced index."""
+        """Run detected SCIP indexers and cache the produced index.
+
+        With incremental=True, skip indexers whose recorded sources are
+        still fresh per the manifest.
+        """
         args = ["index"]
         if list_indexers:
             args.append("--list-indexers")
         if indexer:
             args.extend(["--indexer", indexer])
+        if incremental:
+            args.append("--incremental")
         return self._run("index", args, timeout=timeout)
 
 
@@ -1038,7 +1045,7 @@ _HELP_TOPICS = {
         "  h.code.references(target, role='read', limit=50) -> cross-file refs\n"
         "  h.code.implementations(target, limit=50) -> impl/inheritance lookup\n"
         "  h.code.check(files=None)               -> syntax diagnostics\n"
-        "  h.code.index(indexer=None, timeout=120, list_indexers=False) -> run SCIP indexers\n"
+        "  h.code.index(indexer=None, timeout=120, list_indexers=False, incremental=False) -> run SCIP indexers\n"
         "CodeResult: .ok, .data (full JSON), .provenance, .stale_files, .items, .summary(max_items=20)"
     ),
     "CodeResult": (
