@@ -1,0 +1,8 @@
+{"id": "status_reports_scip", "command": ["code", "status"], "expect": {"kind": "status_has_scip"}, "provenance": "any"}
+{"id": "outline_finds_fn", "command": ["code", "outline", "src/main.rs"], "expect": {"kind": "symbol_contains", "value": "main"}, "provenance": "none"}
+{"id": "search_symbol", "command": ["code", "search", "Greeter"], "expect": {"kind": "symbol_contains", "value": "Greeter"}, "provenance": "scip"}
+{"id": "def_line_lookup", "command": ["code", "def", "src/main.rs:5"], "expect": {"kind": "symbol_contains", "value": "Greeter"}, "provenance": "scip"}
+{"id": "refs_cross_file", "command": ["code", "refs", "Dog", "--role", "read"], "expect": {"kind": "count_gte", "value": 1}, "provenance": "scip"}
+{"id": "impls_trait", "command": ["code", "impls", "Animal"], "expect": {"kind": "count_gte", "value": 2}, "provenance": "syntax-only"}
+{"id": "treesitter_fallback_forces", "command": ["code", "--backend", "treesitter", "search", "Greeter"], "expect": {"kind": "symbol_contains", "value": "Greeter"}, "provenance": "syntax-only"}
+{"id": "stale_after_touch", "command": ["code", "def", "src/main.rs:5"], "expect": {"kind": "provenance_is", "value": "scip, stale"}, "provenance": "scip, stale", "touch_file": "src/main.rs"}

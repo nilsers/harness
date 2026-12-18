@@ -134,6 +134,17 @@ if [ -n "$LAST_TAG" ]; then
   fi
 fi
 
+# SCIP code intelligence eval gate
+if [ ! -x target/release/harness ]; then
+  echo "Building release binary for SCIP eval..."
+  cargo build --release
+fi
+if ! python3 evals/scip/run.py --harness ./target/release/harness --report /tmp/scip-eval-report.json; then
+  echo "ERROR: SCIP eval failed. See output above; report at /tmp/scip-eval-report.json."
+  exit 1
+fi
+echo "SCIP eval passed."
+
 echo "=== Release $VERSION ==="
 echo ""
 

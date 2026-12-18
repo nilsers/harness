@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - SCIP name matching now strips descriptor suffixes (`(...)` and trailing `#`) that rust-analyzer emits on type symbols, so bare-name `def`/`refs` lookups resolve via SCIP instead of falling back to Tree-sitter [#957af4c]
 
+### Added
+
+- SCIP code intelligence eval (`evals/scip/`) runs the `code` CLI against a fixture workspace indexed with rust-analyzer and gates both release scripts on all cases passing [#960eacb]
+
 ## [1.12.0] – 2026-12-18
 
 ### Changed
