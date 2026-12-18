@@ -294,7 +294,11 @@ Use `harness code` for structural code navigation instead of reading whole files
 - Add `--json` for machine-readable output; `--backend scip|treesitter` forces one tier.\n\
 - Results marked `[scip, stale]` come from an index older than the source files; \
 re-check the file before editing.\n\
-- Use `rg` for literal text search; code intelligence resolves symbols, not text.",
+- Use `rg` for literal text search; code intelligence resolves symbols, not text.\
+\
+When changing code, run `harness code refs` on each symbol you touch to map callers, \
+implementors, and importers before editing; plan the change around the full impact, \
+not just the local file.",
     );
     Some(out)
 }
