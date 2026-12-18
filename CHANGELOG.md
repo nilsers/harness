@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- SCIP name matching now strips descriptor suffixes (`(...)` and trailing `#`) that rust-analyzer emits on type symbols, so bare-name `def`/`refs` lookups resolve via SCIP instead of falling back to Tree-sitter [#957af4c]
+
 ## [1.12.0] – 2026-12-18
 
 ### Changed

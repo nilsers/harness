@@ -136,12 +136,18 @@ fn symbol_identifier_name(symbol: &str) -> &str {
     }
 }
 
+/// Strip trailing SCIP descriptor suffixes: `()` for functions and methods,
+/// `#` for types (rust-analyzer emits `Greeter#`, `shapes/Animal#`).
+fn strip_descriptor_suffix(segment: &str) -> &str {
+    let trimmed = segment.split('(').next().unwrap_or(segment);
+    trimmed.strip_suffix('#').unwrap_or(trimmed)
+}
+
 /// Compare a SCIP id with a bare name: `scheme h#./a.rs:alpha().` matches
 /// `alpha`, `alpha()`, and `alpha().` because descriptors are ignored.
 fn symbol_name_matches(symbol: &str, name: &str) -> bool {
     let identifier = symbol_identifier_name(symbol);
-    let identifier = identifier.split('(').next().unwrap_or(identifier);
-    identifier == name
+    strip_descriptor_suffix(identifier) == name
 }
 
 /// A loaded document with its owning index metadata.
@@ -522,9 +528,9 @@ impl ScipWorkspace {
         }
         if candidates.is_empty() {
             for symbol in self.global_symbol_docs.keys() {
-                if symbol_short_name(symbol) == target
-                    || symbol_descriptive_name(symbol) == target
-                    || symbol_identifier_name(symbol) == target
+                if strip_descriptor_suffix(symbol_short_name(symbol)) == target
+                    || strip_descriptor_suffix(symbol_descriptive_name(symbol)) == target
+                    || strip_descriptor_suffix(symbol_identifier_name(symbol)) == target
                 {
                     candidates.push(symbol);
                 }
