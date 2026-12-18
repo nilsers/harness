@@ -195,11 +195,23 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
 
     if suites == 0 {
         if is_success(raw) {
-            let summary = "[cargo-test] PASS: 0 tests run".to_string();
+            let summary = "[cargo-test] PASS: 0 tests run (no test result line found)".to_string();
+            let raw_log_path = save_raw_log("cargo-test", command, raw);
+            let mut out = format!("exit_code: 0\n{summary}\n");
+            if !clean_stdout.is_empty() {
+                out.push_str("\n--- stdout ---\n");
+                out.push_str(&clean_stdout);
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            if let Some(ref path) = raw_log_path {
+                out.push_str(&format!("[full output: {}]\n", path.display()));
+            }
             return FilteredOutput {
-                llm_text: format!("exit_code: 0\n{summary}\n"),
+                llm_text: out,
                 summary: Some(summary),
-                raw_log_path: None,
+                raw_log_path,
             };
         }
         return filter_rustc_diagnostics(command, raw);
@@ -227,12 +239,8 @@ pub fn filter_cargo_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-        } else if !clean_stdout.is_empty() {
-            out.push_str("\n--- stdout ---\n");
-            out.push_str(&clean_stdout);
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
+        } else {
+            out.push_str(&raw.format_for_llm());
         }
     }
     if let Some(ref path) = raw_log_path {
@@ -313,10 +321,15 @@ pub fn filter_rustc_diagnostics(command: &str, raw: &ToolOutput) -> FilteredOutp
     if is_success(raw) {
         if warning_count == 0 {
             let summary = "[rustc] PASS: clean (0 warnings)".to_string();
+            let raw_log_path = save_raw_log("rustc", command, raw);
+            let mut out = format!("exit_code: 0\n{summary}\n");
+            if let Some(ref path) = raw_log_path {
+                out.push_str(&format!("[full output: {}]\n", path.display()));
+            }
             return FilteredOutput {
-                llm_text: format!("exit_code: 0\n{summary}\n"),
+                llm_text: out,
                 summary: Some(summary),
-                raw_log_path: None,
+                raw_log_path,
             };
         }
         let summary = format!("[rustc] PASS: {warning_count} warning(s)");
@@ -418,14 +431,23 @@ pub fn filter_pytest(command: &str, raw: &ToolOutput) -> FilteredOutput {
         .map(|l| l.trim_matches('=').trim().to_string());
 
     if is_success(raw) {
+        let raw_log_path = if summary_line.is_none() {
+            save_raw_log("pytest", command, raw)
+        } else {
+            None
+        };
         let summary = match summary_line {
-            Some(s) => format!("[pytest] PASS: {s}"),
+            Some(ref s) => format!("[pytest] PASS: {s}"),
             None => "[pytest] PASS".to_string(),
         };
+        let mut out = format!("exit_code: 0\n{summary}\n");
+        if let Some(ref path) = raw_log_path {
+            out.push_str(&format!("[full output: {}]\n", path.display()));
+        }
         return FilteredOutput {
-            llm_text: format!("exit_code: 0\n{summary}\n"),
+            llm_text: out,
             summary: Some(summary),
-            raw_log_path: None,
+            raw_log_path,
         };
     }
 
@@ -499,10 +521,19 @@ pub fn filter_go_test(command: &str, raw: &ToolOutput) -> FilteredOutput {
         } else {
             "[go-test] PASS".to_string()
         };
+        let raw_log_path = if ok_pkgs == 0 {
+            save_raw_log("go-test", command, raw)
+        } else {
+            None
+        };
+        let mut out = format!("exit_code: 0\n{summary}\n");
+        if let Some(ref path) = raw_log_path {
+            out.push_str(&format!("[full output: {}]\n", path.display()));
+        }
         return FilteredOutput {
-            llm_text: format!("exit_code: 0\n{summary}\n"),
+            llm_text: out,
             summary: Some(summary),
-            raw_log_path: None,
+            raw_log_path,
         };
     }
 

@@ -158,6 +158,7 @@ Set `auto_index` to `true` (or pass `--scip-auto` / `HARNESS_SCIP_AUTO=1`) to le
 | `HARNESS_SCIP_INDEX` | `--scip-index` | Explicit SCIP index file (overrides discovery) |
 | `HARNESS_NO_CODE_INTEL` | `--no-code-intel` | Disable code intelligence prompt guidance |
 | `HARNESS_SCIP_AUTO` | `--scip-auto` | Opt in to background SCIP auto-indexing in the TUI |
+| `HARNESS_RAW=1` | `harness run --raw` | Disable output filtering and show raw command output |
 
 Run `harness --help` for the full list of options.
 

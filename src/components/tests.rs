@@ -103,6 +103,43 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 }
 
 #[test]
+fn cargo_test_filter_zero_suite_pass_includes_stdout_and_log_path() {
+    let raw = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "warning: build failed, waiting for other jobs to finish...\n".to_string(),
+        stderr: "   Compiling harness v0.1.0\n    Finished `dev` profile\n".to_string(),
+    };
+
+    let filtered = filter_cargo_test("cargo test --lib", &raw);
+    assert!(filtered.llm_text.contains("PASS: 0 tests run"));
+    assert!(filtered.llm_text.contains("warning: build failed"));
+    assert!(filtered.llm_text.contains("[full output:"));
+    assert!(filtered.raw_log_path.is_some());
+    if let Some(path) = filtered.raw_log_path {
+        assert!(path.exists());
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn cargo_test_filter_failure_without_failure_blocks_keeps_full_output() {
+    let raw = ToolOutput {
+        exit_code: Some(101),
+        timed_out: false,
+        stdout: "running 1 test\nthread 'a' panicked at src/lib.rs:1:1:\nboom\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n".to_string(),
+        stderr: String::new(),
+    };
+
+    let filtered = filter_cargo_test("cargo test --lib a", &raw);
+    assert!(filtered.llm_text.contains("[cargo-test] FAIL"));
+    assert!(filtered.llm_text.contains("panicked at"));
+    if let Some(path) = filtered.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
 fn cargo_test_filter_falls_back_to_compiler_errors_when_build_fails() {
     let raw = ToolOutput {
         exit_code: Some(101),
@@ -125,6 +162,48 @@ error: could not compile `harness` (bin \"harness\") due to 1 previous error
     assert!(filtered.llm_text.contains("[rustc] FAIL: 2 error(s)"));
     assert!(filtered.llm_text.contains("error[E0425]"));
     assert!(!filtered.llm_text.contains("Compiling harness"));
+    if let Some(path) = filtered.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+}
+
+#[test]
+fn clean_pass_filters_include_raw_log_path_when_summary_is_sparse() {
+    let rustc = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: String::new(),
+        stderr: "   Compiling harness v0.1.0\n    Finished `dev` profile\n".to_string(),
+    };
+    let filtered = filter_rustc_diagnostics("cargo clippy", &rustc);
+    assert!(filtered.llm_text.contains("[rustc] PASS: clean"));
+    assert!(filtered.raw_log_path.is_some());
+    if let Some(path) = filtered.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+
+    let pytest = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "no tests ran in 0.01s\n".to_string(),
+        stderr: String::new(),
+    };
+    let filtered = filter_pytest("pytest", &pytest);
+    assert!(filtered.llm_text.contains("[pytest] PASS"));
+    assert!(filtered.raw_log_path.is_some());
+    if let Some(path) = filtered.raw_log_path {
+        let _ = fs::remove_file(path);
+    }
+
+    let go = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: "?   pkg [no test files]\n".to_string(),
+        stderr: String::new(),
+    };
+    let filtered = filter_go_test("go test ./...", &go);
+    assert!(filtered.llm_text.contains("[go-test] PASS"));
+    assert!(filtered.raw_log_path.is_some());
     if let Some(path) = filtered.raw_log_path {
         let _ = fs::remove_file(path);
     }
