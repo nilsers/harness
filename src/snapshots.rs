@@ -314,14 +314,16 @@ impl SnapshotStore {
     }
 
     /// Record the end of the most recent turn so `/undo` can attribute its edits.
-    pub fn finish_turn(&self) {
+    /// Returns false when the end-of-turn commit could not be recorded.
+    pub fn finish_turn(&self) -> bool {
         let commit = match self.current_commit() {
             Ok(commit) => commit,
-            Err(_) => return,
+            Err(_) => return false,
         };
         let mut index = self.load_index();
         index.turn_ends.push(commit);
         self.save_index(&index);
+        true
     }
 
     /// Unified diff between a checkpoint commit and the current files.
@@ -637,7 +639,7 @@ mod tests {
         assert!(turn1.is_some());
         fs::write(workdir.join("a.txt"), "v2\n").unwrap();
         fs::write(workdir.join("b.txt"), "new\n").unwrap();
-        store.finish_turn();
+        assert!(store.finish_turn());
 
         let outcome = store.undo_last_turns(1);
         let outcome = outcome.unwrap();
@@ -659,7 +661,7 @@ mod tests {
         let store = SnapshotStore::at(&workdir, &home).unwrap();
         store.checkpoint_turn("turn 1");
         fs::write(workdir.join("a.txt"), "v2\n").unwrap();
-        store.finish_turn();
+        assert!(store.finish_turn());
         fs::write(workdir.join("a.txt"), "user edit\n").unwrap();
 
         let outcome = store.undo_last_turns(1);

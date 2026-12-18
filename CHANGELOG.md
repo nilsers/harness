@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `SnapshotStore::finish_turn` now reports whether the end-of-turn commit was recorded; the undo tests assert it instead of silently tolerating a missing snapshot under load [#62ba55f]
+
 ### Added
 
 - Filtered tool output now saves a raw log and appends a `[full output: <path>]` line whenever a clean pass summary would be uninformative (cargo-test with no result line, clean rustc/pytest/go-test runs with no parseable summary), and cargo-test failures without structured failure blocks inline the full raw output instead of dropping it [#62ba55f]
