@@ -880,6 +880,7 @@ async fn run_indexers_summary(workdir: std::path::PathBuf) -> Result<String, Str
             indexer: None,
             timeout_secs: DEFAULT_INDEX_TIMEOUT_SECS,
             out: None,
+            incremental: false,
         },
     )
     .await

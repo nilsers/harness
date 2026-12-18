@@ -17,9 +17,9 @@ use anyhow::Result;
 
 pub use model::{
     CodeBackend, CodeStatus, CustomIndexerInfo, DefItem, DefResult, DefTarget, DetectedIndexerInfo,
-    FileOutline, ImplEntry, ImplsResult, LineSpan, OutlineItem, Provenance, RefFileGroup,
-    RefOccurrence, RefRoleFilter, RefsResult, RepoMap, RepoMapFile, SearchHit, SearchResult,
-    ShowSelector, SymbolKind, SymbolSlice, SyntaxCheckResult, SyntaxDiagnostic,
+    FileOutline, ImplEntry, ImplsResult, LineSpan, ManifestSummary, OutlineItem, Provenance,
+    RefFileGroup, RefOccurrence, RefRoleFilter, RefsResult, RepoMap, RepoMapFile, SearchHit,
+    SearchResult, ShowSelector, SymbolKind, SymbolSlice, SyntaxCheckResult, SyntaxDiagnostic,
 };
 pub use scip::{ScipLookup, ScipStatusInfo, ScipWorkspace};
 
@@ -209,6 +209,7 @@ impl CodeWorkspace {
                 command: indexer.command,
             })
             .collect();
+        let manifest = self.manifest_summary();
         CodeStatus {
             workdir: self.workdir.display().to_string(),
             treesitter_languages: treesitter::bundled_language_names()
@@ -219,6 +220,38 @@ impl CodeWorkspace {
             stale_documents,
             detected_indexers,
             custom_indexers,
+            manifest,
+        }
+    }
+
+    /// Load the source manifest for the workspace cache dir, if readable.
+    fn manifest_summary(&self) -> ManifestSummary {
+        let cache_dir = match scip::config::default_cache_dir(&self.workdir) {
+            Ok(dir) => dir,
+            Err(_) => {
+                return ManifestSummary {
+                    present: false,
+                    indexers: Vec::new(),
+                }
+            }
+        };
+        if !scip::manifest::manifest_path(&cache_dir).is_file() {
+            return ManifestSummary {
+                present: false,
+                indexers: Vec::new(),
+            };
+        }
+        let manifest = scip::manifest::load_manifest(&cache_dir);
+        ManifestSummary {
+            present: true,
+            indexers: manifest
+                .indexers
+                .into_iter()
+                .map(|(name, entry)| scip::IndexerManifestSummary {
+                    source_count: entry.sources.len(),
+                    name,
+                })
+                .collect(),
         }
     }
 }

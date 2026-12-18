@@ -43,6 +43,13 @@ pub enum ScipLookup<T> {
     NotIndexed,
 }
 
+/// Per-indexer summary from the source manifest.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct IndexerManifestSummary {
+    pub name: String,
+    pub source_count: usize,
+}
+
 /// Tool info for status output.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ScipIndexStatus {

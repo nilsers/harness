@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod config;
 pub mod indexer;
+pub mod manifest;
 pub mod model;
 pub mod proto;
 pub mod query;
@@ -19,8 +20,13 @@ pub use indexer::{
     custom_indexers, detect_indexers, run_indexers, CustomIndexer, DetectedIndexer,
     IndexRunOptions, IndexRunReport, IndexerRunOutcome, DEFAULT_INDEX_TIMEOUT_SECS,
 };
+pub use manifest::{
+    build_indexer_manifest, freshness_of, load_manifest, manifest_path, write_manifest, Freshness,
+    IndexerManifest, Manifest, ManifestSource, MANIFEST_FILE, MANIFEST_VERSION,
+    MAX_MANIFEST_SOURCES,
+};
 pub use model::{
     decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipMetadata, ScipOccurrence,
     ScipRange, ScipRelationship, ScipSymbolInfo, ScipSymbolKind, ScipToolInfo, SymbolRoles,
 };
-pub use query::{RoleFilter, ScipLookup, ScipStatusInfo, ScipWorkspace};
+pub use query::{IndexerManifestSummary, RoleFilter, ScipLookup, ScipStatusInfo, ScipWorkspace};

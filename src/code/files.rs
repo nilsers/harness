@@ -23,7 +23,7 @@ pub const MAX_WORKSPACE_FILES: usize = 20000;
 const GIT_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Directory names skipped by the fallback workspace walker.
-const SKIP_DIRS: &[&str] = &[
+pub const SKIP_DIRS: &[&str] = &[
     ".git",
     "target",
     "node_modules",

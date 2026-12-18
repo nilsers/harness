@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::scip::ScipStatusInfo;
+use super::scip::{IndexerManifestSummary, ScipStatusInfo};
 
 /// Where a result came from. Tree-sitter results are syntactic approximations;
 /// SCIP results are compiler-accurate and may be stale when sources changed.
@@ -183,6 +183,17 @@ pub struct CodeStatus {
     pub detected_indexers: Vec<DetectedIndexerInfo>,
     /// Custom indexers from `.harness/scip.json`.
     pub custom_indexers: Vec<CustomIndexerInfo>,
+    /// Source manifest state for incremental index runs.
+    pub manifest: ManifestSummary,
+}
+
+/// Source manifest state for one workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ManifestSummary {
+    /// True when a manifest file exists in the cache dir.
+    pub present: bool,
+    /// Per-indexer source tracking summaries.
+    pub indexers: Vec<IndexerManifestSummary>,
 }
 
 /// Summary of one detected built-in indexer.

@@ -1019,6 +1019,7 @@ pub async fn run_code_subcommand(
                 indexer: indexer.clone(),
                 timeout_secs: *timeout,
                 out: out.clone(),
+                incremental: false,
             };
             match crate::code::scip::indexer::run_indexers(workdir, opts).await {
                 Ok(report) => {

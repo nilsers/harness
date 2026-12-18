@@ -125,6 +125,15 @@ pub fn format_status(status: &CodeStatus) -> String {
             status.stale_documents.join(", ")
         ));
     }
+    if status.manifest.present {
+        out.push_str("source manifest: present\n");
+        for indexer in &status.manifest.indexers {
+            out.push_str(&format!(
+                "  {} ({} sources)\n",
+                indexer.name, indexer.source_count
+            ));
+        }
+    }
     if !status.detected_indexers.is_empty() {
         out.push_str("indexers:\n");
         for indexer in &status.detected_indexers {

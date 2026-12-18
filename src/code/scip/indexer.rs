@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use super::config::default_cache_dir;
+use super::manifest::{build_indexer_manifest, load_manifest, write_manifest, Manifest};
 use super::model::decode_index;
 use crate::tool::MAX_TIMEOUT_SECS;
 
@@ -198,6 +199,8 @@ pub struct IndexRunOptions {
     pub timeout_secs: u64,
     /// Explicit output file; defaults to the cache dir.
     pub out: Option<PathBuf>,
+    /// Skip indexers whose sources are unchanged per the source manifest.
+    pub incremental: bool,
 }
 
 /// Outcome of one indexer run.
@@ -218,6 +221,8 @@ pub struct IndexerRunOutcome {
 pub struct IndexRunReport {
     /// One outcome per resolved indexer.
     pub outcomes: Vec<IndexerRunOutcome>,
+    /// Whether this run refreshed the source manifest.
+    pub manifest_updated: bool,
     /// Indexers whose marker matched but binary is missing.
     pub missing: Vec<DetectedIndexer>,
 }
@@ -300,17 +305,61 @@ async fn run_indexer_command(
     Ok((status.code(), text))
 }
 
-/// Run one indexer invocation and atomically swap its output into place.
-async fn run_one(
+/// Refresh the source manifest entry for one indexer after a successful run.
+/// Only cache-dir outputs update the manifest; explicit `--out` runs leave
+/// the previous state untouched so freshness is not falsely claimed.
+fn refresh_manifest(
     workdir: &Path,
+    name: &str,
+    target: &Path,
+    cache_dir: Option<&Path>,
+    manifest: &mut Manifest,
+) {
+    let Some(cache_dir) = cache_dir else {
+        return;
+    };
+    let index_rel = match rel_to_cache_dir(target, cache_dir) {
+        Some(rel) => rel,
+        None => return,
+    };
+    let index = manifest.indexers.entry(name.to_string()).or_default();
+    index.index = Some(index_rel);
+    let extra_skips = match super::config::ScipConfig::load(workdir) {
+        Ok(config) => config.skip_dirs,
+        Err(_) => Vec::new(),
+    };
+    index.sources =
+        build_indexer_manifest(workdir, index.index.as_deref(), &extra_skips, None).sources;
+}
+
+/// Cache-dir-relative path of `target`, when it lives inside `cache_dir`.
+fn rel_to_cache_dir(target: &Path, cache_dir: &Path) -> Option<String> {
+    let rel = target.strip_prefix(cache_dir).ok()?;
+    let text = rel.to_string_lossy().replace('\\', "/");
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// One indexer invocation and the manifest bookkeeping it requires.
+struct RunContext<'a> {
+    workdir: &'a Path,
+    opts: &'a IndexRunOptions,
+    cache_dir: Option<&'a Path>,
+    manifest: &'a mut Manifest,
+}
+
+async fn run_one(
     name: &str,
     command: &str,
     args_template: &[String],
     cwd: Option<&str>,
-    opts: &IndexRunOptions,
+    ctx: &mut RunContext<'_>,
 ) -> IndexerRunOutcome {
     let language = name;
-    let (target, tmp) = match resolve_output(workdir, opts.out.as_deref(), language) {
+    let (target, tmp) = match resolve_output(ctx.workdir, ctx.opts.out.as_deref(), language) {
         Ok(pair) => pair,
         Err(err) => {
             return IndexerRunOutcome {
@@ -325,14 +374,14 @@ async fn run_one(
         .iter()
         .map(|arg| {
             arg.replace("{out}", &tmp.to_string_lossy())
-                .replace("{workdir}", &workdir.to_string_lossy())
+                .replace("{workdir}", &ctx.workdir.to_string_lossy())
         })
         .collect();
     let run_cwd = match cwd {
-        Some(rel) if !rel.is_empty() => workdir.join(rel),
-        _ => workdir.to_path_buf(),
+        Some(rel) if !rel.is_empty() => ctx.workdir.join(rel),
+        _ => ctx.workdir.to_path_buf(),
     };
-    let result = run_indexer_command(command, &args, &run_cwd, opts.timeout_secs).await;
+    let result = run_indexer_command(command, &args, &run_cwd, ctx.opts.timeout_secs).await;
     let (exit_code, _text) = match result {
         Ok(pair) => pair,
         Err(err) => {
@@ -365,7 +414,10 @@ async fn run_one(
                 name: name.to_string(),
                 success: false,
                 output: None,
-                message: Some(format!("indexer produced no readable output: {err}")),
+                message: Some(format!(
+                    "indexer produced no readable output at {}: {err}",
+                    tmp.display()
+                )),
             };
         }
     };
@@ -387,6 +439,7 @@ async fn run_one(
             message: Some(format!("failed to move index into place: {err}")),
         };
     }
+    refresh_manifest(ctx.workdir, name, &target, ctx.cache_dir, ctx.manifest);
     IndexerRunOutcome {
         name: name.to_string(),
         success: true,
@@ -400,6 +453,12 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
     let detected = detect_indexers(workdir);
     let custom = custom_indexers(workdir);
     let mut report = IndexRunReport::default();
+
+    let cache_dir = default_cache_dir(workdir).ok();
+    let mut manifest = match &cache_dir {
+        Some(dir) => load_manifest(dir),
+        None => Manifest::new(),
+    };
 
     let filter = opts.indexer.as_deref();
     for indexer in &detected {
@@ -415,15 +474,13 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
             continue;
         }
         let args: Vec<String> = indexer.args.iter().map(|arg| (*arg).to_string()).collect();
-        let outcome = run_one(
+        let mut ctx = RunContext {
             workdir,
-            indexer.language,
-            indexer.binary,
-            &args,
-            None,
-            &opts,
-        )
-        .await;
+            opts: &opts,
+            cache_dir: cache_dir.as_deref(),
+            manifest: &mut manifest,
+        };
+        let outcome = run_one(indexer.language, indexer.binary, &args, None, &mut ctx).await;
         report.outcomes.push(outcome);
     }
 
@@ -439,16 +496,27 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
         if !args.iter().any(|arg| arg.contains("{out}")) {
             args.push("{out}".to_string());
         }
-        let outcome = run_one(
+        let mut ctx = RunContext {
             workdir,
+            opts: &opts,
+            cache_dir: cache_dir.as_deref(),
+            manifest: &mut manifest,
+        };
+        let outcome = run_one(
             &custom.name,
             &custom.command,
             &args,
             custom.cwd.as_deref(),
-            &opts,
+            &mut ctx,
         )
         .await;
         report.outcomes.push(outcome);
+    }
+
+    if report.outcomes.iter().any(|outcome| outcome.success) {
+        if let Some(dir) = &cache_dir {
+            report.manifest_updated = write_manifest(dir, &manifest);
+        }
     }
 
     Ok(report)

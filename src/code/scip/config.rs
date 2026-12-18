@@ -18,6 +18,8 @@ pub struct ScipConfig {
     pub indexes: Vec<ScipIndexEntry>,
     /// Indexer specifications (Phase 6).
     pub indexers: Vec<ScipIndexerSpec>,
+    /// Extra directory names the source manifest walk skips.
+    pub skip_dirs: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for ScipConfig {
@@ -35,6 +37,8 @@ impl<'de> Deserialize<'de> for ScipConfig {
             indexes: Vec<ScipIndexEntry>,
             #[serde(default)]
             indexers: Vec<ScipIndexerSpec>,
+            #[serde(default)]
+            skip_dirs: Vec<String>,
         }
         let raw = Raw::deserialize(deserializer)?;
         Ok(Self {
@@ -42,6 +46,7 @@ impl<'de> Deserialize<'de> for ScipConfig {
             auto_index: raw.auto_index,
             indexes: raw.indexes,
             indexers: raw.indexers,
+            skip_dirs: raw.skip_dirs,
         })
     }
 }
@@ -57,6 +62,7 @@ impl Default for ScipConfig {
             auto_index: false,
             indexes: Vec::new(),
             indexers: Vec::new(),
+            skip_dirs: Vec::new(),
         }
     }
 }
@@ -67,11 +73,12 @@ impl Serialize for ScipConfig {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("ScipConfig", 4)?;
+        let mut state = serializer.serialize_struct("ScipConfig", 5)?;
         state.serialize_field("enabled", &self.enabled)?;
         state.serialize_field("auto_index", &self.auto_index)?;
         state.serialize_field("indexes", &self.indexes)?;
         state.serialize_field("indexers", &self.indexers)?;
+        state.serialize_field("skip_dirs", &self.skip_dirs)?;
         state.end()
     }
 }

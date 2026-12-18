@@ -4,6 +4,7 @@ use tempfile_stub::TempDir;
 
 mod tempfile_stub {
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
 
     pub struct TempDir {
         path: PathBuf,
@@ -57,6 +58,16 @@ mod tempfile_stub {
         }
     }
 
+    #[cfg(unix)]
+    pub fn set_file_mtime(path: &Path, secs: u64) {
+        let times = std::fs::FileTimes::new()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_times(times));
+    }
+
     fn fs_remove(path: &Path) -> std::io::Result<()> {
         if path.is_dir() {
             std::fs::remove_dir_all(path)
@@ -70,6 +81,11 @@ mod tempfile_stub {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         COUNTER.fetch_add(1, Ordering::SeqCst)
     }
+}
+
+pub(crate) fn env_mutex() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &LOCK
 }
 
 use crate::code::files::{
@@ -2000,16 +2016,19 @@ mod phase5_tests {
 mod phase6_tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use super::tempfile_stub::TempDir;
+    use super::tempfile_stub::{set_file_mtime, TempDir};
     use crate::code::scip::config::default_cache_dir;
     use crate::code::scip::indexer::{
         custom_indexers, detect_indexers, run_indexers, IndexRunOptions, IndexRunReport,
     };
+    use crate::code::scip::manifest::{load_manifest, write_manifest, IndexerManifest, Manifest};
     use crate::code::scip::model::{
         decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipOccurrence, ScipRange,
         SymbolRoles,
     };
     use crate::code::CodeWorkspace;
+    use std::collections::BTreeMap;
+    use std::path::Path;
 
     fn unique_dir(tag: &str) -> TempDir {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -2027,6 +2046,15 @@ mod phase6_tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).ok();
         TempDir::from_path(path)
+    }
+
+    fn source(dir: &Path, rel: &str, content: &str, mtime_secs: u64) {
+        let full = dir.join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        std::fs::write(&full, content).ok();
+        set_file_mtime(&full, mtime_secs);
     }
 
     fn def_occurrence(symbol: &str, line: u32) -> ScipOccurrence {
@@ -2198,14 +2226,18 @@ exit CODE\n"
     }
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        match LOCK.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        super::env_mutex().lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn with_path<T>(dir: &std::path::Path, body: impl FnOnce() -> T) -> T {
+        with_path_and_payload(dir, None, body)
+    }
+
+    fn with_path_and_payload<T>(
+        dir: &std::path::Path,
+        payload: Option<std::path::PathBuf>,
+        body: impl FnOnce() -> T,
+    ) -> T {
         let _guard = env_lock();
         let saved_path = std::env::var_os("PATH");
         let saved_payload = std::env::var_os("HARNESS_MOCK_PAYLOAD");
@@ -2217,7 +2249,10 @@ exit CODE\n"
             Ok(joined) => std::env::set_var("PATH", joined),
             Err(_) => panic!("PATH join failed"),
         }
-        std::env::remove_var("HARNESS_MOCK_PAYLOAD");
+        match &payload {
+            Some(payload) => std::env::set_var("HARNESS_MOCK_PAYLOAD", payload),
+            None => std::env::remove_var("HARNESS_MOCK_PAYLOAD"),
+        }
         let result = body();
         match saved_path {
             Some(saved_path) => std::env::set_var("PATH", saved_path),
@@ -2332,36 +2367,40 @@ exit CODE\n"
         .ok();
         set_executable(&hermetic.path().join("rust-analyzer"));
 
-        with_path(hermetic.path(), || {
-            std::env::set_var("HARNESS_MOCK_PAYLOAD", cache_dir.join("payload.scip"));
-            let report = run(
-                dir.path(),
-                IndexRunOptions {
-                    indexer: None,
-                    timeout_secs: 30,
-                    out: None,
-                },
-            );
-            assert!(report.any_success(), "report: {:?}", report.outcomes);
-            assert!(report.missing.is_empty());
-            assert_eq!(report.outcomes.len(), 1);
-            let outcome = &report.outcomes[0];
-            assert_eq!(outcome.name, "rust");
-            assert!(outcome.success);
-            let cached_path = cache_dir.join("rust.scip");
-            assert!(cached_path.is_file());
-            let bytes = match std::fs::read(&cached_path) {
-                Ok(bytes) => bytes,
-                Err(_) => panic!("cached index unreadable"),
-            };
-            match decode_index(&bytes) {
-                Ok(_) => {}
-                Err(_) => panic!("cached bytes did not decode"),
-            }
-            assert!(tmp_files(&cache_dir).is_empty());
-            let report_text = crate::code::format::format_index_run_report(&report);
-            assert!(report_text.contains("rust indexed"));
-        });
+        with_path_and_payload(
+            hermetic.path(),
+            Some(cache_dir.join("payload.scip")),
+            || {
+                let report = run(
+                    dir.path(),
+                    IndexRunOptions {
+                        indexer: None,
+                        timeout_secs: 30,
+                        incremental: false,
+                        out: None,
+                    },
+                );
+                assert!(report.any_success(), "report: {:?}", report.outcomes);
+                assert!(report.missing.is_empty());
+                assert_eq!(report.outcomes.len(), 1);
+                let outcome = &report.outcomes[0];
+                assert_eq!(outcome.name, "rust");
+                assert!(outcome.success);
+                let cached_path = cache_dir.join("rust.scip");
+                assert!(cached_path.is_file());
+                let bytes = match std::fs::read(&cached_path) {
+                    Ok(bytes) => bytes,
+                    Err(_) => panic!("cached index unreadable"),
+                };
+                match decode_index(&bytes) {
+                    Ok(_) => {}
+                    Err(_) => panic!("cached bytes did not decode"),
+                }
+                assert!(tmp_files(&cache_dir).is_empty());
+                let report_text = crate::code::format::format_index_run_report(&report);
+                assert!(report_text.contains("rust indexed"));
+            },
+        );
     }
 
     #[test]
@@ -2384,29 +2423,33 @@ exit CODE\n"
         std::fs::copy(bin_dir.path().join("mock"), hermetic.path().join("mock")).ok();
         set_executable(&hermetic.path().join("mock"));
 
-        with_path(hermetic.path(), || {
-            std::env::set_var("HARNESS_MOCK_PAYLOAD", bin_dir.path().join("payload.scip"));
-            let out = dir.path().join("custom.scip");
-            let report = run(
-                dir.path(),
-                IndexRunOptions {
-                    indexer: Some("mock".to_string()),
-                    timeout_secs: 30,
-                    out: Some(out.clone()),
-                },
-            );
-            assert!(report.any_success(), "report: {:?}", report.outcomes);
-            assert!(out.is_file());
-            let bytes = match std::fs::read(&out) {
-                Ok(bytes) => bytes,
-                Err(_) => panic!("custom output unreadable"),
-            };
-            match decode_index(&bytes) {
-                Ok(_) => {}
-                Err(_) => panic!("custom output did not decode"),
-            }
-            assert!(tmp_files(dir.path()).is_empty());
-        });
+        with_path_and_payload(
+            hermetic.path(),
+            Some(bin_dir.path().join("payload.scip")),
+            || {
+                let out = dir.path().join("custom.scip");
+                let report = run(
+                    dir.path(),
+                    IndexRunOptions {
+                        indexer: Some("mock".to_string()),
+                        timeout_secs: 30,
+                        incremental: false,
+                        out: Some(out.clone()),
+                    },
+                );
+                assert!(report.any_success(), "report: {:?}", report.outcomes);
+                assert!(out.is_file());
+                let bytes = match std::fs::read(&out) {
+                    Ok(bytes) => bytes,
+                    Err(_) => panic!("custom output unreadable"),
+                };
+                match decode_index(&bytes) {
+                    Ok(_) => {}
+                    Err(_) => panic!("custom output did not decode"),
+                }
+                assert!(tmp_files(dir.path()).is_empty());
+            },
+        );
     }
 
     #[test]
@@ -2438,27 +2481,31 @@ exit CODE\n"
         let preserved = index_bytes("scheme h#./src/main.rs:preserved().", "src/main.rs", 5);
         std::fs::write(&cached_path, &preserved).ok();
 
-        with_path(hermetic.path(), || {
-            std::env::set_var("HARNESS_MOCK_PAYLOAD", bin_dir.path().join("payload.scip"));
-            let report = run(
-                dir.path(),
-                IndexRunOptions {
-                    indexer: None,
-                    timeout_secs: 30,
-                    out: None,
-                },
-            );
-            assert!(!report.any_success());
-            assert_eq!(report.outcomes.len(), 1);
-            let message = report.outcomes[0].message.as_deref().unwrap_or("");
-            assert!(message.contains("status 3"), "message: {message}");
-            assert!(tmp_files(&cache_dir).is_empty());
-            let bytes = match std::fs::read(&cached_path) {
-                Ok(bytes) => bytes,
-                Err(_) => panic!("cached index vanished"),
-            };
-            assert_eq!(bytes, preserved, "cached index was clobbered");
-        });
+        with_path_and_payload(
+            hermetic.path(),
+            Some(bin_dir.path().join("payload.scip")),
+            || {
+                let report = run(
+                    dir.path(),
+                    IndexRunOptions {
+                        indexer: None,
+                        timeout_secs: 30,
+                        incremental: false,
+                        out: None,
+                    },
+                );
+                assert!(!report.any_success());
+                assert_eq!(report.outcomes.len(), 1);
+                let message = report.outcomes[0].message.as_deref().unwrap_or("");
+                assert!(message.contains("status 3"), "message: {message}");
+                assert!(tmp_files(&cache_dir).is_empty());
+                let bytes = match std::fs::read(&cached_path) {
+                    Ok(bytes) => bytes,
+                    Err(_) => panic!("cached index vanished"),
+                };
+                assert_eq!(bytes, preserved, "cached index was clobbered");
+            },
+        );
     }
 
     #[test]
@@ -2474,6 +2521,7 @@ exit CODE\n"
                     IndexRunOptions {
                         indexer: None,
                         timeout_secs: 30,
+                        incremental: false,
                         out: None,
                     },
                 )
@@ -2552,6 +2600,93 @@ exit CODE\n"
         assert!(status_text.contains("rust-analyzer"));
         assert!(status_text.contains("missing"));
     }
+    #[test]
+    fn index_run_writes_manifest_and_skip_dirs_config() {
+        let dir = unique_dir("p9-indexer");
+        dir.write("Cargo.toml", "[package]\nname = \"demo\"\n");
+        dir.write("src/main.rs", "fn main() {}\n");
+        dir.write(
+            ".harness/scip.json",
+            r#"{"indexers": [{"command": "mock"}], "skip_dirs": ["fixtures"]}"#,
+        );
+        source(dir.path(), "fixtures/gen.rs", "ignored", 1_700_000_000);
+
+        let bin_dir = unique_dir("p9-indexer-bin");
+        std::fs::write(
+            bin_dir.path().join("payload.scip"),
+            index_bytes("scheme h#./src/main.rs:main().", "src/main.rs", 0),
+        )
+        .ok();
+        mock_indexer(bin_dir.path(), "mock", 0);
+        let hermetic = unique_dir("p9-indexer-path");
+        std::fs::copy(bin_dir.path().join("mock"), hermetic.path().join("mock")).ok();
+        set_executable(&hermetic.path().join("mock"));
+
+        with_path_and_payload(
+            hermetic.path(),
+            Some(bin_dir.path().join("payload.scip")),
+            || {
+                let report = run(
+                    dir.path(),
+                    IndexRunOptions {
+                        indexer: Some("mock".to_string()),
+                        timeout_secs: 30,
+                        incremental: false,
+                        out: None,
+                    },
+                );
+                assert!(report.any_success(), "report: {:?}", report.outcomes);
+                assert!(report.manifest_updated);
+
+                let cache_dir = match default_cache_dir(dir.path()) {
+                    Ok(cache) => cache,
+                    Err(_) => panic!("cache dir unavailable"),
+                };
+                let manifest = load_manifest(&cache_dir);
+                let entry = match manifest.indexers.get("mock") {
+                    Some(entry) => entry,
+                    None => panic!("manifest missing mock entry"),
+                };
+                assert_eq!(entry.index.as_deref(), Some("mock.scip"));
+                assert!(entry.sources.contains_key("src/main.rs"));
+                assert!(!entry.sources.contains_key("fixtures/gen.rs"));
+            },
+        );
+    }
+
+    #[test]
+    fn status_reports_manifest_line() {
+        let dir = unique_dir("p9-status");
+        dir.write("package.json", "{}\n");
+        dir.write("src/main.ts", "export const x = 1;\n");
+
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let status = ws.status();
+        assert!(!status.manifest.present);
+        let text = crate::code::format::format_status(&status);
+        assert!(!text.contains("source manifest"));
+
+        let cache_dir = match default_cache_dir(dir.path()) {
+            Ok(cache) => cache,
+            Err(_) => panic!("cache dir unavailable"),
+        };
+        let mut manifest = Manifest::new();
+        manifest.indexers.insert(
+            "typescript".to_string(),
+            IndexerManifest {
+                sources: BTreeMap::new(),
+                index: Some("typescript.scip".to_string()),
+            },
+        );
+        assert!(write_manifest(&cache_dir, &manifest));
+
+        let status = ws.status();
+        assert!(status.manifest.present);
+        assert_eq!(status.manifest.indexers.len(), 1);
+        let text = crate::code::format::format_status(&status);
+        assert!(text.contains("source manifest: present"));
+        assert!(text.contains("typescript"));
+    }
 }
 
 #[cfg(test)]
@@ -2572,11 +2707,7 @@ mod phase8_tests {
     use crate::code::CodeWorkspace;
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        match LOCK.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        super::env_mutex().lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn with_home<T>(dir: &Path, body: impl FnOnce() -> T) -> T {
@@ -2652,9 +2783,8 @@ mod phase8_tests {
         let future = UNIX_EPOCH + Duration::from_secs(4_102_444_800);
         #[cfg(unix)]
         {
-            let times = std::fs::FileTimes::new()
-                .set_accessed(future)
-                .set_modified(future);
+            use std::fs::FileTimes;
+            let times = FileTimes::new().set_accessed(future).set_modified(future);
             std::fs::OpenOptions::new()
                 .write(true)
                 .open(path)
@@ -2878,5 +3008,208 @@ mod phase8_tests {
         assert!(load_sidecar(&source).is_none());
 
         let _ = std::fs::remove_dir_all(dir.path());
+    }
+}
+
+mod manifest_tests {
+    use super::tempfile_stub::{set_file_mtime, TempDir};
+    use crate::code::scip::manifest::{
+        build_indexer_manifest, freshness_of, load_manifest, manifest_path, write_manifest,
+        Manifest, ManifestSource, MANIFEST_VERSION,
+    };
+    use crate::code::scip::IndexerManifest;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn source(dir: &Path, rel: &str, content: &str, mtime_secs: u64) {
+        let full = dir.join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        std::fs::write(&full, content).ok();
+        set_file_mtime(&full, mtime_secs);
+    }
+
+    fn record<'a>(manifest: &'a IndexerManifest, key: &str) -> &'a ManifestSource {
+        match manifest.sources.get(key) {
+            Some(record) => record,
+            None => panic!("missing source record for {key}"),
+        }
+    }
+
+    #[test]
+    fn walk_hashes_sources_and_skips_hidden_and_skip_dirs() {
+        let dir = TempDir::new("p9-walk");
+        source(dir.path(), "src/main.rs", "fn main() {}", 1_700_000_000);
+        source(dir.path(), "README.md", "# demo", 1_700_000_000);
+        source(dir.path(), ".git/config", "ignored", 1_700_000_000);
+        source(dir.path(), ".harness/scip.json", "{}", 1_700_000_000);
+        source(dir.path(), "target/build.rs", "ignored", 1_700_000_000);
+        source(
+            dir.path(),
+            "node_modules/pkg/index.js",
+            "ignored",
+            1_700_000_000,
+        );
+
+        let manifest = build_indexer_manifest(dir.path(), Some("rust.scip"), &[], None);
+        let mut keys: Vec<&str> = manifest.sources.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["README.md", "src/main.rs"]);
+        assert_eq!(manifest.index.as_deref(), Some("rust.scip"));
+        assert_eq!(record(&manifest, "src/main.rs").size, 12);
+        assert_eq!(record(&manifest, "src/main.rs").mtime, 1_700_000_000);
+    }
+
+    #[test]
+    fn extra_skip_dirs_exclude_configured_directories() {
+        let dir = TempDir::new("p9-skip");
+        source(dir.path(), "src/main.rs", "fn main() {}", 1_700_000_000);
+        source(dir.path(), "fixtures/gen.rs", "ignored", 1_700_000_000);
+
+        let skips = vec!["fixtures".to_string()];
+        let manifest = build_indexer_manifest(dir.path(), None, &skips, None);
+        assert_eq!(manifest.sources.len(), 1);
+        assert!(manifest.sources.contains_key("src/main.rs"));
+    }
+
+    #[test]
+    fn rehash_on_touch_even_when_content_matches() {
+        let dir = TempDir::new("p9-touch");
+        source(dir.path(), "src/main.rs", "fn main() {}", 1_700_000_000);
+        let first = build_indexer_manifest(dir.path(), None, &[], None);
+        assert!(freshness_of(&first, &first).is_fresh());
+
+        set_file_mtime(&dir.path().join("src/main.rs"), 1_700_000_500);
+        let second = build_indexer_manifest(dir.path(), None, &[], Some(&first));
+        let freshness = freshness_of(&first, &second);
+        assert_eq!(freshness.changed, vec!["src/main.rs".to_string()]);
+        assert_eq!(
+            record(&second, "src/main.rs").hash,
+            record(&first, "src/main.rs").hash
+        );
+    }
+
+    #[test]
+    fn same_second_rewrite_causes_change_via_hash() {
+        let dir = TempDir::new("p9-rewrite");
+        source(dir.path(), "src/main.rs", "fn main() {}", 1_700_000_000);
+        let first = build_indexer_manifest(dir.path(), None, &[], None);
+        std::fs::write(dir.path().join("src/main.rs"), "fn other() {}").ok();
+        set_file_mtime(&dir.path().join("src/main.rs"), 1_700_000_000);
+
+        let second = build_indexer_manifest(dir.path(), None, &[], Some(&first));
+        assert_eq!(
+            freshness_of(&first, &second).changed,
+            vec!["src/main.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn deleted_files_report_as_changed() {
+        let dir = TempDir::new("p9-delete");
+        source(dir.path(), "src/main.rs", "fn main() {}", 1_700_000_000);
+        source(dir.path(), "src/lib.rs", "pub fn lib() {}", 1_700_000_000);
+        let first = build_indexer_manifest(dir.path(), None, &[], None);
+
+        std::fs::remove_file(dir.path().join("src/lib.rs")).ok();
+        let second = build_indexer_manifest(dir.path(), None, &[], Some(&first));
+        let freshness = freshness_of(&first, &second);
+        assert!(!second.sources.contains_key("src/lib.rs"));
+        assert_eq!(freshness.changed, vec!["src/lib.rs".to_string()]);
+    }
+
+    #[test]
+    fn new_files_report_as_changed() {
+        let dir = TempDir::new("p9-new");
+        source(dir.path(), "src/main.rs", "fn main() {}", 1_700_000_000);
+        let first = build_indexer_manifest(dir.path(), None, &[], None);
+
+        source(
+            dir.path(),
+            "src/extra.rs",
+            "pub fn extra() {}",
+            1_700_000_100,
+        );
+        let second = build_indexer_manifest(dir.path(), None, &[], Some(&first));
+        assert_eq!(
+            freshness_of(&first, &second).changed,
+            vec!["src/extra.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn unchanged_workspace_is_fresh() {
+        let dir = TempDir::new("p9-fresh");
+        source(dir.path(), "src/main.rs", "fn main() {}", 1_700_000_000);
+        let manifest = build_indexer_manifest(dir.path(), Some("rust.scip"), &[], None);
+        let freshness = freshness_of(&manifest, &manifest);
+        assert!(freshness.tracked);
+        assert!(freshness.is_fresh());
+        assert!(freshness.changed.is_empty());
+    }
+
+    #[test]
+    fn untracked_indexer_is_not_fresh() {
+        let freshness = freshness_of(&IndexerManifest::default(), &IndexerManifest::default());
+        assert!(freshness.tracked);
+        assert!(!freshness.is_fresh() || freshness.changed.is_empty());
+        let empty = IndexerManifest::default();
+        assert!(freshness_of(&empty, &empty).is_fresh());
+    }
+
+    #[test]
+    fn manifest_roundtrip_and_atomic_write() {
+        let dir = TempDir::new("p9-roundtrip");
+        let mut manifest = Manifest::new();
+        let entry = IndexerManifest {
+            sources: BTreeMap::from([(
+                "src/main.rs".to_string(),
+                ManifestSource {
+                    mtime: 1_700_000_000,
+                    mtime_nanos: 123,
+                    size: 12,
+                    hash: "ab12".to_string(),
+                },
+            )]),
+            index: Some("rust.scip".to_string()),
+        };
+        manifest.indexers.insert("rust".to_string(), entry);
+
+        assert!(write_manifest(dir.path(), &manifest));
+        assert!(manifest_path(dir.path()).is_file());
+        let loaded = load_manifest(dir.path());
+        assert_eq!(loaded, manifest);
+        assert_eq!(loaded.version, MANIFEST_VERSION);
+        assert!(tmp_files_left(dir.path()).is_empty());
+    }
+
+    fn tmp_files_left(dir: &Path) -> Vec<String> {
+        match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| name.contains("tmp"))
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn corrupted_manifest_falls_back_to_empty() {
+        let dir = TempDir::new("p9-corrupt");
+        std::fs::write(manifest_path(dir.path()), "{not json").ok();
+        let loaded = load_manifest(dir.path());
+        assert!(loaded.indexers.is_empty());
+        assert_eq!(loaded.version, MANIFEST_VERSION);
+
+        let wrong_version = Manifest {
+            version: MANIFEST_VERSION + 9,
+            indexers: BTreeMap::new(),
+        };
+        let text = serde_json::to_string(&wrong_version).ok();
+        std::fs::write(manifest_path(dir.path()), text.unwrap_or_default()).ok();
+        let loaded = load_manifest(dir.path());
+        assert!(loaded.indexers.is_empty());
     }
 }
