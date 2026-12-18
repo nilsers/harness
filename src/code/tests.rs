@@ -84,8 +84,7 @@ mod tempfile_stub {
 }
 
 pub(crate) fn env_mutex() -> &'static std::sync::Mutex<()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    &LOCK
+    crate::tool::env_mutex()
 }
 
 use crate::code::files::{
@@ -2217,7 +2216,8 @@ exit CODE\n"
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|err| panic!("chmod {} failed: {err}", path.display()));
         }
         #[cfg(not(unix))]
         {

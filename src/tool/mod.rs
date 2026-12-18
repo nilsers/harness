@@ -6,6 +6,18 @@ pub(super) mod subprocess;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) fn env_mutex() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &LOCK
+}
+
+#[cfg(test)]
+pub(crate) fn async_env_mutex() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &LOCK
+}
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

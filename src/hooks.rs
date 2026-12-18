@@ -283,6 +283,16 @@ fn home_dir() -> PathBuf {
 mod tests {
     use super::*;
 
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("harness-hook-{tag}-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn normalize_specs_clamps_timeout_and_drops_invalid() {
         let value = serde_json::json!([
@@ -310,9 +320,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocking_pre_bash_hook_can_refuse() {
-        let tmp = std::env::temp_dir().join(format!("harness-hook-{}-refuse", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = tmp_dir("refuse");
         let script = tmp.join("check.sh");
         std::fs::write(
             &script,
@@ -338,9 +346,7 @@ mod tests {
 
     #[tokio::test]
     async fn observational_hooks_never_fail_turns() {
-        let tmp = std::env::temp_dir().join(format!("harness-hook-{}-observe", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = tmp_dir("observe");
         let script = tmp.join("log.sh");
         std::fs::write(&script, "#!/bin/sh\ncat > /dev/null\nexit 7\n").unwrap();
         let registry = HookRegistry {

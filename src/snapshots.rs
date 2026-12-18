@@ -619,8 +619,14 @@ mod tests {
 
     fn tmp_root(tag: &str) -> PathBuf {
         let n = TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir =
-            std::env::temp_dir().join(format!("harness-snap-{tag}-{}-{n}", std::process::id()));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "harness-snap-{tag}-{}-{nanos}-{n}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("proj")).unwrap();
         fs::create_dir_all(dir.join("home")).unwrap();
@@ -690,7 +696,9 @@ mod tests {
         fs::write(workdir.join("a.txt"), "v2\n").unwrap();
 
         let checkpoint = store.checkpoints().last().cloned().expect("checkpoint");
-        let diff = store.diff_since(&checkpoint.commit, None).unwrap();
+        let diff = store
+            .diff_since(&checkpoint.commit, None)
+            .unwrap_or_else(|err| panic!("diff_since failed: {err}"));
         assert!(diff.changes.iter().any(|c| c.path == "a.txt"));
         assert!(diff.patch.contains("v2"));
 

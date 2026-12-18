@@ -58,6 +58,7 @@ pub async fn execute_bash(
     timeout_secs: u64,
     max_output_bytes: usize,
 ) -> Result<ToolOutput> {
+    let _env_guard = super::async_env_mutex().lock().await;
     run_subprocess(RunRequest {
         program: "bash",
         args: &["-c", command],
@@ -78,6 +79,7 @@ pub async fn execute_code(
     timeout_secs: u64,
     max_output_bytes: usize,
 ) -> Result<ToolOutput> {
+    let _env_guard = super::async_env_mutex().lock().await;
     run_subprocess(RunRequest {
         program: "python3",
         args: &["-c", code],
