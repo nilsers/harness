@@ -1336,3 +1336,38 @@ async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
         "summary request must keep the full conversation prefix"
     );
 }
+
+#[tokio::test]
+async fn context_breakdown_buckets_system_tools_and_messages() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_1", "echo hi", 300),
+        text_response("Done.", 300),
+    ]));
+    let cfg = test_config();
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+
+    let (system, tools, history) = agent.context_breakdown();
+    assert!(system > 0, "system prompt must be bucketed");
+    assert!(tools > 0, "tool definitions must be bucketed");
+    assert_eq!(history, 0, "fresh history is just the system message");
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Run echo and report", &tx).await;
+    let _ = drain_events(&mut rx);
+
+    let (system2, tools2, history2) = agent.context_breakdown();
+    assert_eq!(system2, system);
+    assert_eq!(tools2, tools);
+    assert!(
+        history2 > 0,
+        "turn messages must land in the history bucket"
+    );
+    let estimated = super::compaction::estimate_messages_tokens(agent.messages())
+        + super::compaction::estimate_tools_tokens(&agent.current_tool_definitions);
+    assert_eq!(
+        system2 + tools2 + history2,
+        estimated,
+        "buckets must sum to the full context estimate"
+    );
+}

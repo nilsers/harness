@@ -360,14 +360,23 @@ pub(super) async fn stats_cmd<C: LlmClient + 'static>(
         app.transcript.len()
     };
     let used = app.active_context_tokens();
+    let breakdown = if active_task.is_none() {
+        agent.lock().await.context_breakdown()
+    } else {
+        (0, 0, 0)
+    };
     let stats = format!(
         "Messages in context: {msg_count}\n\
          Context window: {} / {} tokens (source: {}, auto-compact at {})\n\
+         Context breakdown (est.) — system: {}, tools: {}, messages: {}\n\
          Last turn usage — prompt: {}, completion: {}, total: {}",
         format_compact_tokens(used),
         format_compact_tokens(app.context_window),
         app.context_source,
         format_compact_tokens(app.compact_tokens),
+        format_compact_tokens(breakdown.0),
+        format_compact_tokens(breakdown.1),
+        format_compact_tokens(breakdown.2),
         app.prompt_tokens,
         app.completion_tokens,
         app.total_tokens

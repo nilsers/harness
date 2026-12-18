@@ -378,6 +378,17 @@ impl<C: LlmClient> Agent<C> {
         &self.system_prompt
     }
 
+    pub fn context_breakdown(&self) -> (u64, u64, u64) {
+        let system = self
+            .messages
+            .first()
+            .filter(|m| m.role == "system")
+            .map_or(0, compaction::estimate_message_tokens);
+        let tools = estimate_tools_tokens(&self.current_tool_definitions);
+        let history = compaction::estimate_messages_tokens(&self.messages) - system;
+        (system, tools, history)
+    }
+
     pub fn load_messages(&mut self, messages: Vec<Message>) {
         self.python.reset();
         if messages.is_empty() {
