@@ -1520,7 +1520,7 @@ fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
         "/tmp/test".to_string(),
         false,
         ExecutionMode::Auto,
-        Theme::Ansi,
+        Theme::Dark,
     );
     app.icon_mode = crate::markdown::IconMode::Unicode;
     app.transcript.push(TranscriptItem::Assistant(
@@ -1529,7 +1529,10 @@ fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
     app.search.active = true;
     app.search.query = " ".to_string();
 
-    let palette = Palette::ansi();
+    let palette = Palette::dark();
+    assert_ne!(palette.heading_bg[0], Color::Reset);
+    assert_ne!(palette.inline_code_bg, Color::Reset);
+    assert_ne!(palette.code_bg, Color::Reset);
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
     terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
 
@@ -1547,18 +1550,66 @@ fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
         "inline code pill inside heading should keep inline_code_bg"
     );
 
-    // Row 2 is the labeled rust code top cap: `█` cells must keep Color::Reset bg
-    let cap_x = (0..60u16)
-        .find(|&x| buf[(x, 2)].symbol() == "█")
-        .expect("expected █ full-block cap on row 2");
-    assert_eq!(
-        buf[(cap_x, 2)].bg,
-        Color::Reset,
-        "full-block cap should not be clobbered by extend_band_backgrounds"
+    // Row 2 is the labeled rust code header: shaded with code_bg without `█` glyphs
+    assert_eq!(buf[(59, 2)].bg, palette.code_bg);
+    assert!(
+        (0..60u16).all(|x| buf[(x, 2)].symbol() != "█"),
+        "labeled code header should use code_bg spaces instead of █ glyphs"
     );
 
     // Row 3 is the code line: trailing cells extend full width with code_bg
     assert_eq!(buf[(59, 3)].bg, palette.code_bg);
+
+    // Row 4 is the bottom half-block cap: `▀` cells must keep Color::Reset bg and code_bg fg
+    let Some(cap_x) = (0..60u16).find(|&x| buf[(x, 4)].symbol() == "▀") else {
+        panic!("expected ▀ half-block bottom cap on row 4");
+    };
+    assert_eq!(buf[(cap_x, 4)].fg, palette.code_bg);
+    assert_eq!(
+        buf[(cap_x, 4)].bg,
+        Color::Reset,
+        "half-block cap should not be clobbered by extend_band_backgrounds"
+    );
+}
+
+#[test]
+fn headings_extend_full_width_for_dark_and_light_even_with_block_glyphs() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let palette = theme.palette();
+        let mut app = App::new(
+            "gpt-4o".to_string(),
+            "/tmp/test".to_string(),
+            false,
+            ExecutionMode::Auto,
+            theme,
+        );
+        app.icon_mode = crate::markdown::IconMode::Nerd;
+        app.transcript.push(TranscriptItem::Assistant(
+            "# H1 █ block\n## Last 8 releases (v1.8.0 → v1.1.0)\n### H3\n#### H4\n##### H5\n###### H6"
+                .to_string(),
+        ));
+
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(64, 16)) else {
+            panic!("failed to create test terminal");
+        };
+        if let Err(err) = terminal.draw(|f| render(f, &mut app, &palette)) {
+            panic!("failed to draw terminal: {err}");
+        }
+        let buf = terminal.backend().buffer();
+        for level in 0..6u16 {
+            let y = 1 + level;
+            let expected_bg = palette.heading_bg[level as usize];
+            assert_ne!(expected_bg, Color::Reset);
+            for x in 0..64u16 {
+                assert_eq!(
+                    buf[(x, y)].bg,
+                    expected_bg,
+                    "theme={theme} heading level {} cell ({x}, {y}) missing heading_bg",
+                    level + 1
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1600,7 +1651,7 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
         "/tmp/test".to_string(),
         false,
         ExecutionMode::Auto,
-        Theme::Ansi,
+        Theme::Dark,
     );
     app.icon_mode = crate::markdown::IconMode::Unicode;
     let skill = crate::skills::SkillSpec {
@@ -1617,7 +1668,8 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
     sel.view = crate::tui::SkillModalView::Detail { scroll: 0 };
     app.skill_selection = Some(sel);
 
-    let palette = Palette::ansi();
+    let palette = Palette::dark();
+    assert_ne!(palette.heading_bg[0], Color::Reset);
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
     let view = buffer_to_string(&terminal);

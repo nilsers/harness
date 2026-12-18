@@ -13,22 +13,26 @@ fn line_text(line: &Line<'_>) -> String {
 
 #[test]
 fn renders_headings_h1_through_h6_and_setext_with_icons_and_bands() {
-    let palette = Palette::ansi();
+    let palette = Palette::dark();
     let md =
         "# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n\nSetext One\n===\n\nSetext Two\n---";
 
     let nerd = render_markdown(md, 80, &palette, IconMode::Nerd);
+    assert_ne!(palette.heading_bg[0], ratatui::style::Color::Reset);
     assert_eq!(line_text(&nerd[0]), " 󰲡 H1");
     assert_eq!(nerd[0].style.bg, Some(palette.heading_bg[0]));
     assert_eq!(nerd[0].spans[2].style.fg, Some(palette.heading_fg[0]));
+    assert_eq!(nerd[0].spans[2].style.bg, Some(palette.heading_bg[0]));
     assert!(nerd[0].spans[2].style.add_modifier.contains(Modifier::BOLD));
 
     assert_eq!(line_text(&nerd[1]), "  󰲣 H2");
+    assert_ne!(palette.heading_bg[1], ratatui::style::Color::Reset);
     assert_eq!(nerd[1].style.bg, Some(palette.heading_bg[1]));
     assert_eq!(line_text(&nerd[2]), "   󰲥 H3");
     assert_eq!(line_text(&nerd[3]), "    󰲧 H4");
     assert_eq!(line_text(&nerd[4]), "     󰲩 H5");
     assert_eq!(line_text(&nerd[5]), "      󰲫 H6");
+    assert_ne!(palette.heading_bg[5], ratatui::style::Color::Reset);
     assert_eq!(nerd[5].style.bg, Some(palette.heading_bg[5]));
 
     assert_eq!(line_text(&nerd[7]), " 󰲡 Setext One");
@@ -36,15 +40,15 @@ fn renders_headings_h1_through_h6_and_setext_with_icons_and_bands() {
     assert_eq!(line_text(&nerd[9]), "  󰲣 Setext Two");
     assert_eq!(nerd[9].style.bg, Some(palette.heading_bg[1]));
 
-    let uni = render_markdown(
-        "# Main\n## Sub\n###### Six",
-        80,
-        &palette,
-        IconMode::Unicode,
-    );
+    let light = Palette::light();
+    let uni = render_markdown("# Main\n## Sub\n###### Six", 80, &light, IconMode::Unicode);
+    assert_ne!(light.heading_bg[0], ratatui::style::Color::Reset);
     assert_eq!(line_text(&uni[0]), " ◈ Main");
+    assert_eq!(uni[0].style.bg, Some(light.heading_bg[0]));
     assert_eq!(line_text(&uni[1]), "  ◆ Sub");
+    assert_eq!(uni[1].style.bg, Some(light.heading_bg[1]));
     assert_eq!(line_text(&uni[2]), "      · Six");
+    assert_eq!(uni[2].style.bg, Some(light.heading_bg[5]));
 }
 
 #[test]
@@ -111,13 +115,18 @@ fn preserves_snake_case_identifiers() {
 
 #[test]
 fn renders_shaded_code_blocks_with_thin_caps_nested_fences_and_empty_lines() {
-    let palette = Palette::ansi();
-    let md = "````markdown\n```rust\nlet x = 1;\n```\n\n````\n~~~python\nprint('hi')\n~~~";
+    let palette = Palette::dark();
+    assert_ne!(palette.code_bg, ratatui::style::Color::Reset);
+    let md = "````markdown\n```rust\nlet x = 1;\n```\n\n````\n~~~python\nprint('hi')\n~~~\n\n```\nplain\n```";
     let lines = render_markdown(md, 40, &palette, IconMode::Nerd);
 
     // First block: 4-backtick fence containing 3-backtick inner fence and an empty line
-    assert!(line_text(&lines[0]).starts_with("   markdown █"));
+    assert!(line_text(&lines[0]).starts_with("   markdown "));
+    assert!(!line_text(&lines[0]).contains('█'));
     assert_eq!(lines[0].width(), 40);
+    assert_eq!(lines[0].style.bg, Some(palette.code_bg));
+    assert_eq!(lines[0].spans[0].style.bg, Some(palette.code_bg));
+    assert_eq!(lines[0].spans[1].style.bg, Some(palette.code_bg));
     assert_eq!(line_text(&lines[1]), "  ```rust");
     assert_eq!(lines[1].style.bg, Some(palette.code_bg));
     assert_eq!(line_text(&lines[2]), "  let x = 1;");
@@ -133,15 +142,48 @@ fn renders_shaded_code_blocks_with_thin_caps_nested_fences_and_empty_lines() {
     }
 
     // Second block: ~~~python
-    assert!(line_text(&lines[6]).starts_with("   python █"));
+    assert!(line_text(&lines[6]).starts_with("   python "));
+    assert_eq!(lines[6].style.bg, Some(palette.code_bg));
     assert_eq!(line_text(&lines[7]), "  print('hi')");
     assert_eq!(line_text(&lines[8]), "▀".repeat(40));
+
+    // Third block: unlabeled fence uses half-block top/bottom caps
+    assert_eq!(line_text(&lines[10]), "▄".repeat(40));
+    assert_eq!(lines[10].spans[0].style.fg, Some(palette.code_bg));
+    assert_eq!(line_text(&lines[11]), "  plain");
+    assert_eq!(line_text(&lines[12]), "▀".repeat(40));
 
     // Unclosed streaming block omits bottom cap
     let streaming = render_markdown("```rust\nlet a = 1;", 30, &palette, IconMode::Unicode);
     assert_eq!(streaming.len(), 2);
-    assert!(line_text(&streaming[0]).starts_with("  rust █"));
+    assert!(line_text(&streaming[0]).starts_with("  rust "));
+    assert_eq!(streaming[0].style.bg, Some(palette.code_bg));
     assert_eq!(line_text(&streaming[1]), "  let a = 1;");
+}
+
+#[test]
+fn ansi_theme_code_blocks_use_dim_rules_instead_of_solid_blocks() {
+    let palette = Palette::ansi();
+    let md = "```sh\ngit status\n```\n\n```\nplain\n```";
+    let lines = render_markdown(md, 40, &palette, IconMode::Nerd);
+
+    assert!(line_text(&lines[0]).starts_with("   sh ─"));
+    assert_eq!(lines[0].width(), 40);
+    assert!(lines[0].spans[1].style.add_modifier.contains(Modifier::DIM));
+    assert_eq!(lines[0].spans[1].style.fg, None);
+    assert_eq!(lines[1].style.bg, None);
+    assert_eq!(line_text(&lines[2]), "─".repeat(40));
+    assert!(lines[2].spans[0].style.add_modifier.contains(Modifier::DIM));
+    assert_eq!(line_text(&lines[4]), "─".repeat(40));
+    assert_eq!(line_text(&lines[6]), "─".repeat(40));
+
+    for line in &lines {
+        let txt = line_text(line);
+        assert!(
+            !txt.contains('█') && !txt.contains('▄') && !txt.contains('▀'),
+            "ansi code block should not emit solid block caps: {txt:?}"
+        );
+    }
 }
 
 #[test]
@@ -373,7 +415,8 @@ fn differentiates_header_and_body_table_border_highlights() {
 
 #[test]
 fn highlights_diff_and_rust_code_blocks_on_code_bg() {
-    let palette = Palette::ansi();
+    let palette = Palette::dark();
+    assert_ne!(palette.code_bg, ratatui::style::Color::Reset);
     let md = "```diff\n@@ -1,2 +1,2 @@\n-old line\n+new line\n```\n\n```rust\nfn main() {\n    let s = \"hi\"; // comment\n}\n```";
     let lines = render_markdown(md, 80, &palette, IconMode::Nerd);
 
@@ -393,7 +436,9 @@ fn highlights_diff_and_rust_code_blocks_on_code_bg() {
         find_span("@@ -1,2 +1,2 @@").unwrap().style.fg,
         Some(palette.cyan)
     );
-    assert_eq!(find_span("fn").unwrap().style.fg, Some(palette.magenta));
+    let fn_span = find_span("fn").unwrap();
+    assert_eq!(fn_span.style.fg, Some(palette.magenta));
+    assert_eq!(fn_span.style.bg, Some(palette.code_bg));
     assert_eq!(find_span("\"hi\"").unwrap().style.fg, Some(palette.green));
     assert_eq!(
         find_span("// comment").unwrap().style.fg,
@@ -417,14 +462,16 @@ fn link_parser_does_not_swallow_preceding_brackets_or_embed_osc8() {
 
 #[test]
 fn renders_language_info_after_language_token_on_header_line() {
-    let palette = Palette::ansi();
+    let palette = Palette::dark();
     let lines = render_markdown(
         "```rust,no_run title=\"main.rs\"\nfn main() {}",
         60,
         &palette,
         IconMode::Unicode,
     );
-    assert!(line_text(&lines[0]).starts_with("  rust,no_run title=\"main.rs\" █"));
+    assert!(line_text(&lines[0]).starts_with("  rust,no_run title=\"main.rs\" "));
+    assert_eq!(lines[0].width(), 60);
+    assert_eq!(lines[0].style.bg, Some(palette.code_bg));
 }
 
 #[test]

@@ -178,7 +178,7 @@ pub(super) fn extend_band_backgrounds(buf: &mut Buffer, area: Rect, palette: &Pa
         for x in area.x..area.x + area.width {
             let cell = &buf[(x, y)];
             let sym = cell.symbol();
-            if sym == "▄" || sym == "▀" {
+            if (sym == "▄" || sym == "▀") && cell.fg == palette.code_bg {
                 is_cap_row = true;
                 break;
             }

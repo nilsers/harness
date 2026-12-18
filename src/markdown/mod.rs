@@ -278,13 +278,22 @@ fn flush_code_block(
     icons: IconMode,
 ) {
     let full_width = (width as usize).max(1);
-    let cap_style = Style::default().fg(palette.code_bg);
-    let code_bg_style = Style::default().bg(palette.code_bg);
-    let disable_bg = classify_lang(lang) == LangKind::Diff;
+    let has_code_bg = palette.code_bg != Color::Reset;
+    let code_bg_style = if has_code_bg {
+        Style::default().bg(palette.code_bg)
+    } else {
+        Style::default()
+    };
+    let disable_bg = !has_code_bg || classify_lang(lang) == LangKind::Diff;
     let bg_style = if disable_bg {
         Style::default()
     } else {
         code_bg_style
+    };
+    let cap_style = if has_code_bg {
+        Style::default().fg(palette.code_bg)
+    } else {
+        Style::default().add_modifier(Modifier::DIM)
     };
 
     if !lang.is_empty() {
@@ -294,24 +303,30 @@ fn flush_code_block(
         } else {
             format!("  {icon}{lang} {lang_info} ")
         };
-        let badge_span = Span::styled(
-            header_text,
-            Style::default()
-                .fg(lang_badge_color(lang, palette))
-                .bg(palette.code_bg)
-                .add_modifier(Modifier::BOLD),
-        );
+        let mut badge_style = Style::default()
+            .fg(lang_badge_color(lang, palette))
+            .add_modifier(Modifier::BOLD);
+        if has_code_bg {
+            badge_style = badge_style.bg(palette.code_bg);
+        }
+        let badge_span = Span::styled(header_text, badge_style);
         let badge_w = badge_span.width();
         let mut top_spans = vec![badge_span];
         if full_width > badge_w {
-            top_spans.push(Span::styled(
-                "█".repeat(full_width - badge_w),
-                Style::default().fg(palette.code_bg),
-            ));
+            if has_code_bg {
+                top_spans.push(Span::styled(
+                    " ".repeat(full_width - badge_w),
+                    code_bg_style,
+                ));
+            } else {
+                top_spans.push(Span::styled("─".repeat(full_width - badge_w), cap_style));
+            }
         }
-        lines.push(Line::from(top_spans));
+        lines.push(Line::from(top_spans).style(code_bg_style));
+    } else if has_code_bg {
+        lines.push(Line::from(Span::styled("▄".repeat(full_width), cap_style)));
     } else {
-        lines.push(Line::from(Span::styled("█".repeat(full_width), cap_style)));
+        lines.push(Line::from(Span::styled("─".repeat(full_width), cap_style)));
     }
 
     let lang_kind = classify_lang(lang);
@@ -331,7 +346,11 @@ fn flush_code_block(
     }
 
     if closed {
-        lines.push(Line::from(Span::styled("▀".repeat(full_width), cap_style)));
+        let bottom_char = if has_code_bg { "▀" } else { "─" };
+        lines.push(Line::from(Span::styled(
+            bottom_char.repeat(full_width),
+            cap_style,
+        )));
     }
 }
 
