@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Job tests no longer flake under load: the spawn/kill test shell ignores TERM so a group-kill race cannot settle the job before the assertion, and the wait test uses a longer-lived job [#3a03083]
 - Progress-update prompt section now starts the body on its own line; the heading no longer runs into the first sentence [#5936cb4]
 - SCIP name matching now strips descriptor suffixes (`(...)` and trailing `#`) that rust-analyzer emits on type symbols, so bare-name `def`/`refs` lookups resolve via SCIP instead of falling back to Tree-sitter [#957af4c]
 
