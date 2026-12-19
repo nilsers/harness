@@ -8,6 +8,7 @@ mod pairing;
 pub mod progress;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod turn;
 
 use std::collections::BTreeMap;
