@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Snapshot git commands retry once on transient spawn or timeout failures, and checkpoint failures are logged to the debug log instead of silently dropping the checkpoint [PENDING] (tests green)
+- Snapshot git commands retry once on transient spawn or timeout failures, and checkpoint failures are logged to the debug log instead of silently dropping the checkpoint [3034b95] (tests green)
 
 ## [1.17.0] – 2026-12-19
 
