@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Base prompt gains an Engineering Rules section: prove it works against the real artifact, fix root causes, attack the premise, test behavior not implementation, sequence verifiable units, redesign from first principles [30cefae]
 - AGENTS.md gains Working Rules: never block on the human, explain the number, boundary discipline, separate before serializing [30cefae]
 - New `verify` project component runs the full `./scripts/check.sh` gate; AGENTS.md now requires each repo to document build, run, and the key proof predicate [84c9a7d]
+- CHANGELOG convention now requires each entry to name the check that proves it; `scripts/check.sh` gained a `changelog` stage that fails on uncommitted CHANGELOG edits [9e15fd1]
+- UNSLOP output style rules added to AGENTS.md for commit messages and changelog entries [fc20248]
+- `--goal` runs now instruct the agent to keep a work trail and print it at the end of headless runs [9e15fd1] (tests green)
 - Add TODO-pstack-adoption.md tracking the pstack principles adoption checklist [30cefae]
 
 ## [1.16.0] – 2026-12-19
