@@ -18,19 +18,19 @@ search_pattern() {
 
 # Directories that may depend on the terminal UI stack (ratatui/crossterm).
 # Everything else must stay UI-independent so it stays testable without a terminal.
-UI_DIRS="src/tui src/ui src/markdown src/theme.rs src/osc.rs src/herdr src/main.rs src/headless.rs src/browser.rs"
+UI_DIRS="src/tui src/ui src/markdown src/theme.rs src/osc.rs src/herdr src/main.rs src/headless/** src/browser.rs"
 
 echo "check-rules: verifying non-UI modules are independent of ratatui/crossterm ..."
 if search_pattern '\b(ratatui|crossterm)\b' src --glob '!src/tui/**' --glob '!src/ui/**' --glob '!src/markdown/**' \
   --glob '!src/theme.rs' --glob '!src/osc.rs' --glob '!src/herdr/**' --glob '!src/main.rs' \
-  --glob '!src/headless.rs' --glob '!src/browser.rs' --glob '!src/lib.rs'; then
+  --glob '!src/headless/**' --glob '!src/browser.rs' --glob '!src/lib.rs'; then
   echo "ERROR: Modules outside the UI layer (tui, ui, markdown, theme, osc, herdr, main, headless, browser) must not depend on ratatui or crossterm."
   FAILED=1
 fi
 
 echo "check-rules: verifying non-UI modules do not print to stdout/stderr ..."
 if search_pattern '\b(println!|print!|eprintln!|eprint!)' src \
-  --glob '!src/tui/**' --glob '!src/ui/**' --glob '!src/main.rs' --glob '!src/headless.rs' \
+  --glob '!src/tui/**' --glob '!src/ui/**' --glob '!src/main.rs' --glob '!src/headless/**' \
   --glob '!**/tests.rs' --glob '!tests.rs' --glob '!src/lib.rs'; then
   echo "ERROR: Non-UI modules must not print to stdout/stderr. The TUI owns the terminal."
   FAILED=1
