@@ -21,7 +21,7 @@ use super::super::oauth::{run_oauth_sign_in, CredentialStore, SignInOptions, Tru
 use super::super::stdio::truncate_utf8_prefix;
 use super::super::stdio::{
     abort_stdio_connection, format_error_with_stderr, read_loop, stderr_loop,
-    stdio_send_notification, stdio_send_request, StderrTail, StdioConnection,
+    stdio_send_notification, stdio_send_request, ProgressTokens, StderrTail, StdioConnection,
     STDIO_MCP_PROTOCOL_VERSION,
 };
 use super::super::stdio::{CLIENT_INFO_NAME, MAX_TOOLS_LIST_PAGES};
@@ -381,6 +381,8 @@ impl McpServer {
             Arc::clone(&self.stderr_tail),
         ));
         let pending_map = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let progress_tokens: ProgressTokens =
+            Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
         let reader_done = tokio::spawn(read_loop(
             name.clone(),
             stdout,
@@ -388,6 +390,7 @@ impl McpServer {
             Arc::clone(&self.alive),
             Arc::clone(&self.health),
             Arc::clone(&self.stderr_tail),
+            Arc::clone(&progress_tokens),
         ));
 
         let mut conn = StdioConnection {
@@ -398,6 +401,7 @@ impl McpServer {
             stderr_done,
             reaper,
             pending: pending_map,
+            progress_tokens,
             next_id: 1,
         };
 

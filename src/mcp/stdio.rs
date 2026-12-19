@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 
 use super::types::{RpcError, ServerHealth};
 use crate::debug_log;
+use crate::mcp::client::metadata::modern_params_for;
 
 pub(crate) const STDIO_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub(crate) const CLIENT_INFO_NAME: &str = "harness";
@@ -26,6 +27,9 @@ pub(crate) struct PendingRequest {
 
 pub(crate) type PendingMap =
     std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, PendingRequest>>>;
+
+pub(crate) type ProgressTokens =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
 pub(crate) type StderrTail = std::sync::Arc<std::sync::Mutex<VecDeque<String>>>;
 
 pub(crate) struct StdioConnection {
@@ -37,6 +41,7 @@ pub(crate) struct StdioConnection {
     pub(crate) stderr_done: tokio::task::JoinHandle<()>,
     pub(crate) reaper: tokio::task::JoinHandle<()>,
     pub(crate) pending: PendingMap,
+    pub(crate) progress_tokens: ProgressTokens,
     pub(crate) next_id: u64,
 }
 pub(crate) async fn stderr_loop(name: String, stderr: ChildStderr, tail: StderrTail) {
@@ -84,6 +89,7 @@ pub(crate) async fn read_loop(
     alive: Arc<AtomicBool>,
     health: Arc<std::sync::Mutex<ServerHealth>>,
     stderr_tail: StderrTail,
+    progress_tokens: ProgressTokens,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     let mut disconnect_reason = "connection closed by server".to_string();
@@ -96,6 +102,11 @@ pub(crate) async fn read_loop(
                 match serde_json::from_str::<Value>(&line) {
                     Ok(msg) => {
                         let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+                            if msg.get("method").and_then(Value::as_str)
+                                == Some("notifications/progress")
+                            {
+                                log_progress_notification(&name, &msg, &progress_tokens);
+                            }
                             continue;
                         };
                         let Ok(guard) = pending.lock() else { continue };
@@ -148,6 +159,52 @@ pub(crate) async fn read_loop(
     }
 }
 
+fn log_progress_notification(server: &str, msg: &Value, progress_tokens: &ProgressTokens) {
+    let params = msg.get("params");
+    let token = params
+        .and_then(|p| p.get("progressToken"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let known = token.is_empty()
+        || progress_tokens
+            .lock()
+            .map(|guard| guard.contains(token))
+            .unwrap_or(false);
+    if !known {
+        debug_log::log(
+            "mcp.progress",
+            &format!("server={server} unknown progressToken {token:?}"),
+        );
+        return;
+    }
+    let progress = params
+        .and_then(|p| p.get("progress"))
+        .and_then(Value::as_f64);
+    let total = params.and_then(|p| p.get("total")).and_then(Value::as_f64);
+    let message = params
+        .and_then(|p| p.get("message"))
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty());
+    let pct = match (progress, total) {
+        (Some(p), Some(t)) if t > 0.0 => format!(" {:.0}%", p / t * 100.0),
+        _ => String::new(),
+    };
+    debug_log::log(
+        "mcp.progress",
+        &format!(
+            "server={server} token={token} progress={} total={}{}{}",
+            progress
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            total
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            pct,
+            message.map(|m| format!(" {m}")).unwrap_or_default()
+        ),
+    );
+}
+
 pub(crate) fn parse_jsonrpc_envelope(msg: &Value) -> std::result::Result<Value, RpcError> {
     if let Some(err) = msg.get("error") {
         Err(RpcError::Protocol {
@@ -188,18 +245,22 @@ pub(crate) async fn abort_stdio_connection(mut conn: StdioConnection) {
 pub(crate) async fn stdio_send_request(
     conn: &mut StdioConnection,
     method: &str,
-    params: Value,
+    mut params: Value,
     timeout: Duration,
 ) -> std::result::Result<Value, RpcError> {
-    let params = if conn.modern {
-        crate::mcp::client::metadata::modern_params(
-            conn.protocol_version
-                .as_deref()
-                .unwrap_or(crate::mcp::client::metadata::MODERN_PROTOCOL_VERSION),
-            params,
-        )
+    let progress_token = if conn.modern {
+        let version = conn
+            .protocol_version
+            .as_deref()
+            .unwrap_or(crate::mcp::client::metadata::MODERN_PROTOCOL_VERSION);
+        let token = format!("harness-{}", conn.next_id);
+        if let Ok(mut guard) = conn.progress_tokens.lock() {
+            guard.insert(token.clone());
+        }
+        params = modern_params_for(version, params, Some(token.clone()));
+        Some(token)
     } else {
-        params
+        None
     };
     let id = conn.next_id;
     conn.next_id += 1;
@@ -233,7 +294,7 @@ pub(crate) async fn stdio_send_request(
     }
     let _ = conn.stdin.flush().await;
 
-    match tokio::time::timeout(timeout, rx).await {
+    let result = match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(res)) => res,
         Ok(Err(_)) => {
             if let Ok(mut guard) = conn.pending.lock() {
@@ -252,7 +313,13 @@ pub(crate) async fn stdio_send_request(
                 timeout.as_secs()
             )))
         }
+    };
+    if let Some(token) = progress_token {
+        if let Ok(mut guard) = conn.progress_tokens.lock() {
+            guard.remove(&token);
+        }
     }
+    result
 }
 
 pub(crate) async fn stdio_send_notification(

@@ -12,6 +12,7 @@ pub(crate) const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
 pub(crate) const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 pub(crate) const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 pub(crate) const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+pub(crate) const META_PROGRESS_TOKEN: &str = "io.modelcontextprotocol/progressToken";
 
 pub(crate) const MODERN_UNSUPPORTED_VERSION: i64 = -32022;
 pub(crate) const MODERN_HEADER_MISMATCH: i64 = -32020;
@@ -29,14 +30,28 @@ pub(crate) fn modern_meta(version: &str) -> Value {
 }
 
 pub(crate) fn modern_params(version: &str, extra: Value) -> Value {
+    modern_params_for(version, extra, None)
+}
+
+pub(crate) fn modern_params_for(
+    version: &str,
+    extra: Value,
+    progress_token: Option<String>,
+) -> Value {
+    let mut meta = modern_meta(version);
+    if let Some(token) = progress_token {
+        if let Value::Object(map) = &mut meta {
+            map.insert(META_PROGRESS_TOKEN.to_string(), Value::String(token));
+        }
+    }
     match extra {
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
-            out.insert("_meta".to_string(), modern_meta(version));
+            out.insert("_meta".to_string(), meta);
             out.extend(map);
             Value::Object(out)
         }
-        _ => json!({"_meta": modern_meta(version)}),
+        _ => json!({"_meta": meta}),
     }
 }
 

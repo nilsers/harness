@@ -489,7 +489,12 @@ for line in sys.stdin:
         resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "mrtr", "description": "MRTR tool", "inputSchema": {"type": "object", "properties": {}}}]}}
     elif method == "tools/call":
         mode = params.get("arguments", {}).get("mode", "complete")
-        if mode != "forever" and "inputResponses" in params:
+        if mode == "slow":
+            token = (params.get("_meta") or {}).get("io.modelcontextprotocol/progressToken")
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": 1, "total": 2}}) + "\n")
+            sys.stdout.flush()
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "done:slow"}], "isError": False}}
+        elif mode != "forever" and "inputResponses" in params:
             resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "res:" + json.dumps(params["inputResponses"], sort_keys=True)}], "isError": False}}
         elif mode in ("formmode", "url"):
             req = {"message": "Give value", "requestedSchema": {"type": "object"}} if mode == "formmode" else {"url": "https://example.com/consent"}
@@ -702,5 +707,30 @@ async fn mrtr_unknown_resulttype_deprecated_request_and_round_cap() {
         err.to_string().contains("too many MRTR rounds from server"),
         "got: {err}"
     );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn progress_notification_does_not_break_response_routing() {
+    let manager = modern_server().await;
+    let log_path =
+        std::env::temp_dir().join(format!("harness_progress_test_{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log_path);
+    let _ = crate::debug_log::enable(Some(log_path.clone()));
+    let result = manager
+        .call("mcp_modern_srv_mrtr", json!({"mode": "slow"}), None)
+        .await;
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => panic!("slow call must succeed: {e}"),
+    };
+    assert_eq!(result.text, "done:slow");
+    crate::debug_log::disable();
+    let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(
+        log_text.contains("mcp.progress") && log_text.contains("50%"),
+        "progress notification must be logged with percent, got: {log_text}"
+    );
+    let _ = std::fs::remove_file(&log_path);
     manager.shutdown().await;
 }
