@@ -1,8 +1,8 @@
 //! Slash commands for session management and input history.
 
+use super::super::events::ActiveTask;
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::llm::LlmClient;
@@ -27,7 +27,7 @@ pub(super) fn copy_cmd(app: &mut App, rest: &str) {
 pub(super) async fn resume_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     let rest = rest.trim();
@@ -81,7 +81,7 @@ pub(super) async fn resume_cmd<C: LlmClient + 'static>(
 pub(super) async fn new_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     if active_task.is_some() {
         app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
@@ -112,7 +112,7 @@ pub(super) async fn new_cmd<C: LlmClient + 'static>(
 pub(super) async fn rename_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     if rest.is_empty() {
@@ -138,7 +138,7 @@ pub(super) async fn rename_cmd<C: LlmClient + 'static>(
 pub(super) async fn clear_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     if active_task.is_some() {
         app.show_toast("Wait for current turn to finish", ToastLevel::Warning);

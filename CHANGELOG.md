@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `!` prefix runs a local shell command in the TUI; successful output is injected into the agent's context (blocked while busy or in Plan Mode) [#TBD]
+
 ## [1.14.0] – 2026-12-18
 
 ### Added

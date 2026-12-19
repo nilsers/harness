@@ -1064,6 +1064,7 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                 extra_path_dirs: agent.components.extra_path_dirs().to_vec(),
                 chunk_tx: Some(chunk_tx),
                 jobs_dir: Some(agent.jobs.jobs_dir()),
+                kill_process_group_on_drop: false,
             };
             let res = execute_bash_with_options(payload, &agent.workdir, opts).await;
             let _ = fwd_task.await;

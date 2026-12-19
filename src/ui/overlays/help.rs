@@ -31,6 +31,10 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Input",
         &[
             ("Enter", "Send message (queues while busy)"),
+            (
+                "!cmd",
+                "Run a local shell command; output is injected into context",
+            ),
             ("Ctrl+J / Shift+Enter", "Insert newline in input"),
             ("/", "Browse slash commands (Tab completes)"),
             (

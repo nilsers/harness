@@ -1,9 +1,9 @@
 //! Slash-command and @-mention completion key handling.
 
+use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
@@ -18,7 +18,7 @@ pub(super) async fn handle_completion_keys<C: LlmClient + 'static>(
     key: KeyEvent,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) -> bool {
     let slash_matches = if app.rename_mode.is_none() {
         matching_slash_commands(&app.input)

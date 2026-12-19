@@ -1,9 +1,9 @@
 //! Key handling for open picker modals: effort, model, session, sidebar, skill, upgrade.
 
+use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
@@ -20,7 +20,7 @@ pub(super) async fn handle_picker_keys<C: LlmClient + 'static>(
     key: KeyEvent,
     agent: &Arc<Mutex<Agent<C>>>,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) -> bool {
     if app.effort_selection.is_some() {
         if let Some(chosen_effort) = handle_effort_picker_key(&mut app.effort_selection, key) {

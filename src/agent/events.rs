@@ -93,4 +93,10 @@ pub enum AgentEvent {
         result: std::result::Result<String, String>,
     },
     Error(String),
+    UserShellDone {
+        command: String,
+        output: ToolOutput,
+        success: bool,
+        duration_ms: u64,
+    },
 }

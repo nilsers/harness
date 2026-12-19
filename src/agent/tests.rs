@@ -1371,3 +1371,24 @@ async fn context_breakdown_buckets_system_tools_and_messages() {
         "buckets must sum to the full context estimate"
     );
 }
+
+#[test]
+fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
+    use crate::config::Config;
+    use clap::Parser;
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let mut agent = Agent::new(
+        Arc::new(MockLlmClient::new(vec![])),
+        &cfg,
+        SharedExecutionMode::new(ExecutionMode::Auto),
+    );
+    agent.inject_user_context("$ echo hi\nexit_code: 0\n--- stdout ---\nhi\n".to_string());
+    let last = agent.messages().last().unwrap();
+    assert_eq!(last.role, "user");
+    assert!(last.content.as_deref().unwrap().contains("$ echo hi"));
+    assert!(agent.context_tokens() > 0);
+    let snap = agent.messages_snapshot();
+    let guard = snap.read().unwrap();
+    assert_eq!(guard.len(), agent.messages().len());
+    assert_eq!(guard.last().unwrap().role, "user");
+}

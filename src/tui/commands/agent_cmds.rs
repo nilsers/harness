@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{run_goal, run_turn, Agent, AgentEvent, ExecutionMode};
 use crate::config::ReasoningEffort;
@@ -11,6 +10,7 @@ use crate::session::TranscriptItem;
 use crate::ui::format_compact_tokens;
 use crate::upgrade::fetch_latest_version;
 
+use super::super::events::ActiveTask;
 use super::super::state::{AgentStatus, App, EffortSelection, ToastLevel};
 use super::{apply_model_switch_to_app, parse_context_tokens_arg};
 
@@ -18,7 +18,7 @@ pub(super) async fn plan_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     let rest = rest.trim();
@@ -60,7 +60,7 @@ pub(super) async fn plan_cmd<C: LlmClient + 'static>(
             let mut guard = agent_clone.lock().await;
             run_turn(&mut *guard, &task, &tx_clone).await;
         });
-        *active_task = Some(handle);
+        *active_task = Some(ActiveTask::Turn { handle });
     }
 }
 
@@ -68,7 +68,7 @@ pub(super) async fn execute_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     if app.mode != ExecutionMode::Plan {
@@ -110,14 +110,14 @@ pub(super) async fn execute_cmd<C: LlmClient + 'static>(
         let mut guard = agent_clone.lock().await;
         run_turn(&mut *guard, &prompt, &tx_clone).await;
     });
-    *active_task = Some(handle);
+    *active_task = Some(ActiveTask::Turn { handle });
 }
 
 pub(super) async fn goal_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     if rest.is_empty() {
@@ -172,13 +172,13 @@ pub(super) async fn goal_cmd<C: LlmClient + 'static>(
         )
         .await;
     });
-    *active_task = Some(handle);
+    *active_task = Some(ActiveTask::Turn { handle });
 }
 
 pub(super) async fn model_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     if active_task.is_some() {
@@ -210,7 +210,7 @@ pub(super) async fn model_cmd<C: LlmClient + 'static>(
 pub(super) async fn context_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     let arg = rest.trim();
@@ -291,7 +291,7 @@ pub(super) async fn context_cmd<C: LlmClient + 'static>(
 pub(super) async fn effort_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     let target = rest.trim().to_ascii_lowercase();
@@ -327,7 +327,7 @@ pub(super) async fn compact_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     if active_task.is_some() {
         app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
@@ -346,13 +346,13 @@ pub(super) async fn compact_cmd<C: LlmClient + 'static>(
         }
         let _ = tx_clone.send(AgentEvent::TurnFinished);
     });
-    *active_task = Some(handle);
+    *active_task = Some(ActiveTask::Turn { handle });
 }
 
 pub(super) async fn stats_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     let msg_count = if active_task.is_none() {
         agent.lock().await.message_count()
@@ -388,7 +388,7 @@ pub(super) async fn stats_cmd<C: LlmClient + 'static>(
 pub(super) async fn upgrade_cmd(
     app: &mut App,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     if app.upgrade_rx.is_some() || app.upgrade_pending {
@@ -441,7 +441,7 @@ pub(super) async fn upgrade_cmd(
             }
             let _ = tx_clone.send(AgentEvent::TurnFinished);
         });
-        *active_task = Some(handle);
+        *active_task = Some(ActiveTask::Turn { handle });
     }
 }
 
@@ -449,7 +449,7 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
     app: &mut App,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
     if active_task.is_some() || !matches!(app.status, AgentStatus::Idle) {
@@ -535,5 +535,5 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
         let mut guard = agent_clone.lock().await;
         run_turn(&mut *guard, &llm_prompt, &tx_clone).await;
     });
-    *active_task = Some(handle);
+    *active_task = Some(ActiveTask::Turn { handle });
 }

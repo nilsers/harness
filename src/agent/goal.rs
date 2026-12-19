@@ -117,6 +117,7 @@ pub async fn run_goal<C: LlmClient>(
                             extra_path_dirs: agent.components.extra_path_dirs().to_vec(),
                             chunk_tx: None,
                             jobs_dir: None,
+                            kill_process_group_on_drop: false,
                         };
                         let verify_out = match crate::tool::execute_bash_with_options(
                             code,

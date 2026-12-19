@@ -1,9 +1,9 @@
 //! Main input-area key handling: chords, editing keys, history navigation.
 
+use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
@@ -11,14 +11,15 @@ use crate::llm::LlmClient;
 use super::super::clipboard::CopyTarget;
 use super::super::state::{AgentStatus, App, ScrollState, ToastLevel, VimMode};
 use super::modals::latest_collapsible_item;
-use super::{dispatch_user_prompt, refresh_mention};
+use super::{dispatch_user_prompt, dispatch_user_shell, refresh_mention};
+use crate::session::TranscriptItem;
 
 pub(super) async fn handle_main_key<C: LlmClient + 'static>(
     app: &mut App,
     key: KeyEvent,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     match key.code {
         KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -33,6 +34,28 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
             }
             app.cursor = 0;
             app.slash_selected = 0;
+            if let Some(rest) = input.trim().strip_prefix('!') {
+                let command = rest.trim().to_string();
+                if command.is_empty() {
+                    return;
+                }
+                if app.mode == crate::agent::ExecutionMode::Plan {
+                    app.show_toast(
+                        "Shell commands are blocked in Plan Mode",
+                        ToastLevel::Warning,
+                    );
+                    app.push_transcript(TranscriptItem::System(
+                        "Shell command blocked in Plan Mode".to_string(),
+                    ));
+                    return;
+                }
+                if active_task.is_some() || !matches!(app.status, AgentStatus::Idle) {
+                    app.show_toast("Wait for the current task to finish", ToastLevel::Warning);
+                    return;
+                }
+                dispatch_user_shell(app, command, agent, event_tx, active_task).await;
+                return;
+            }
             if active_task.is_some() || !matches!(app.status, AgentStatus::Idle) {
                 app.queued_messages.push_back(input);
                 return;

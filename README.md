@@ -98,6 +98,8 @@ Resume the most recent session:
 harness --continue
 ```
 
+In the TUI, prefix input with `!` to run a local shell command (e.g. `!git status`). Successful output is shown in the transcript and injected into the agent's context; failures are shown only. Blocked while busy or in Plan Mode.
+
 ## Code Intelligence
 
 `harness` ships with bundled Tree-sitter grammars, so code intelligence works with zero setup:

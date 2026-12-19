@@ -4,12 +4,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
 
 use super::super::state::{AgentStatus, App, ToastLevel};
+use super::ActiveTask;
 
 pub const ESC_DOUBLE_PRESS_WINDOW: Duration = Duration::from_millis(800);
 
@@ -18,7 +18,7 @@ pub(super) async fn handle_cancel_key<C: LlmClient + 'static>(
     key: KeyEvent,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     let is_ctrl_c = key.modifiers == KeyModifiers::CONTROL
         && key.code == KeyCode::Char('c')
@@ -58,20 +58,24 @@ pub(super) async fn handle_cancel_key<C: LlmClient + 'static>(
         }
     }
 
-    if let Some(handle) = active_task.take() {
-        handle.abort();
+    if let Some(task) = active_task.take() {
+        task.abort();
         app.set_status(AgentStatus::Idle);
         app.tool_started_at = None;
         app.reasoning_started_at = None;
         app.stream_started_at = None;
-        let agent_clone = Arc::clone(agent);
-        let tx_clone = event_tx.clone();
-        *active_task = Some(tokio::spawn(async move {
-            let mut guard = agent_clone.lock().await;
-            guard.repair_dangling_tool_calls();
-            let _ = tx_clone.send(AgentEvent::AssistantMessageDone);
-            let _ = tx_clone.send(AgentEvent::TurnFinished);
-        }));
+        if matches!(task, ActiveTask::Turn { .. }) {
+            let agent_clone = Arc::clone(agent);
+            let tx_clone = event_tx.clone();
+            *active_task = Some(ActiveTask::Turn {
+                handle: tokio::spawn(async move {
+                    let mut guard = agent_clone.lock().await;
+                    guard.repair_dangling_tool_calls();
+                    let _ = tx_clone.send(AgentEvent::AssistantMessageDone);
+                    let _ = tx_clone.send(AgentEvent::TurnFinished);
+                }),
+            });
+        }
     } else if !app.input.is_empty() {
         app.input.clear();
         app.cursor = 0;

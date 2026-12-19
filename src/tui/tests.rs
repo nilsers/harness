@@ -542,8 +542,8 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
     .await;
     assert!(app.input.is_empty());
     assert!(matches!(app.status, AgentStatus::Thinking));
-    if let Some(handle) = active_task.take() {
-        let _ = handle.await;
+    if let Some(task) = active_task.take() {
+        task.abort();
     }
 }
 
@@ -984,7 +984,7 @@ async fn double_esc_cancels_running_turn() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     });
-    let mut active_task = Some(handle);
+    let mut active_task = Some(super::events::ActiveTask::Turn { handle });
     app.set_status(super::state::AgentStatus::Thinking);
 
     // First Esc arms the double-press; the turn keeps running.
@@ -1060,7 +1060,7 @@ async fn stale_first_esc_does_not_cancel() {
     // A turn is running, so Esc arming applies; a stale first press re-arms
     // instead of cancelling.
     let handle = tokio::spawn(std::future::pending::<()>());
-    let mut active_task = Some(handle);
+    let mut active_task = Some(super::events::ActiveTask::Turn { handle });
 
     app.last_esc_at = Some(
         std::time::Instant::now()
@@ -1522,4 +1522,213 @@ fn job_finished_updates_badge_without_transcript_line() {
         "job completion should not add a transcript line, got: {:?}",
         app.transcript
     );
+}
+
+type BangSetup = (
+    App,
+    std::sync::Arc<tokio::sync::Mutex<Agent<MockLlmClient>>>,
+    tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
+);
+
+fn bang_test_setup(mode: ExecutionMode) -> BangSetup {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(mode);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    (app, agent, tx, rx)
+}
+
+fn type_enter(app: &mut App, text: &str) {
+    for ch in text.chars() {
+        app.insert_char(ch);
+    }
+}
+
+#[tokio::test]
+async fn bang_shell_success_injects_and_persists_transcript() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!echo hello-bang");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_some());
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ev,
+        AgentEvent::UserShellDone { success: true, .. }
+    ));
+    if let AgentEvent::UserShellDone {
+        command,
+        output,
+        success,
+        duration_ms,
+    } = ev
+    {
+        assert_eq!(command, "echo hello-bang");
+        assert!(success);
+        assert!(output.stdout.contains("hello-bang"));
+        assert!(
+            super::events::handle_user_shell_done(
+                &mut app,
+                command,
+                output,
+                success,
+                duration_ms,
+                &agent,
+                &mut active_task
+            )
+            .await
+        );
+    }
+    assert!(active_task.is_none());
+    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+    assert!(app.session_dirty);
+    assert!(app
+        .transcript
+        .iter()
+        .any(|i| matches!(i, TranscriptItem::User(s) if s == "!echo hello-bang")));
+    assert!(app.transcript.iter().any(
+        |i| matches!(i, TranscriptItem::ToolResult { command, .. } if command == "echo hello-bang")
+    ));
+    let msgs = agent.lock().await.messages().to_vec();
+    assert!(msgs
+        .last()
+        .unwrap()
+        .content
+        .as_deref()
+        .unwrap_or("")
+        .contains("$ echo hello-bang"));
+}
+
+#[tokio::test]
+async fn bang_shell_failure_transcript_only_no_injection() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!exit 3");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    if let AgentEvent::UserShellDone {
+        command,
+        output,
+        success,
+        duration_ms,
+    } = ev
+    {
+        assert!(!success);
+        assert_eq!(output.exit_code, Some(3));
+        super::events::handle_user_shell_done(
+            &mut app,
+            command,
+            output,
+            success,
+            duration_ms,
+            &agent,
+            &mut active_task,
+        )
+        .await;
+    }
+    assert!(active_task.is_none());
+    assert_eq!(agent.lock().await.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn bang_blocked_in_plan_mode_and_when_busy() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Plan);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!ls");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_none());
+    assert!(app.queued_messages.is_empty());
+    assert!(app
+        .transcript
+        .iter()
+        .any(|i| matches!(i, TranscriptItem::System(s) if s.contains("Plan Mode"))));
+
+    let (mut app2, agent2, tx2, _rx2) = bang_test_setup(ExecutionMode::Auto);
+    let handle = tokio::spawn(std::future::pending::<()>());
+    let mut active_task2 = Some(super::events::ActiveTask::Turn { handle });
+    type_enter(&mut app2, "!ls");
+    super::events::handle_key_event_for_test(
+        &mut app2,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent2,
+        &tx2,
+        &mut active_task2,
+    )
+    .await;
+    assert!(app2.queued_messages.is_empty());
+    assert!(app2.toast_stack.iter().any(|t| t.message.contains("Wait")));
+}
+
+#[tokio::test]
+async fn bang_cancel_mid_shell_aborts_without_turn_events() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!sleep 30");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_some());
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_none());
+    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+    // No UserShellDone / TurnFinished should arrive.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(agent.lock().await.messages().len(), 1);
 }

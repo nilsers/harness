@@ -1,9 +1,9 @@
 //! Key handling while renaming a session title in the input box.
 
+use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
@@ -17,7 +17,7 @@ pub(super) async fn handle_rename_keys<C: LlmClient + 'static>(
     key: KeyEvent,
     agent: &Arc<Mutex<Agent<C>>>,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) -> bool {
     if let Some(session_id) = app.rename_mode.clone() {
         match key.code {

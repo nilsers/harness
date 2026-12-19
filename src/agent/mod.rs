@@ -203,6 +203,24 @@ impl<C: LlmClient> Agent<C> {
         self.jobs.jobs_dir()
     }
 
+    pub fn workdir(&self) -> &PathBuf {
+        &self.workdir
+    }
+
+    pub fn default_timeout(&self) -> u64 {
+        self.default_timeout
+    }
+
+    pub fn extra_path_dirs(&self) -> Vec<PathBuf> {
+        self.components.extra_path_dirs().to_vec()
+    }
+
+    pub fn inject_user_context(&mut self, content: String) {
+        self.messages.push(Message::user(content));
+        self.recompute_context_tokens();
+        self.refresh_snapshot();
+    }
+
     pub(super) fn refresh_snapshot(&self) {
         if let Ok(mut guard) = self.snapshot.write() {
             *guard = Arc::new(self.messages.clone());

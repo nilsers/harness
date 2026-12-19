@@ -1,9 +1,9 @@
 //! Agent event handling and session loading.
 
+use super::ActiveTask;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent};
 use crate::llm::LlmClient;
@@ -18,7 +18,7 @@ use crate::agent::ExecutionMode;
 pub(crate) fn handle_agent_event(
     app: &mut App,
     ev: AgentEvent,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) -> bool {
     match ev {
         AgentEvent::Thinking => {
@@ -293,6 +293,29 @@ Press Enter or 'u' in the popup to upgrade.",
             active_task.take();
             return true;
         }
+        AgentEvent::UserShellDone {
+            command,
+            output,
+            success: _,
+            duration_ms,
+        } => {
+            // Fallback for callers without agent access (tests): transcript only.
+            // The main loop intercepts UserShellDone and injects on success.
+            active_task.take();
+            app.set_status(AgentStatus::Idle);
+            app.tool_started_at = None;
+            app.clear_live_tool_output();
+            app.push_transcript(TranscriptItem::ToolResult {
+                kind: ToolRoute::Builtin(ToolKind::Bash),
+                command,
+                output,
+                summary: None,
+                duration_ms: Some(duration_ms),
+            });
+            app.session_dirty = true;
+            app.mark_unread_if_manual();
+            return true;
+        }
         AgentEvent::Error(err) => {
             app.set_status(AgentStatus::Idle);
             app.tool_started_at = None;
@@ -358,4 +381,34 @@ fn notify_turn_finished(app: &mut App) {
             let _ = std::io::stdout().flush();
         }
     }
+}
+
+pub(crate) async fn handle_user_shell_done<C: LlmClient + 'static>(
+    app: &mut App,
+    command: String,
+    output: crate::tool::ToolOutput,
+    success: bool,
+    duration_ms: u64,
+    agent: &Arc<Mutex<Agent<C>>>,
+    active_task: &mut Option<ActiveTask>,
+) -> bool {
+    active_task.take();
+    app.set_status(AgentStatus::Idle);
+    app.tool_started_at = None;
+    app.clear_live_tool_output();
+    if success {
+        let content = format!("$ {command}\n{}", output.format_for_llm());
+        let mut guard = agent.lock().await;
+        guard.inject_user_context(content);
+    }
+    app.push_transcript(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command,
+        output,
+        summary: None,
+        duration_ms: Some(duration_ms),
+    });
+    app.session_dirty = true;
+    app.mark_unread_if_manual();
+    true
 }

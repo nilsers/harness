@@ -3,9 +3,22 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{run_turn, Agent, AgentEvent};
+use tokio::task::JoinHandle;
+
+pub(crate) enum ActiveTask {
+    Turn { handle: JoinHandle<()> },
+    Shell { handle: JoinHandle<()> },
+}
+
+impl ActiveTask {
+    pub(crate) fn abort(&self) {
+        match self {
+            ActiveTask::Turn { handle } | ActiveTask::Shell { handle } => handle.abort(),
+        }
+    }
+}
 use crate::llm::LlmClient;
 use crate::session::{build_session_title_prompt, TranscriptItem};
 
@@ -35,8 +48,8 @@ use rename::handle_rename_keys;
 use mouse::classify_click;
 use vim::handle_vim_normal_key;
 
-pub(crate) use agent::handle_agent_event;
 use agent::load_selected_session;
+pub(crate) use agent::{handle_agent_event, handle_user_shell_done};
 use modals::{
     handle_approval_key, handle_help_modal_key, handle_search_key, handle_system_prompt_modal_key,
 };
@@ -46,7 +59,7 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     input: String,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     if let Some(ref mut pending) = app.pending_mcp_auth {
         let trimmed = input.trim();
@@ -96,7 +109,74 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
         let mut guard = agent_clone.lock().await;
         run_turn(&mut *guard, &input, &tx_clone).await;
     });
-    *active_task = Some(handle);
+    *active_task = Some(ActiveTask::Turn { handle });
+}
+
+pub(super) async fn dispatch_user_shell<C: LlmClient + 'static>(
+    app: &mut App,
+    command: String,
+    agent: &Arc<Mutex<Agent<C>>>,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    active_task: &mut Option<ActiveTask>,
+) {
+    app.history.push(format!("!{command}"));
+    app.history_idx = None;
+    app.push_transcript(TranscriptItem::User(format!("!{command}")));
+    app.session_dirty = true;
+    app.scroll_to_bottom();
+    app.set_status(AgentStatus::Executing(
+        crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::Bash),
+        command.clone(),
+    ));
+    let (workdir, timeout_secs, max_output_bytes, extra_path_dirs, jobs_dir) = {
+        let guard = agent.lock().await;
+        (
+            guard.workdir().clone(),
+            guard.default_timeout(),
+            guard.budgets().max_output_bytes,
+            guard.extra_path_dirs(),
+            guard.jobs_dir(),
+        )
+    };
+    let tx_clone = event_tx.clone();
+    let handle = tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let result = crate::tool::execute_bash_with_options(
+            &command,
+            &workdir,
+            crate::tool::BashExecOptions {
+                timeout_secs,
+                max_output_bytes,
+                extra_path_dirs,
+                chunk_tx: None,
+                jobs_dir: Some(jobs_dir),
+                kill_process_group_on_drop: true,
+            },
+        )
+        .await;
+        let (output, success) = match result {
+            Ok(output) => {
+                let success = !output.timed_out && output.exit_code == Some(0);
+                (output, success)
+            }
+            Err(err) => (
+                crate::tool::ToolOutput {
+                    exit_code: None,
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: format!("{err:#}"),
+                },
+                false,
+            ),
+        };
+        let _ = tx_clone.send(AgentEvent::UserShellDone {
+            command,
+            output,
+            success,
+            duration_ms: started.elapsed().as_millis() as u64,
+        });
+    });
+    *active_task = Some(ActiveTask::Shell { handle });
 }
 
 fn looks_like_oauth_callback_paste(trimmed: &str) -> bool {
@@ -129,7 +209,7 @@ pub(super) async fn handle_key_event_for_test(
     key: crossterm::event::KeyEvent,
     agent: &Arc<Mutex<crate::agent::Agent<crate::tui::tests::MockLlmClient>>>,
     tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     handle_key_event(app, key, agent, tx, active_task).await;
 }
@@ -202,7 +282,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     key: KeyEvent,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     if key.modifiers == KeyModifiers::SUPER
         && key.code == KeyCode::Char('c')
@@ -310,7 +390,7 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
     app: &mut App,
     mouse: MouseEvent,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &Option<JoinHandle<()>>,
+    active_task: &Option<ActiveTask>,
 ) -> bool {
     match mouse.kind {
         MouseEventKind::ScrollUp => {

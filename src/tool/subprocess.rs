@@ -20,6 +20,7 @@ pub struct BashExecOptions {
     pub extra_path_dirs: Vec<PathBuf>,
     pub chunk_tx: Option<mpsc::UnboundedSender<String>>,
     pub jobs_dir: Option<PathBuf>,
+    pub kill_process_group_on_drop: bool,
 }
 
 struct RunRequest<'a> {
@@ -31,6 +32,7 @@ struct RunRequest<'a> {
     extra_path_dirs: &'a [PathBuf],
     chunk_tx: Option<mpsc::UnboundedSender<String>>,
     jobs_dir: Option<&'a Path>,
+    kill_process_group_on_drop: bool,
 }
 
 pub async fn execute_bash_with_options(
@@ -47,6 +49,7 @@ pub async fn execute_bash_with_options(
         extra_path_dirs: &opts.extra_path_dirs,
         chunk_tx: opts.chunk_tx,
         jobs_dir: opts.jobs_dir.as_deref(),
+        kill_process_group_on_drop: opts.kill_process_group_on_drop,
     })
     .await
 }
@@ -68,6 +71,7 @@ pub async fn execute_bash(
         extra_path_dirs: &[],
         chunk_tx: None,
         jobs_dir: None,
+        kill_process_group_on_drop: false,
     })
     .await
 }
@@ -89,6 +93,7 @@ pub async fn execute_code(
         extra_path_dirs: &[],
         chunk_tx: None,
         jobs_dir: None,
+        kill_process_group_on_drop: false,
     })
     .await
 }
@@ -115,6 +120,29 @@ pub(crate) async fn kill_process_group(child: &mut Child) {
     }
     let _ = child.kill().await;
     let _ = child.wait().await;
+}
+
+struct ProcessGroupKillGuard {
+    pid: Option<u32>,
+}
+
+impl ProcessGroupKillGuard {
+    fn disarm(&mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for ProcessGroupKillGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }
 
 struct SpillWriter {
@@ -289,6 +317,7 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
         extra_path_dirs,
         chunk_tx,
         jobs_dir,
+        kill_process_group_on_drop,
     } = req;
     let clamped_timeout = timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
 
@@ -328,6 +357,11 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Failed to spawn {program} in {}", workdir.display()))?;
+    let mut pg_guard = if kill_process_group_on_drop {
+        Some(ProcessGroupKillGuard { pid: child.id() })
+    } else {
+        None
+    };
 
     let stdout_pipe = child.stdout.take().expect("stdout piped");
     let stderr_pipe = child.stderr.take().expect("stderr piped");
@@ -348,6 +382,9 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
     let wait_result =
         tokio::time::timeout(Duration::from_secs(clamped_timeout), child.wait()).await;
 
+    if let Some(guard) = pg_guard.as_mut() {
+        guard.disarm();
+    }
     let (exit_code, timed_out) = match wait_result {
         Ok(status_res) => {
             let status = status_res.context("Failed waiting on child process")?;

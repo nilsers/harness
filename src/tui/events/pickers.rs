@@ -1,11 +1,11 @@
 //! Key handling for picker modals (effort, model, session, skill, upgrade)
 //! and session actions (resume, rename, delete).
 
+use super::ActiveTask;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
 
 use crate::agent::Agent;
 use crate::llm::LlmClient;
@@ -163,7 +163,7 @@ pub(super) async fn apply_session_picker_action<C: LlmClient + 'static>(
     app: &mut App,
     action: SessionPickerAction,
     agent: &Arc<Mutex<Agent<C>>>,
-    active_task: &Option<JoinHandle<()>>,
+    active_task: &Option<ActiveTask>,
     is_sidebar: bool,
 ) {
     match action {

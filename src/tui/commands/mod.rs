@@ -1,6 +1,6 @@
+use super::events::ActiveTask;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ModelSwitchOutcome};
 use crate::llm::LlmClient;
@@ -234,7 +234,7 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
     rest: &str,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<JoinHandle<()>>,
+    active_task: &mut Option<ActiveTask>,
 ) {
     let (cmd, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     let cmd = cmd.to_lowercase();

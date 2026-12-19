@@ -27,7 +27,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
-use tokio::task::JoinHandle;
 
 use crate::agent::{Agent, AgentEvent, ExecutionMode};
 use crate::debug_log;
@@ -47,7 +46,7 @@ use crate::ui;
 
 use events::{
     dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event,
-    maybe_generate_session_title,
+    maybe_generate_session_title, ActiveTask,
 };
 
 #[cfg(test)]
@@ -205,7 +204,7 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
 
     let agent = Arc::new(Mutex::new(agent));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
-    let mut active_task: Option<JoinHandle<()>> = None;
+    let mut active_task: Option<ActiveTask> = None;
 
     let mut auto_index = commands::misc_cmds::AutoIndexPolicy::new(
         opts.scip_auto_index,
@@ -264,8 +263,8 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
         }
 
         if app.should_quit {
-            if let Some(handle) = active_task.take() {
-                handle.abort();
+            if let Some(task) = active_task.take() {
+                task.abort();
             }
             break;
         }
@@ -360,9 +359,48 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                 }
             }
             Some(ev) = event_rx.recv() => {
-                let mut turn_finished = handle_agent_event(&mut app, ev, &mut active_task);
+                let mut turn_finished = match ev {
+                    crate::agent::AgentEvent::UserShellDone {
+                        command,
+                        output,
+                        success,
+                        duration_ms,
+                    } => {
+                        events::handle_user_shell_done(
+                            &mut app,
+                            command,
+                            output,
+                            success,
+                            duration_ms,
+                            &agent,
+                            &mut active_task,
+                        )
+                        .await
+                    }
+                    ev => handle_agent_event(&mut app, ev, &mut active_task),
+                };
                 for _ in 0..256 {
                     match event_rx.try_recv() {
+                        Ok(crate::agent::AgentEvent::UserShellDone {
+                            command,
+                            output,
+                            success,
+                            duration_ms,
+                        }) => {
+                            if events::handle_user_shell_done(
+                                &mut app,
+                                command,
+                                output,
+                                success,
+                                duration_ms,
+                                &agent,
+                                &mut active_task,
+                            )
+                            .await
+                            {
+                                turn_finished = true;
+                            }
+                        }
                         Ok(next_ev) => {
                             if handle_agent_event(&mut app, next_ev, &mut active_task) {
                                 turn_finished = true;
