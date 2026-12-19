@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Auto-apply summary-only filtering to `cargo nextest run`, `npm test`, and `npm run test`: output is hidden on success and kept in full on failure; `HARNESS_RAW=1` opts out [d0946ad] (tests green, `summary_only_filter_pass_hides_output_and_fail_keeps_full_output`, `command_filter_matching_and_raw_opt_out`)
+- Auto-apply summary-only filtering to `cargo nextest run`, `npm test`, and `npm run test`: output is hidden on success and kept in full on failure; `HARNESS_RAW=1` opts out [f6ea588] (tests green, `summary_only_filter_pass_hides_output_and_fail_keeps_full_output`, `command_filter_matching_and_raw_opt_out`)
 
 ## [1.18.0] – 2026-12-20
 
