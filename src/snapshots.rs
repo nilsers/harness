@@ -182,22 +182,25 @@ impl SnapshotStore {
     }
 
     fn git(&self, args: &[&str]) -> Result<String, String> {
-        let mut cmd = Command::new("git");
-        cmd.env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_OBJECT_DIRECTORY")
-            .env_remove("GIT_COMMON_DIR")
-            .env_remove("GIT_CONFIG_GLOBAL")
-            .env_remove("GIT_CONFIG_SYSTEM")
-            .env_remove("GIT_CONFIG_COUNT")
-            .env_remove("GIT_LFS_PATH");
-        cmd.arg("-C")
-            .arg(&self.workdir)
-            .arg("--git-dir")
-            .arg(&self.git_dir)
-            .args(args);
-        run_git_with_timeout(cmd, GIT_CMD_TIMEOUT)
+        let build = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_CONFIG_GLOBAL")
+                .env_remove("GIT_CONFIG_SYSTEM")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_LFS_PATH");
+            cmd.arg("-C")
+                .arg(&self.workdir)
+                .arg("--git-dir")
+                .arg(&self.git_dir)
+                .args(args);
+            cmd
+        };
+        run_git_with_retry(&build, args, GIT_CMD_TIMEOUT)
     }
 
     fn ensure_repo(&self) -> Result<(), String> {
@@ -260,16 +263,19 @@ impl SnapshotStore {
     }
 
     fn git_in_workdir(&self, args: &[&str]) -> Result<String, String> {
-        let mut cmd = Command::new("git");
-        cmd.env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .arg("-C")
-            .arg(&self.workdir)
-            .arg("--git-dir")
-            .arg(&self.git_dir)
-            .args(args);
-        run_git_with_timeout(cmd, GIT_CMD_TIMEOUT)
+        let build = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .arg("-C")
+                .arg(&self.workdir)
+                .arg("--git-dir")
+                .arg(&self.git_dir)
+                .args(args);
+            cmd
+        };
+        run_git_with_retry(&build, args, GIT_CMD_TIMEOUT)
     }
 
     fn commit_all(&self, message: &str) -> Result<String, String> {
@@ -309,7 +315,10 @@ impl SnapshotStore {
                 self.save_index(&index);
                 Some(())
             }
-            Err(_) => None,
+            Err(e) => {
+                crate::debug_log::log("snapshots", &format!("checkpoint failed: {e}"));
+                None
+            }
         }
     }
 
@@ -506,6 +515,24 @@ fn parse_name_status(out: &str) -> Vec<FileChange> {
         pending = None;
     }
     changes
+}
+
+fn run_git_with_retry(
+    build: &dyn Fn(&[&str]) -> Command,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
+    match run_git_with_timeout(build(args), timeout) {
+        Err(first) => {
+            crate::debug_log::log(
+                "snapshots",
+                &format!("git command failed: {first}; retrying"),
+            );
+            run_git_with_timeout(build(args), timeout)
+                .map_err(|second| format!("{first}; retry failed: {second}"))
+        }
+        result => result,
+    }
 }
 
 fn run_git_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String, String> {
