@@ -10,6 +10,14 @@ pub struct McpToolCallResult {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpResource {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub mime_type: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ElicitRequest {
     pub kind: ElicitKind,

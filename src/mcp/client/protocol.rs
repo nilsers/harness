@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::super::http::{HttpTransport, RawHttpRequest};
 use super::super::stdio::{parse_jsonrpc_envelope, CLIENT_INFO_NAME};
-use super::super::types::{McpTool, RpcError};
+use super::super::types::{McpResource, McpTool, RpcError};
 use super::lifecycle::HttpConnection;
 use super::lifecycle::HTTP_MCP_PROTOCOL_VERSION;
 
@@ -122,6 +122,39 @@ pub(crate) fn collect_listed_tools(listed: &Value, out: &mut Vec<McpTool>) {
                     .get("inputSchema")
                     .cloned()
                     .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+            });
+        }
+    }
+}
+
+pub(crate) fn collect_listed_resources(listed: &Value, out: &mut Vec<McpResource>) {
+    if let Some(list) = listed.get("resources").and_then(Value::as_array) {
+        for entry in list {
+            let uri = entry
+                .get("uri")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if uri.is_empty() {
+                continue;
+            }
+            out.push(McpResource {
+                uri,
+                name: entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                description: entry
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                mime_type: entry
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("text/plain")
+                    .to_string(),
             });
         }
     }

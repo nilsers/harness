@@ -1015,7 +1015,9 @@ for line in sys.stdin:
     let mut cfg = test_config();
     cfg.compact_tokens = Some(1_000_000);
     let mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let mut agent = Agent::new(client.clone(), &cfg, mode).with_mcp_manager(manager);
+    let mut agent = Agent::new(client.clone(), &cfg, mode)
+        .with_mcp_manager(manager)
+        .await;
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "Call the MCP echo tool", &tx).await;
@@ -1126,8 +1128,9 @@ for line in sys.stdin:
     cfg.max_output_bytes = Some(256);
     cfg.compact_tokens = Some(1_000_000);
     let mode = SharedExecutionMode::new(ExecutionMode::Plan);
-    let mut agent =
-        Agent::new(client.clone(), &cfg, mode.clone()).with_mcp_manager(Arc::clone(&manager));
+    let mut agent = Agent::new(client.clone(), &cfg, mode.clone())
+        .with_mcp_manager(Arc::clone(&manager))
+        .await;
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "Research in plan mode", &tx).await;
@@ -1152,7 +1155,9 @@ for line in sys.stdin:
         mcp_tool_response("call_rw_auto", "mcp_rw_big", 200),
         text_response("Declined handled.", 220),
     ]));
-    let mut agent2 = Agent::new(client2, &cfg, mode).with_mcp_manager(manager);
+    let mut agent2 = Agent::new(client2, &cfg, mode)
+        .with_mcp_manager(manager)
+        .await;
     let (tx2, mut rx2) = mpsc::unbounded_channel();
     let responder = tokio::spawn(async move {
         let mut saw_approval = false;

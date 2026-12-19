@@ -18,8 +18,74 @@ use super::super::types::{
 use super::lifecycle::{McpServer, TransportState};
 
 const MAX_MRTR_ROUNDS: usize = 4;
+const MAX_RESOURCE_CONTENT_ITEMS: usize = 32;
+const MAX_RESOURCE_TEXT_BYTES: usize = 16 * 1024;
+
+fn resource_content_text(result: &Value) -> String {
+    let mut out = String::new();
+    if let Some(items) = result.get("contents").and_then(Value::as_array) {
+        for item in items.iter().take(MAX_RESOURCE_CONTENT_ITEMS) {
+            let text = match item.get("text").and_then(Value::as_str) {
+                Some(t) => t,
+                None => continue,
+            };
+            let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(out.len());
+            if budget == 0 {
+                out.push_str("\n[truncated]");
+                break;
+            }
+            let mut end = text.len();
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&text[..end.min(budget)]);
+        }
+    }
+    out
+}
 
 impl McpServer {
+    pub async fn read_resource(&self, uri: &str) -> Result<String> {
+        let timeout = Duration::from_secs(self.config.timeout_secs);
+        if !self.is_trusted().await {
+            bail!(
+                "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its resources are unavailable",
+                self.config.name,
+                self.config.name
+            );
+        }
+        let mut state = self.state.lock().await;
+        let Some(transport) = state.as_mut() else {
+            bail!(
+                "MCP server '{}' is not connected; its resources are unavailable",
+                self.config.name
+            );
+        };
+        if !self.is_up() {
+            bail!(
+                "MCP server '{}' is not connected; its resources are unavailable",
+                self.config.name
+            );
+        }
+        let params = json!({ "uri": uri });
+        let result = match transport {
+            TransportState::Stdio(conn) => {
+                stdio_send_request(conn, "resources/read", params, timeout).await
+            }
+            TransportState::Http(conn) => {
+                self.http_request_with_session_recovery(conn, "resources/read", params)
+                    .await
+            }
+        };
+        match result {
+            Ok(value) => Ok(resource_content_text(&value)),
+            Err(err) => Err(anyhow!("{err:?}")),
+        }
+    }
+
     pub(crate) async fn call(
         &self,
         tool: &str,

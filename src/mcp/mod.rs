@@ -23,7 +23,8 @@ use oauth::{CredentialStore, TrustStore};
 use types::McpServerStatus;
 
 pub use types::{
-    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpToolCallResult as ToolCallResult,
+    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpResource,
+    McpToolCallResult as ToolCallResult,
 };
 
 pub const MAX_OPENAI_TOOL_NAME_LEN: usize = 64;
@@ -371,6 +372,31 @@ impl McpManager {
 
     pub async fn shutdown(&self) {
         join_all(self.servers.iter().map(|s| s.kill())).await;
+    }
+
+    pub async fn resources_context(&self) -> String {
+        let mut lines = String::new();
+        for server in &self.servers {
+            for resource in server.resources().await {
+                lines.push_str(&format!(
+                    "- {} ({}): {}\n",
+                    resource.name, resource.uri, resource.description
+                ));
+            }
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        format!("## MCP Resources\n\nAvailable MCP resources (fetch with a read tool when relevant):\n\n{lines}")
+    }
+
+    pub async fn read_resource(&self, server: &str, uri: &str) -> Result<String> {
+        for s in &self.servers {
+            if s.name() == server {
+                return s.read_resource(uri).await;
+            }
+        }
+        Err(anyhow!("MCP server '{server}' not found"))
     }
 }
 

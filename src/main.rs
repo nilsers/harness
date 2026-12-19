@@ -348,7 +348,9 @@ async fn main() -> Result<()> {
             Arc::new(harness::mcp::McpManager::empty())
         }
     };
-    let mut agent = Agent::new(client, &config, mode).with_mcp_manager(Arc::clone(&mcp_manager));
+    let mut agent = Agent::new(client, &config, mode)
+        .with_mcp_manager(Arc::clone(&mcp_manager))
+        .await;
     if !saved_prefs.context_windows_by_model.is_empty() {
         agent.seed_context_window_prefs(saved_prefs.context_windows_by_model.clone());
     }

@@ -139,7 +139,10 @@ impl<C: LlmClient> Agent<C> {
         }
     }
 
-    pub fn with_mcp_manager(mut self, mcp: Arc<McpManager>) -> Self {
+    pub async fn with_mcp_manager(mut self, mcp: Arc<McpManager>) -> Self {
+        self.system_prompt =
+            append_mcp_resources_section(&self.system_prompt, mcp.resources_context().await);
+        self.messages[0] = Message::system(self.system_prompt.clone());
         self.mcp = mcp;
         self
     }
@@ -467,6 +470,14 @@ fn append_progress_section(system_prompt: String, enabled: bool) -> String {
         format!("{system_prompt}\n\n{}", progress::PROMPT_SECTION)
     } else {
         system_prompt
+    }
+}
+
+fn append_mcp_resources_section(system_prompt: &str, resources: String) -> String {
+    if resources.is_empty() {
+        system_prompt.to_string()
+    } else {
+        format!("{system_prompt}\n\n{resources}")
     }
 }
 

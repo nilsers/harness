@@ -25,14 +25,15 @@ use super::super::stdio::{
     STDIO_MCP_PROTOCOL_VERSION,
 };
 use super::super::stdio::{CLIENT_INFO_NAME, MAX_TOOLS_LIST_PAGES};
+use super::super::types::McpResource;
 use super::metadata::{
     encode_header_value, header_values_for_tool, mcp_method_header, modern_params,
     parse_supported_versions, validate_x_mcp_headers, MODERN_HEADER_MISMATCH,
     MODERN_PROTOCOL_VERSION, MODERN_UNSUPPORTED_VERSION,
 };
 use super::protocol::{
-    close_http_session, collect_listed_tools, extract_matching_jsonrpc, extract_next_cursor,
-    probe_www_authenticate,
+    close_http_session, collect_listed_resources, collect_listed_tools, extract_matching_jsonrpc,
+    extract_next_cursor, probe_www_authenticate,
 };
 
 const MAX_OAUTH_REFRESH_ATTEMPTS: usize = 3;
@@ -124,6 +125,36 @@ async fn stdio_probe_modern(conn: &mut StdioConnection, timeout: Duration) -> Mo
     }
 }
 
+struct ResourcePages {
+    resources: Vec<McpResource>,
+    cursor: Option<String>,
+}
+
+impl ResourcePages {
+    fn new() -> Self {
+        Self {
+            resources: Vec::new(),
+            cursor: None,
+        }
+    }
+
+    fn params(&self) -> Value {
+        match &self.cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        }
+    }
+
+    fn ingest(&mut self, listed: &Value) {
+        collect_listed_resources(listed, &mut self.resources);
+        self.cursor = extract_next_cursor(listed);
+    }
+
+    fn done(&self) -> bool {
+        self.cursor.is_none()
+    }
+}
+
 fn pick_version(versions: &[String]) -> Option<String> {
     versions
         .iter()
@@ -139,6 +170,7 @@ pub struct McpServer {
     pub(crate) http_transport: Arc<dyn HttpTransport>,
     pub(crate) state: Mutex<Option<TransportState>>,
     pub(crate) tools: Mutex<Vec<McpTool>>,
+    pub(crate) resources: Mutex<Vec<McpResource>>,
     pub(crate) child_pid: Mutex<Option<u32>>,
     pub(crate) protocol_version: Mutex<Option<String>>,
     pub(crate) alive: Arc<AtomicBool>,
@@ -185,6 +217,7 @@ impl McpServer {
             http_transport,
             state: Mutex::new(None),
             tools: Mutex::new(Vec::new()),
+            resources: Mutex::new(Vec::new()),
             child_pid: Mutex::new(None),
             protocol_version: Mutex::new(None),
             alive,
@@ -280,9 +313,10 @@ impl McpServer {
         };
 
         match res {
-            Ok((transport, tools)) => {
+            Ok((transport, tools, resources)) => {
                 let count = tools.len();
                 *self.tools.lock().await = tools;
+                *self.resources.lock().await = resources;
                 *self.state.lock().await = Some(transport);
                 self.alive.store(true, Ordering::Release);
                 if let Ok(mut h) = self.health.lock() {
@@ -297,6 +331,7 @@ impl McpServer {
             Err(RpcError::NeedsSignIn(reason)) => {
                 self.alive.store(false, Ordering::Release);
                 *self.tools.lock().await = Vec::new();
+                *self.resources.lock().await = Vec::new();
                 *self.state.lock().await = None;
                 if let Ok(mut h) = self.health.lock() {
                     *h = ServerHealth::NeedsSignIn(reason.clone());
@@ -311,6 +346,7 @@ impl McpServer {
                 self.alive.store(false, Ordering::Release);
                 self.kill_process_group().await;
                 *self.tools.lock().await = Vec::new();
+                *self.resources.lock().await = Vec::new();
                 *self.state.lock().await = None;
                 let err = other.into_anyhow(&self.config.name);
                 let msg = format_error_with_stderr(&format!("{err:#}"), &self.stderr_tail);
@@ -331,7 +367,7 @@ impl McpServer {
         command: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
-    ) -> std::result::Result<(TransportState, Vec<McpTool>), RpcError> {
+    ) -> std::result::Result<(TransportState, Vec<McpTool>, Vec<McpResource>), RpcError> {
         let name = self.config.name.clone();
         let timeout = Duration::from_secs(self.config.timeout_secs);
         let mut cmd = Command::new(command);
@@ -494,7 +530,26 @@ impl McpServer {
             });
         }
 
-        Ok((TransportState::Stdio(conn), tools))
+        let mut pages = ResourcePages::new();
+        for _ in 0..MAX_TOOLS_LIST_PAGES {
+            match stdio_send_request(&mut conn, "resources/list", pages.params(), timeout).await {
+                Ok(listed) => {
+                    pages.ingest(&listed);
+                    if pages.done() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    debug_log::log(
+                        "mcp.resources",
+                        &format!("server={name} resources/list failed: {err:?}"),
+                    );
+                    break;
+                }
+            }
+        }
+
+        Ok((TransportState::Stdio(conn), tools, pages.resources))
     }
 
     pub async fn sign_in(
@@ -622,6 +677,13 @@ impl McpServer {
         self.tools.lock().await.iter().cloned().collect()
     }
 
+    pub async fn resources(&self) -> Vec<McpResource> {
+        if !self.is_up() {
+            return Vec::new();
+        }
+        self.resources.lock().await.iter().cloned().collect()
+    }
+
     pub fn status(&self) -> McpServerStatus {
         if self.is_up() {
             let count = self.tools.try_lock().map(|t| t.len()).unwrap_or(0);
@@ -659,6 +721,7 @@ impl McpServer {
         self.alive.store(false, Ordering::Release);
         self.kill_process_group().await;
         *self.tools.lock().await = Vec::new();
+        *self.resources.lock().await = Vec::new();
         if let Some(transport) = self.state.lock().await.take() {
             match transport {
                 TransportState::Stdio(conn) => abort_stdio_connection(conn).await,
@@ -690,7 +753,7 @@ impl McpServer {
         url_str: &str,
         headers: &BTreeMap<String, String>,
         auth: HttpAuth,
-    ) -> std::result::Result<(TransportState, Vec<McpTool>), RpcError> {
+    ) -> std::result::Result<(TransportState, Vec<McpTool>, Vec<McpResource>), RpcError> {
         let endpoint = Url::parse(url_str)
             .with_context(|| format!("invalid MCP HTTP URL '{url_str}'"))
             .map_err(RpcError::Transport)?;
@@ -781,7 +844,29 @@ impl McpServer {
             }
         }
 
-        Ok((TransportState::Http(conn), tools))
+        let mut pages = ResourcePages::new();
+        for _ in 0..MAX_TOOLS_LIST_PAGES {
+            match self
+                .http_request_with_session_recovery(&mut conn, "resources/list", pages.params())
+                .await
+            {
+                Ok(listed) => {
+                    pages.ingest(&listed);
+                    if pages.done() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    debug_log::log(
+                        "mcp.resources",
+                        &format!("server={} resources/list failed: {err:?}", self.config.name),
+                    );
+                    break;
+                }
+            }
+        }
+
+        Ok((TransportState::Http(conn), tools, pages.resources))
     }
 
     async fn http_handshake(&self, conn: &mut HttpConnection) -> std::result::Result<(), RpcError> {

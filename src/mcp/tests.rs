@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::client::McpServer;
 use super::config::{server_fingerprint, ConfigSource, McpServerConfig, McpServerSpec};
 use super::oauth::{CredentialStore, TrustStore};
-use super::{sanitize_mcp_tool_name, McpManager, MAX_OPENAI_TOOL_NAME_LEN};
+use super::{sanitize_mcp_tool_name, McpManager, McpResource, MAX_OPENAI_TOOL_NAME_LEN};
 use crate::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
 
 fn test_config(name: &str, command: &str, args: &[&str]) -> McpServerConfig {
@@ -487,6 +487,13 @@ for line in sys.stdin:
         resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2026-07-28", "capabilities": {}, "serverInfo": {"name": "fake-modern", "version": "0.0.1"}}}
     elif method == "tools/list":
         resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "mrtr", "description": "MRTR tool", "inputSchema": {"type": "object", "properties": {}}}]}}
+    elif method == "resources/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"resources": [{"uri": "file:///a.txt", "name": "a", "description": "first file", "mimeType": "text/plain"}]}}
+    elif method == "resources/read":
+        if params.get("uri") == "file:///a.txt":
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"contents": [{"uri": "file:///a.txt", "mimeType": "text/plain", "text": "hello file:///a.txt"}]}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32002, "message": "resource not found: " + str(params.get("uri"))}}
     elif method == "tools/call":
         mode = params.get("arguments", {}).get("mode", "complete")
         if mode == "slow":
@@ -516,6 +523,19 @@ for line in sys.stdin:
     sys.stdout.flush()
 "#;
 
+async fn resource_server() -> McpManager {
+    let script_dir = tempfile_dir("mcp_resources");
+    let script = script_dir.join("server.py");
+    if let Err(e) = std::fs::write(&script, FAKE_MODERN_SERVER) {
+        panic!("write server script: {e}");
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let Some(arg) = script.to_str() else {
+        panic!("script path is not valid UTF-8");
+    };
+    McpManager::from_configs(vec![test_config("res.srv", &python, &[arg])]).await
+}
+
 async fn modern_server() -> McpManager {
     let script_dir = tempfile_dir("mcp_mrtr");
     let script = script_dir.join("server.py");
@@ -538,6 +558,99 @@ fn echoed_json(text: &str) -> serde_json::Value {
         Ok(v) => v,
         Err(e) => panic!("echoed json: {e}: {rest}"),
     }
+}
+
+#[tokio::test]
+async fn resources_are_cached_at_startup_readable_and_surfaced_as_prompt_context() {
+    let manager = resource_server().await;
+    let resources = manager.servers[0].resources().await;
+    assert_eq!(
+        resources,
+        vec![McpResource {
+            uri: "file:///a.txt".to_string(),
+            name: "a".to_string(),
+            description: "first file".to_string(),
+            mime_type: "text/plain".to_string(),
+        }],
+        "resources/list must be cached at connect time"
+    );
+
+    let text = match manager.read_resource("res.srv", "file:///a.txt").await {
+        Ok(text) => text,
+        Err(e) => panic!("read ok: {e}"),
+    };
+    assert_eq!(text, "hello file:///a.txt");
+
+    let err = match manager
+        .read_resource("res.srv", "file:///missing.txt")
+        .await
+    {
+        Ok(_) => panic!("read of unknown uri must error, not succeed"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("file:///missing.txt"));
+
+    assert!(manager
+        .read_resource("nope.srv", "file:///a.txt")
+        .await
+        .is_err());
+
+    let context = manager.resources_context().await;
+    assert!(context.contains("## MCP Resources"));
+    assert!(
+        context.contains("- a (file:///a.txt): first file"),
+        "context must list the resource: {context}"
+    );
+    manager.shutdown().await;
+    assert!(manager.resources_context().await.is_empty());
+}
+
+#[tokio::test]
+async fn resource_list_errors_do_not_break_startup() {
+    let script_dir = tempfile_dir("mcp_res_err");
+    let script = script_dir.join("server.py");
+    let failing = FAKE_MODERN_SERVER.replace(
+        "resp = {\"jsonrpc\": \"2.0\", \"id\": rid, \"result\": {\"resources\": [{\"uri\": \"file:///a.txt\", \"name\": \"a\", \"description\": \"first file\", \"mimeType\": \"text/plain\"}]}}",
+        "resp = {\"jsonrpc\": \"2.0\", \"id\": rid, \"error\": {\"code\": -32601, \"message\": \"no resources here\"}}",
+    );
+    assert!(
+        failing.contains("no resources here"),
+        "replacement must apply"
+    );
+    if let Err(e) = std::fs::write(&script, failing) {
+        panic!("write server script: {e}");
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let Some(arg) = script.to_str() else {
+        panic!("script path is not valid UTF-8");
+    };
+    let manager = McpManager::from_configs(vec![test_config("errsrv.srv", &python, &[arg])]).await;
+    let reports = manager.server_details().await;
+    assert!(
+        reports[0].status.starts_with("up"),
+        "startup must survive resources/list error"
+    );
+    assert!(manager.servers[0].resources().await.is_empty());
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn legacy_server_without_resource_support_starts_cleanly() {
+    let script_dir = tempfile_dir("mcp_legacy_res");
+    let script = script_dir.join("server.py");
+    if let Err(e) = std::fs::write(&script, FAKE_SERVER) {
+        panic!("write server script: {e}");
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let Some(arg) = script.to_str() else {
+        panic!("script path is not valid UTF-8");
+    };
+    let manager = McpManager::from_configs(vec![test_config("legacy.srv", &python, &[arg])]).await;
+    let reports = manager.server_details().await;
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].status.starts_with("up"));
+    assert!(manager.resources_context().await.is_empty());
+    manager.shutdown().await;
 }
 
 #[tokio::test]
