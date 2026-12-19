@@ -5,5 +5,6 @@
 
 pub mod calls;
 pub mod lifecycle;
+mod protocol;
 
 pub use lifecycle::McpServer;
