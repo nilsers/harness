@@ -142,6 +142,8 @@ impl<C: LlmClient> Agent<C> {
     pub async fn with_mcp_manager(mut self, mcp: Arc<McpManager>) -> Self {
         self.system_prompt =
             append_mcp_resources_section(&self.system_prompt, mcp.resources_context().await);
+        self.system_prompt =
+            append_mcp_resources_section(&self.system_prompt, mcp.prompts_context().await);
         self.messages[0] = Message::system(self.system_prompt.clone());
         self.mcp = mcp;
         self

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::client::McpServer;
 use super::config::{server_fingerprint, ConfigSource, McpServerConfig, McpServerSpec};
 use super::oauth::{CredentialStore, TrustStore};
-use super::{sanitize_mcp_tool_name, McpManager, McpResource, MAX_OPENAI_TOOL_NAME_LEN};
+use super::{sanitize_mcp_tool_name, McpManager, McpPrompt, McpResource, MAX_OPENAI_TOOL_NAME_LEN};
 use crate::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
 
 fn test_config(name: &str, command: &str, args: &[&str]) -> McpServerConfig {
@@ -475,6 +475,8 @@ async fn stdio_probe_times_out_and_falls_back_to_initialize() {
 
 const FAKE_MODERN_SERVER: &str = r#"import sys, json
 
+state = {"tools_changed": False}
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -486,7 +488,10 @@ for line in sys.stdin:
     if method == "initialize":
         resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2026-07-28", "capabilities": {}, "serverInfo": {"name": "fake-modern", "version": "0.0.1"}}}
     elif method == "tools/list":
-        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "mrtr", "description": "MRTR tool", "inputSchema": {"type": "object", "properties": {}}}]}}
+        tools = [{"name": "mrtr", "description": "MRTR tool", "inputSchema": {"type": "object", "properties": {}}}]
+        if state["tools_changed"]:
+            tools.append({"name": "late", "description": "late tool", "inputSchema": {"type": "object", "properties": {}}})
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
     elif method == "resources/list":
         resp = {"jsonrpc": "2.0", "id": rid, "result": {"resources": [{"uri": "file:///a.txt", "name": "a", "description": "first file", "mimeType": "text/plain"}]}}
     elif method == "resources/read":
@@ -494,6 +499,13 @@ for line in sys.stdin:
             resp = {"jsonrpc": "2.0", "id": rid, "result": {"contents": [{"uri": "file:///a.txt", "mimeType": "text/plain", "text": "hello file:///a.txt"}]}}
         else:
             resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32002, "message": "resource not found: " + str(params.get("uri"))}}
+    elif method == "prompts/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"prompts": [{"name": "greet", "description": "say hello", "arguments": [{"name": "who", "description": "who to greet"}]}]}}
+    elif method == "prompts/get":
+        if params.get("name") == "greet":
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"description": "say hello", "messages": [{"role": "user", "content": {"type": "text", "text": "hello " + str((params.get("arguments") or {}).get("who", ""))}}]}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "unknown prompt: " + str(params.get("name"))}}
     elif method == "tools/call":
         mode = params.get("arguments", {}).get("mode", "complete")
         if mode == "slow":
@@ -501,6 +513,11 @@ for line in sys.stdin:
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": 1, "total": 2}}) + "\n")
             sys.stdout.flush()
             resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "done:slow"}], "isError": False}}
+        elif mode == "listchanged":
+            state["tools_changed"] = True
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}) + "\n")
+            sys.stdout.flush()
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "done:listchanged"}], "isError": False}}
         elif mode != "forever" and "inputResponses" in params:
             resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "res:" + json.dumps(params["inputResponses"], sort_keys=True)}], "isError": False}}
         elif mode in ("formmode", "url"):
@@ -650,6 +667,115 @@ async fn legacy_server_without_resource_support_starts_cleanly() {
     assert_eq!(reports.len(), 1);
     assert!(reports[0].status.starts_with("up"));
     assert!(manager.resources_context().await.is_empty());
+    assert!(manager.prompts_context().await.is_empty());
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn prompts_are_cached_at_startup_readable_and_surfaced_as_prompt_context() {
+    let manager = modern_server().await;
+    let prompts = manager.servers[0].prompts().await;
+    assert_eq!(
+        prompts,
+        vec![McpPrompt {
+            name: "greet".to_string(),
+            description: "say hello".to_string(),
+            arguments: vec![json!({"name": "who", "description": "who to greet"})],
+        }],
+        "prompts/list must be cached at connect time"
+    );
+
+    let value = match manager.read_prompt("modern.srv", "greet").await {
+        Ok(value) => value,
+        Err(e) => panic!("prompts/get ok: {e}"),
+    };
+    let text = value
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|m| m.first())
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.get("text"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    assert_eq!(text.as_deref(), Some("hello "));
+
+    let err = match manager.read_prompt("modern.srv", "nope").await {
+        Ok(_) => panic!("prompts/get of unknown prompt must error, not succeed"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("unknown prompt: nope"));
+    assert!(manager.read_prompt("nope.srv", "greet").await.is_err());
+
+    let context = manager.prompts_context().await;
+    assert!(context.contains("## MCP Prompts"));
+    assert!(
+        context.contains("- modern.srv/greet: say hello (args: who)"),
+        "context must list the prompt: {context}"
+    );
+    manager.shutdown().await;
+    assert!(manager.prompts_context().await.is_empty());
+}
+
+#[tokio::test]
+async fn prompt_list_errors_do_not_break_startup() {
+    let script_dir = tempfile_dir("mcp_prompt_err");
+    let script = script_dir.join("server.py");
+    let failing = FAKE_MODERN_SERVER.replace(
+        "resp = {\"jsonrpc\": \"2.0\", \"id\": rid, \"result\": {\"prompts\": [{\"name\": \"greet\", \"description\": \"say hello\", \"arguments\": [{\"name\": \"who\", \"description\": \"who to greet\"}]}]}}",
+        "resp = {\"jsonrpc\": \"2.0\", \"id\": rid, \"error\": {\"code\": -32601, \"message\": \"no prompts here\"}}",
+    );
+    assert!(
+        failing.contains("no prompts here"),
+        "replacement must apply"
+    );
+    if let Err(e) = std::fs::write(&script, failing) {
+        panic!("write server script: {e}");
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let Some(arg) = script.to_str() else {
+        panic!("script path is not valid UTF-8");
+    };
+    let manager = McpManager::from_configs(vec![test_config("prerrs.srv", &python, &[arg])]).await;
+    let reports = manager.server_details().await;
+    assert!(
+        reports[0].status.starts_with("up"),
+        "startup must survive prompts/list error"
+    );
+    assert!(manager.servers[0].prompts().await.is_empty());
+    assert!(manager.prompts_context().await.is_empty());
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn tools_list_changed_notification_reindexes_tool_set() {
+    let manager = modern_server().await;
+    assert!(manager.resolve("mcp_modern_srv_late").is_none());
+    assert_eq!(manager.tool_definitions().await.len(), 1);
+
+    let result = match manager
+        .call("mcp_modern_srv_mrtr", json!({"mode": "listchanged"}), None)
+        .await
+    {
+        Ok(result) => result,
+        Err(e) => panic!("listchanged call: {e}"),
+    };
+    assert!(!result.is_error, "call must not report error");
+
+    for _ in 0..50 {
+        if manager.resolve("mcp_modern_srv_late").is_some() {
+            break;
+        }
+        manager.tool_definitions().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let defs = manager.tool_definitions().await;
+    assert_eq!(
+        defs.len(),
+        2,
+        "late tool must appear after re-index: {:?}",
+        defs.iter().map(|d| &d.function.name).collect::<Vec<_>>()
+    );
+    assert!(manager.resolve("mcp_modern_srv_late").is_some());
     manager.shutdown().await;
 }
 

@@ -21,19 +21,19 @@ use super::super::oauth::{run_oauth_sign_in, CredentialStore, SignInOptions, Tru
 use super::super::stdio::truncate_utf8_prefix;
 use super::super::stdio::{
     abort_stdio_connection, format_error_with_stderr, read_loop, stderr_loop,
-    stdio_send_notification, stdio_send_request, ProgressTokens, StderrTail, StdioConnection,
-    STDIO_MCP_PROTOCOL_VERSION,
+    stdio_send_notification, stdio_send_request, ProgressTokens, ServerSession, StderrTail,
+    StdioConnection, STDIO_MCP_PROTOCOL_VERSION,
 };
 use super::super::stdio::{CLIENT_INFO_NAME, MAX_TOOLS_LIST_PAGES};
-use super::super::types::McpResource;
+use super::super::types::{McpPrompt, McpResource};
 use super::metadata::{
     encode_header_value, header_values_for_tool, mcp_method_header, modern_params,
     parse_supported_versions, validate_x_mcp_headers, MODERN_HEADER_MISMATCH,
     MODERN_PROTOCOL_VERSION, MODERN_UNSUPPORTED_VERSION,
 };
 use super::protocol::{
-    close_http_session, collect_listed_resources, collect_listed_tools, extract_matching_jsonrpc,
-    extract_next_cursor, probe_www_authenticate,
+    close_http_session, collect_listed_prompts, collect_listed_resources, collect_listed_tools,
+    extract_matching_jsonrpc, extract_next_cursor, probe_www_authenticate,
 };
 
 const MAX_OAUTH_REFRESH_ATTEMPTS: usize = 3;
@@ -178,6 +178,13 @@ pub struct McpServer {
     pub(crate) stderr_tail: StderrTail,
     pub(crate) last_www_authenticate: std::sync::Mutex<Option<String>>,
     pub(crate) trust_store: Arc<TrustStore>,
+
+    /// Prompts cache from `prompts/list`, populated best-effort at connect.
+    prompts: Mutex<Vec<McpPrompt>>,
+
+    /// Set by `notifications/tools/list_changed` from the reader task;
+    /// consumed lazily by `McpManager` before serving tool definitions.
+    tools_list_changed: Arc<AtomicBool>,
 }
 
 impl McpServer {
@@ -225,6 +232,8 @@ impl McpServer {
             stderr_tail,
             last_www_authenticate: std::sync::Mutex::new(None),
             trust_store,
+            prompts: Mutex::new(Vec::new()),
+            tools_list_changed: Arc::new(AtomicBool::new(false)),
         });
         if server.is_trusted().await {
             let _ = server.connect_inner().await;
@@ -313,10 +322,11 @@ impl McpServer {
         };
 
         match res {
-            Ok((transport, tools, resources)) => {
+            Ok((transport, tools, resources, prompts)) => {
                 let count = tools.len();
                 *self.tools.lock().await = tools;
                 *self.resources.lock().await = resources;
+                *self.prompts.lock().await = prompts;
                 *self.state.lock().await = Some(transport);
                 self.alive.store(true, Ordering::Release);
                 if let Ok(mut h) = self.health.lock() {
@@ -332,6 +342,7 @@ impl McpServer {
                 self.alive.store(false, Ordering::Release);
                 *self.tools.lock().await = Vec::new();
                 *self.resources.lock().await = Vec::new();
+                *self.prompts.lock().await = Vec::new();
                 *self.state.lock().await = None;
                 if let Ok(mut h) = self.health.lock() {
                     *h = ServerHealth::NeedsSignIn(reason.clone());
@@ -347,6 +358,7 @@ impl McpServer {
                 self.kill_process_group().await;
                 *self.tools.lock().await = Vec::new();
                 *self.resources.lock().await = Vec::new();
+                *self.prompts.lock().await = Vec::new();
                 *self.state.lock().await = None;
                 let err = other.into_anyhow(&self.config.name);
                 let msg = format_error_with_stderr(&format!("{err:#}"), &self.stderr_tail);
@@ -367,7 +379,15 @@ impl McpServer {
         command: &str,
         args: &[String],
         env: &BTreeMap<String, String>,
-    ) -> std::result::Result<(TransportState, Vec<McpTool>, Vec<McpResource>), RpcError> {
+    ) -> std::result::Result<
+        (
+            TransportState,
+            Vec<McpTool>,
+            Vec<McpResource>,
+            Vec<McpPrompt>,
+        ),
+        RpcError,
+    > {
         let name = self.config.name.clone();
         let timeout = Duration::from_secs(self.config.timeout_secs);
         let mut cmd = Command::new(command);
@@ -422,7 +442,10 @@ impl McpServer {
         let reader_done = tokio::spawn(read_loop(
             name.clone(),
             stdout,
-            Arc::clone(&pending_map),
+            ServerSession {
+                pending: Arc::clone(&pending_map),
+                tools_list_changed: Arc::clone(&self.tools_list_changed),
+            },
             Arc::clone(&self.alive),
             Arc::clone(&self.health),
             Arc::clone(&self.stderr_tail),
@@ -549,7 +572,30 @@ impl McpServer {
             }
         }
 
-        Ok((TransportState::Stdio(conn), tools, pages.resources))
+        let mut prompt_pages = ResourcePages::new();
+        let mut prompts = Vec::new();
+        for _ in 0..MAX_TOOLS_LIST_PAGES {
+            match stdio_send_request(&mut conn, "prompts/list", prompt_pages.params(), timeout)
+                .await
+            {
+                Ok(listed) => {
+                    collect_listed_prompts(&listed, &mut prompts);
+                    prompt_pages.ingest(&listed);
+                    if prompt_pages.done() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    debug_log::log(
+                        "mcp.prompts",
+                        &format!("server={name} prompts/list failed: {err:?}"),
+                    );
+                    break;
+                }
+            }
+        }
+
+        Ok((TransportState::Stdio(conn), tools, pages.resources, prompts))
     }
 
     pub async fn sign_in(
@@ -684,6 +730,100 @@ impl McpServer {
         self.resources.lock().await.iter().cloned().collect()
     }
 
+    pub async fn prompts(&self) -> Vec<McpPrompt> {
+        if !self.is_up() {
+            return Vec::new();
+        }
+        self.prompts.lock().await.iter().cloned().collect()
+    }
+
+    pub(crate) fn tools_list_changed(&self) -> bool {
+        self.tools_list_changed.load(Ordering::Relaxed)
+    }
+
+    /// Re-run `tools/list` after the server pushed `notifications/tools/
+    /// list_changed`. Best-effort: on failure the cached list stays and the
+    /// connection is kept alive.
+    pub(crate) async fn refresh_tools(&self) -> Vec<McpTool> {
+        self.tools_list_changed.store(false, Ordering::Relaxed);
+        if !self.is_up() {
+            return self.tools().await;
+        }
+        let timeout = Duration::from_secs(self.config.timeout_secs);
+        let mut tools = Vec::new();
+        let mut next_cursor: Option<String> = None;
+        let modern = {
+            let mut state = self.state.lock().await;
+            match state.as_mut() {
+                Some(TransportState::Stdio(conn)) => {
+                    for _ in 0..MAX_TOOLS_LIST_PAGES {
+                        let params = match &next_cursor {
+                            Some(c) => json!({ "cursor": c }),
+                            None => json!({}),
+                        };
+                        match stdio_send_request(conn, "tools/list", params, timeout).await {
+                            Ok(listed) => {
+                                collect_listed_tools(&listed, &mut tools);
+                                next_cursor = extract_next_cursor(&listed);
+                                if next_cursor.is_none() {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                debug_log::log(
+                                    "mcp.tools",
+                                    &format!(
+                                        "server={} tools/list refresh failed, keeping old cache: {err:?}",
+                                        self.config.name
+                                    ),
+                                );
+                                return self.tools().await;
+                            }
+                        }
+                    }
+                    conn.modern
+                }
+                Some(TransportState::Http(conn)) => {
+                    for _ in 0..MAX_TOOLS_LIST_PAGES {
+                        let params = match &next_cursor {
+                            Some(c) => json!({ "cursor": c }),
+                            None => json!({}),
+                        };
+                        match self
+                            .http_request_with_session_recovery(conn, "tools/list", params)
+                            .await
+                        {
+                            Ok(listed) => {
+                                collect_listed_tools(&listed, &mut tools);
+                                next_cursor = extract_next_cursor(&listed);
+                                if next_cursor.is_none() {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                debug_log::log(
+                                    "mcp.tools",
+                                    &format!(
+                                        "server={} tools/list refresh failed, keeping old cache: {err:?}",
+                                        self.config.name
+                                    ),
+                                );
+                                return self.tools().await;
+                            }
+                        }
+                    }
+                    false
+                }
+                None => return self.tools().await,
+            }
+        };
+        if modern {
+            tools.retain(|t| validate_x_mcp_headers(&t.input_schema).is_ok());
+        }
+        *self.tools.lock().await = tools;
+        self.tools().await
+    }
+
     pub fn status(&self) -> McpServerStatus {
         if self.is_up() {
             let count = self.tools.try_lock().map(|t| t.len()).unwrap_or(0);
@@ -722,6 +862,7 @@ impl McpServer {
         self.kill_process_group().await;
         *self.tools.lock().await = Vec::new();
         *self.resources.lock().await = Vec::new();
+        *self.prompts.lock().await = Vec::new();
         if let Some(transport) = self.state.lock().await.take() {
             match transport {
                 TransportState::Stdio(conn) => abort_stdio_connection(conn).await,
@@ -753,7 +894,15 @@ impl McpServer {
         url_str: &str,
         headers: &BTreeMap<String, String>,
         auth: HttpAuth,
-    ) -> std::result::Result<(TransportState, Vec<McpTool>, Vec<McpResource>), RpcError> {
+    ) -> std::result::Result<
+        (
+            TransportState,
+            Vec<McpTool>,
+            Vec<McpResource>,
+            Vec<McpPrompt>,
+        ),
+        RpcError,
+    > {
         let endpoint = Url::parse(url_str)
             .with_context(|| format!("invalid MCP HTTP URL '{url_str}'"))
             .map_err(RpcError::Transport)?;
@@ -866,7 +1015,35 @@ impl McpServer {
             }
         }
 
-        Ok((TransportState::Http(conn), tools, pages.resources))
+        let mut prompt_pages = ResourcePages::new();
+        let mut prompts = Vec::new();
+        for _ in 0..MAX_TOOLS_LIST_PAGES {
+            match self
+                .http_request_with_session_recovery(
+                    &mut conn,
+                    "prompts/list",
+                    prompt_pages.params(),
+                )
+                .await
+            {
+                Ok(listed) => {
+                    collect_listed_prompts(&listed, &mut prompts);
+                    prompt_pages.ingest(&listed);
+                    if prompt_pages.done() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    debug_log::log(
+                        "mcp.prompts",
+                        &format!("server={} prompts/list failed: {err:?}", self.config.name),
+                    );
+                    break;
+                }
+            }
+        }
+
+        Ok((TransportState::Http(conn), tools, pages.resources, prompts))
     }
 
     async fn http_handshake(&self, conn: &mut HttpConnection) -> std::result::Result<(), RpcError> {

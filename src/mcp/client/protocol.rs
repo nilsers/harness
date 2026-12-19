@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::super::http::{HttpTransport, RawHttpRequest};
 use super::super::stdio::{parse_jsonrpc_envelope, CLIENT_INFO_NAME};
-use super::super::types::{McpResource, McpTool, RpcError};
+use super::super::types::{McpPrompt, McpResource, McpTool, RpcError};
 use super::lifecycle::HttpConnection;
 use super::lifecycle::HTTP_MCP_PROTOCOL_VERSION;
 
@@ -155,6 +155,34 @@ pub(crate) fn collect_listed_resources(listed: &Value, out: &mut Vec<McpResource
                     .and_then(Value::as_str)
                     .unwrap_or("text/plain")
                     .to_string(),
+            });
+        }
+    }
+}
+
+pub(crate) fn collect_listed_prompts(listed: &Value, out: &mut Vec<McpPrompt>) {
+    if let Some(list) = listed.get("prompts").and_then(Value::as_array) {
+        for entry in list {
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if name.is_empty() {
+                continue;
+            }
+            out.push(McpPrompt {
+                name,
+                description: entry
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                arguments: entry
+                    .get("arguments")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
             });
         }
     }

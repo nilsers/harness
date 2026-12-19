@@ -86,6 +86,44 @@ impl McpServer {
         }
     }
 
+    pub async fn get_prompt(&self, name: &str) -> Result<Value> {
+        let timeout = Duration::from_secs(self.config.timeout_secs);
+        if !self.is_trusted().await {
+            bail!(
+                "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its prompts are unavailable",
+                self.config.name,
+                self.config.name
+            );
+        }
+        let mut state = self.state.lock().await;
+        let Some(transport) = state.as_mut() else {
+            bail!(
+                "MCP server '{}' is not connected; its prompts are unavailable",
+                self.config.name
+            );
+        };
+        if !self.is_up() {
+            bail!(
+                "MCP server '{}' is not connected; its prompts are unavailable",
+                self.config.name
+            );
+        }
+        let params = json!({ "name": name });
+        let result = match transport {
+            TransportState::Stdio(conn) => {
+                stdio_send_request(conn, "prompts/get", params, timeout).await
+            }
+            TransportState::Http(conn) => {
+                self.http_request_with_session_recovery(conn, "prompts/get", params)
+                    .await
+            }
+        };
+        match result {
+            Ok(value) => Ok(value),
+            Err(err) => Err(anyhow!("{err:?}")),
+        }
+    }
+
     pub(crate) async fn call(
         &self,
         tool: &str,

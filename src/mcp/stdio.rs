@@ -30,6 +30,11 @@ pub(crate) type PendingMap =
 
 pub(crate) type ProgressTokens =
     std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
+pub(crate) struct ServerSession {
+    pub(crate) pending: PendingMap,
+    pub(crate) tools_list_changed: Arc<AtomicBool>,
+}
 pub(crate) type StderrTail = std::sync::Arc<std::sync::Mutex<VecDeque<String>>>;
 
 pub(crate) struct StdioConnection {
@@ -85,12 +90,16 @@ pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
 pub(crate) async fn read_loop(
     name: String,
     stdout: tokio::process::ChildStdout,
-    pending: PendingMap,
+    session: ServerSession,
     alive: Arc<AtomicBool>,
     health: Arc<std::sync::Mutex<ServerHealth>>,
     stderr_tail: StderrTail,
     progress_tokens: ProgressTokens,
 ) {
+    let ServerSession {
+        pending,
+        tools_list_changed,
+    } = &session;
     let mut lines = BufReader::new(stdout).lines();
     let mut disconnect_reason = "connection closed by server".to_string();
     loop {
@@ -102,10 +111,14 @@ pub(crate) async fn read_loop(
                 match serde_json::from_str::<Value>(&line) {
                     Ok(msg) => {
                         let Some(id) = msg.get("id").and_then(Value::as_u64) else {
-                            if msg.get("method").and_then(Value::as_str)
-                                == Some("notifications/progress")
-                            {
-                                log_progress_notification(&name, &msg, &progress_tokens);
+                            match msg.get("method").and_then(Value::as_str) {
+                                Some("notifications/progress") => {
+                                    log_progress_notification(&name, &msg, &progress_tokens);
+                                }
+                                Some("notifications/tools/list_changed") => {
+                                    tools_list_changed.store(true, Ordering::Relaxed);
+                                }
+                                _ => {}
                             }
                             continue;
                         };

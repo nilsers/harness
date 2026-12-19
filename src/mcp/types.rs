@@ -18,6 +18,13 @@ pub struct McpResource {
     pub mime_type: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpPrompt {
+    pub name: String,
+    pub description: String,
+    pub arguments: Vec<Value>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ElicitRequest {
     pub kind: ElicitKind,

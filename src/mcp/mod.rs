@@ -23,7 +23,7 @@ use oauth::{CredentialStore, TrustStore};
 use types::McpServerStatus;
 
 pub use types::{
-    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpResource,
+    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpPrompt, McpResource,
     McpToolCallResult as ToolCallResult,
 };
 
@@ -227,6 +227,7 @@ impl McpManager {
     }
 
     pub async fn tool_definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+        self.refresh_stale_servers().await;
         let mut defs = Vec::new();
         for server in &self.servers {
             if !server.is_up() {
@@ -275,6 +276,10 @@ impl McpManager {
             .iter()
             .find(|s| s.name() == info.server)
             .ok_or_else(|| anyhow::anyhow!("MCP server '{}' not found", info.server))?;
+        if server.tools_list_changed() {
+            server.refresh_tools().await;
+            self.rebuild_index().await;
+        }
         let res = server.call(&info.tool, args, elicit_tx).await;
         if server.needs_sign_in()
             || matches!(server.status(), McpServerStatus::AwaitingTrust { .. })
@@ -397,6 +402,56 @@ impl McpManager {
             }
         }
         Err(anyhow!("MCP server '{server}' not found"))
+    }
+
+    async fn refresh_stale_servers(&self) {
+        let stale: Vec<Arc<McpServer>> = self
+            .servers
+            .iter()
+            .filter(|s| s.tools_list_changed())
+            .cloned()
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for server in stale {
+            server.refresh_tools().await;
+        }
+        self.rebuild_index().await;
+    }
+
+    pub async fn prompts_context(&self) -> String {
+        let mut lines = String::new();
+        for server in &self.servers {
+            for prompt in server.prompts().await {
+                let args: Vec<String> = prompt
+                    .arguments
+                    .iter()
+                    .filter_map(|a| a.get("name").and_then(Value::as_str))
+                    .map(String::from)
+                    .collect();
+                let args = if args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (args: {})", args.join(", "))
+                };
+                lines.push_str(&format!(
+                    "- {}/{}: {}{args}\n",
+                    server.name(),
+                    prompt.name,
+                    prompt.description
+                ));
+            }
+        }
+        if lines.is_empty() {
+            return String::new();
+        }
+        format!("## MCP Prompts\n\nAvailable MCP prompts (arguments follow the listed names):\n\n{lines}")
+    }
+
+    pub async fn read_prompt(&self, server: &str, name: &str) -> Result<Value> {
+        let s = self.find_server(server)?;
+        s.get_prompt(name).await
     }
 }
 
