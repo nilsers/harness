@@ -57,7 +57,7 @@ A few AGENTS.md bullets for changelogs and commits:
 
 ## 6. CHANGELOG evidence rule
 
-- [ ] Extend the `[#hash]` convention: each entry names the check that proves it (`tests green`, `clippy clean`).
+- [x] Extend the `[#hash]` convention: each entry names the check that proves it (`tests green`, `clippy clean`). AGENTS.md convention updated; `scripts/check.sh` gained a `changelog` stage that fails on uncommitted CHANGELOG edits.
 
 ## Not adopting
 
