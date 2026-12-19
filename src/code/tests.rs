@@ -750,7 +750,7 @@ mod scip_tests {
         ScipToolInfo, SymbolRoles,
     };
     use crate::code::scip::proto::WireReader;
-    use crate::code::scip::query::{RoleFilter, ScipLookup, ScipWorkspace};
+    use crate::code::scip::{RoleFilter, ScipLookup, ScipWorkspace};
 
     struct Buf(Vec<u8>);
 
@@ -2803,7 +2803,7 @@ mod phase8_tests {
     };
     use crate::code::scip::config::discover_index_files;
     use crate::code::scip::model::{ScipIndex, ScipSymbolKind};
-    use crate::code::scip::query::ScipWorkspace;
+    use crate::code::scip::ScipWorkspace;
     use crate::code::CodeWorkspace;
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {

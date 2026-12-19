@@ -6,7 +6,8 @@ pub mod indexer;
 pub mod manifest;
 pub mod model;
 pub mod proto;
-pub mod query;
+mod query_helpers;
+mod query_workspace;
 
 pub use cache::{
     load_index_with_cache, load_sidecar, sidecar_path, write_sidecar, SIDECAR_CACHE_MIN_BYTES,
@@ -30,4 +31,6 @@ pub use model::{
     decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipMetadata, ScipOccurrence,
     ScipRange, ScipRelationship, ScipSymbolInfo, ScipSymbolKind, ScipToolInfo, SymbolRoles,
 };
-pub use query::{IndexerManifestSummary, RoleFilter, ScipLookup, ScipStatusInfo, ScipWorkspace};
+pub use query_workspace::{
+    IndexerManifestSummary, RoleFilter, ScipLookup, ScipStatusInfo, ScipWorkspace,
+};
