@@ -30,8 +30,8 @@ fn tempfile_dir(name: &str) -> PathBuf {
     dir
 }
 
-#[test]
-fn credential_store_roundtrip_permissions_corruption_and_login_locks() {
+#[tokio::test]
+async fn credential_store_roundtrip_permissions_corruption_and_login_locks() {
     let dir = tempfile_dir("oauth_store");
     let auth_dir = dir.join("nested_harness");
     let auth_file = auth_dir.join("mcp-auth.json");
@@ -61,17 +61,19 @@ fn credential_store_roundtrip_permissions_corruption_and_login_locks() {
     // Same URL under different server names gets separate stored accounts.
     store
         .save("work_gh", "https://mcp.example.com/v1", creds_a.clone())
+        .await
         .unwrap();
     store
         .save("personal_gh", "https://mcp.example.com/v1", creds_b.clone())
+        .await
         .unwrap();
 
     assert_eq!(
-        store.get("work_gh", "https://mcp.example.com/v1"),
+        store.get("work_gh", "https://mcp.example.com/v1").await,
         Some(creds_a.clone())
     );
     assert_eq!(
-        store.get("personal_gh", "https://mcp.example.com/v1"),
+        store.get("personal_gh", "https://mcp.example.com/v1").await,
         Some(creds_b.clone())
     );
     assert!(!creds_a.is_expiring_at(1_000, 60));
@@ -94,15 +96,18 @@ fn credential_store_roundtrip_permissions_corruption_and_login_locks() {
 
     assert!(store
         .remove("personal_gh", "https://mcp.example.com/v1")
+        .await
         .unwrap());
     assert!(!store
         .remove("personal_gh", "https://mcp.example.com/v1")
+        .await
         .unwrap());
     assert!(store
         .get("personal_gh", "https://mcp.example.com/v1")
+        .await
         .is_none());
     assert_eq!(
-        store.get("work_gh", "https://mcp.example.com/v1"),
+        store.get("work_gh", "https://mcp.example.com/v1").await,
         Some(creds_a.clone())
     );
 
@@ -115,12 +120,16 @@ fn credential_store_roundtrip_permissions_corruption_and_login_locks() {
 
     // Corruption tolerance: malformed JSON must not panic and subsequent save heals store.
     std::fs::write(&auth_file, "{ invalid json ").unwrap();
-    assert!(store.get("work_gh", "https://mcp.example.com/v1").is_none());
+    assert!(store
+        .get("work_gh", "https://mcp.example.com/v1")
+        .await
+        .is_none());
     store
         .save("work_gh", "https://mcp.example.com/v1", creds_a.clone())
+        .await
         .unwrap();
     assert_eq!(
-        store.get("work_gh", "https://mcp.example.com/v1"),
+        store.get("work_gh", "https://mcp.example.com/v1").await,
         Some(creds_a)
     );
 
@@ -641,6 +650,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
     let trust_store = TrustStore::with_path(dir.join("mcp-trust.json"));
     trust_store
         .trust(&cfg.name, &crate::mcp::config::server_fingerprint(&cfg))
+        .await
         .expect("trust approval");
     let srv =
         McpServer::start_with_http(cfg, Arc::clone(&store), trust_store, transport.clone()).await;
@@ -745,6 +755,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
     assert!(manager.logout_server("remote").await.unwrap());
     assert!(store
         .get("remote", &format!("{}/mcp", transport.base_url))
+        .await
         .is_none());
 
     let (progress_tx2, mut progress_rx2) = mpsc::unbounded_channel::<String>();
@@ -888,6 +899,7 @@ async fn concurrent_rotation_is_picked_up_on_retry_after_startup_401() {
     let trust_store = TrustStore::with_path(dir.join("mcp-trust.json"));
     trust_store
         .trust(&cfg.name, &crate::mcp::config::server_fingerprint(&cfg))
+        .await
         .expect("trust approval");
     store
         .save(
@@ -904,6 +916,7 @@ async fn concurrent_rotation_is_picked_up_on_retry_after_startup_401() {
                 resource_metadata_url: None,
             },
         )
+        .await
         .expect("seed credentials");
     let srv =
         McpServer::start_with_http(cfg, Arc::clone(&store), trust_store, transport.clone()).await;

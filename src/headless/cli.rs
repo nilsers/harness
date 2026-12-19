@@ -151,7 +151,7 @@ pub async fn run_mcp_subcommand(
                     url,
                     auth: HttpAuth::OAuth,
                     ..
-                } => match cred_store.remove(&cfg.name, &url) {
+                } => match cred_store.remove(&cfg.name, &url).await {
                     Ok(true) => {
                         println!("Signed out of '{target_name}'.");
                         0
@@ -209,7 +209,7 @@ pub async fn run_mcp_subcommand(
                 }
             };
             let fingerprint = crate::mcp::config::server_fingerprint(&cfg);
-            match trust_store.trust(&cfg.name, &fingerprint) {
+            match trust_store.trust(&cfg.name, &fingerprint).await {
                 Ok(()) => println!(
                     "Trusted MCP server '{target_name}' — its process may launch on the next run."
                 ),
@@ -229,7 +229,7 @@ pub async fn run_mcp_subcommand(
                 }
             };
             let target_name = name.trim();
-            match trust_store.untrust(target_name) {
+            match trust_store.untrust(target_name).await {
                 Ok(true) => {
                     println!(
                         "Removed trust for MCP server '{target_name}' — its process will not launch automatically until trusted again."

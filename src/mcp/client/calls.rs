@@ -16,7 +16,7 @@ impl McpServer {
     pub(crate) async fn call(&self, tool: &str, args: Value) -> Result<McpToolCallResult> {
         let timeout = Duration::from_secs(self.config.timeout_secs);
         let mut state = self.state.lock().await;
-        if !self.is_trusted() {
+        if !self.is_trusted().await {
             drop(state);
             bail!(
                 "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its tools are unavailable",

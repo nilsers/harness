@@ -258,7 +258,7 @@ pub(super) async fn mcp_cmd(
                 app.scroll_to_bottom();
                 return;
             };
-            match mgr.untrust_server(sub_arg) {
+            match mgr.untrust_server(sub_arg).await {
                 Ok(true) => {
                     let msg = format!(
                         "Removed trust for MCP server '{sub_arg}' — it will not launch automatically until trusted again."

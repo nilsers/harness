@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- MCP trust and credential stores perform file I/O on blocking-pool threads instead of the async runtime; server shutdown sends SIGKILL to the process group with a direct signal instead of spawning `kill(1)` [PENDING] (tests green, `credential_store_roundtrip_permissions_corruption_and_login_locks`)
 - MCP stdio and HTTP clients now negotiate the protocol version with the server and expose the adopted version in reports and logs instead of sending a hard-coded one; config loading fails on unset `${VAR}` placeholders and missing `HOME` instead of silently expanding to empty strings or writing credentials into the workdir [38dd35a] (tests green, `adopts_server_announced_protocol_version`)
 - Snapshot git commands retry once on transient spawn or timeout failures, and checkpoint failures are logged to the debug log instead of silently dropping the checkpoint [3034b95] (tests green)
 

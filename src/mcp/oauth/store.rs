@@ -99,7 +99,7 @@ struct TrustStoreFile {
 
 pub struct TrustStore {
     path: PathBuf,
-    file_lock: Mutex<()>,
+    file_lock: Arc<Mutex<()>>,
 }
 
 impl TrustStore {
@@ -112,73 +112,34 @@ impl TrustStore {
     pub fn with_path(path: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             path,
-            file_lock: Mutex::new(()),
+            file_lock: Arc::new(Mutex::new(())),
         })
     }
 
-    fn load(&self) -> Result<TrustStoreFile> {
-        match fs::read_to_string(&self.path) {
-            Ok(raw) => serde_json::from_str(&raw).context("failed to parse MCP trust file"),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(TrustStoreFile::default()),
-            Err(err) => Err(err)
-                .with_context(|| format!("failed to read MCP trust file {}", self.path.display())),
-        }
-    }
-
-    fn save(&self, file: &TrustStoreFile) -> Result<()> {
-        let _guard = self.file_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
-        }
-        let tmp = self
-            .path
-            .with_extension(format!("tmp{}", std::process::id()));
-        let serialized = serde_json::to_string_pretty(file).context("failed to serialize trust")?;
-        {
-            let mut f = fs::File::create(&tmp)
-                .with_context(|| format!("failed to create {}", tmp.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-            }
-            f.write_all(serialized.as_bytes())?;
-            f.flush()?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, &self.path).with_context(|| {
-            format!(
-                "failed to move trust file {} -> {}",
-                tmp.display(),
-                self.path.display()
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
-    }
-
     /// Returns true when `fingerprint` matches the stored trust record for `key`.
-    pub fn is_trusted(&self, key: &str, fingerprint: &str) -> bool {
-        match self.load() {
-            Ok(file) => file
+    pub async fn is_trusted(&self, key: &str, fingerprint: &str) -> bool {
+        match tokio::task::spawn_blocking({
+            let path = self.path.clone();
+            move || read_trust_file(&path)
+        })
+        .await
+        {
+            Ok(Ok(file)) => file
                 .servers
                 .get(key)
                 .map(|entry| entry.fingerprint == fingerprint)
                 .unwrap_or(false),
-            Err(err) => {
+            Ok(Err(err)) => {
                 debug_log::log(
                     "mcp.trust",
                     &format!("failed to load trust store, treating as untrusted: {err:#}"),
+                );
+                false
+            }
+            Err(err) => {
+                debug_log::log(
+                    "mcp.trust",
+                    &format!("trust store task failed, treating as untrusted: {err:#}"),
                 );
                 false
             }
@@ -187,32 +148,47 @@ impl TrustStore {
 
     /// Record trust for `key` with the given fingerprint (invalidates older
     /// fingerprints for the same key).
-    pub fn trust(&self, key: &str, fingerprint: &str) -> Result<()> {
-        let mut file = self.load()?;
-        file.servers.insert(
-            key.to_string(),
-            TrustedServer {
-                fingerprint: fingerprint.to_string(),
-                trusted_at: unix_now(),
-            },
-        );
-        self.save(&file)
+    pub async fn trust(&self, key: &str, fingerprint: &str) -> Result<()> {
+        offload_store(self.file_lock.clone(), {
+            let path = self.path.clone();
+            let key = key.to_string();
+            let fingerprint = fingerprint.to_string();
+            move || {
+                let mut file = read_trust_file(&path)?;
+                file.servers.insert(
+                    key.clone(),
+                    TrustedServer {
+                        fingerprint: fingerprint.clone(),
+                        trusted_at: unix_now(),
+                    },
+                );
+                write_trust_file(&path, &file)
+            }
+        })
+        .await
     }
 
     /// Remove a trust record. Returns true when a record existed.
-    pub fn untrust(&self, key: &str) -> Result<bool> {
-        let mut file = self.load()?;
-        let existed = file.servers.remove(key).is_some();
-        if existed {
-            self.save(&file)?;
-        }
-        Ok(existed)
+    pub async fn untrust(&self, key: &str) -> Result<bool> {
+        offload_store(self.file_lock.clone(), {
+            let path = self.path.clone();
+            let key = key.to_string();
+            move || {
+                let mut file = read_trust_file(&path)?;
+                let existed = file.servers.remove(&key).is_some();
+                if existed {
+                    write_trust_file(&path, &file)?;
+                }
+                Ok(existed)
+            }
+        })
+        .await
     }
 }
 
 pub struct CredentialStore {
     path: PathBuf,
-    file_lock: Mutex<()>,
+    file_lock: Arc<Mutex<()>>,
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     active_logins: Arc<Mutex<HashSet<String>>>,
 }
@@ -241,7 +217,7 @@ impl CredentialStore {
     pub fn with_path(path: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             path,
-            file_lock: Mutex::new(()),
+            file_lock: Arc::new(Mutex::new(())),
             refresh_locks: Mutex::new(HashMap::new()),
             active_logins: Arc::new(Mutex::new(HashSet::new())),
         })
@@ -271,92 +247,47 @@ impl CredentialStore {
         })
     }
 
-    pub fn get(&self, name: &str, url: &str) -> Option<StoredCredentials> {
-        let key = Self::server_key(name, url);
-        let _lock = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let store = self.read_unlocked();
-        store.servers.get(&key).cloned()
-    }
-
-    pub fn save(&self, name: &str, url: &str, creds: StoredCredentials) -> Result<()> {
-        let key = Self::server_key(name, url);
-        let _lock = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_unlocked();
-        store.servers.insert(key, creds);
-        self.write_unlocked(&store)
-    }
-
-    pub fn remove(&self, name: &str, url: &str) -> Result<bool> {
-        let key = Self::server_key(name, url);
-        let _lock = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut store = self.read_unlocked();
-        let existed = store.servers.remove(&key).is_some();
-        if existed {
-            self.write_unlocked(&store)?;
-        }
-        Ok(existed)
-    }
-
-    fn read_unlocked(&self) -> AuthStoreFile {
-        if !self.path.is_file() {
-            return AuthStoreFile::default();
-        }
-        let raw = match fs::read_to_string(&self.path) {
-            Ok(s) => s,
-            Err(err) => {
-                debug_log::log(
-                    "mcp.oauth",
-                    &format!(
-                        "failed to read credential store {}: {err}",
-                        self.path.display()
-                    ),
-                );
-                return AuthStoreFile::default();
+    pub async fn get(&self, name: &str, url: &str) -> Option<StoredCredentials> {
+        offload_store(self.file_lock.clone(), {
+            let path = self.path.clone();
+            let key = Self::server_key(name, url);
+            move || {
+                let store = read_auth_store(&path);
+                Ok(store.servers.get(&key).cloned())
             }
-        };
-        match serde_json::from_str::<AuthStoreFile>(&raw) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                debug_log::log(
-                    "mcp.oauth",
-                    &format!(
-                        "corrupt credential store {} (ignoring): {err}",
-                        self.path.display()
-                    ),
-                );
-                AuthStoreFile::default()
-            }
-        }
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
-    fn write_unlocked(&self, store: &AuthStoreFile) -> Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create directory {}", parent.display()))?;
-            set_dir_mode_0700(parent);
-        }
+    pub async fn save(&self, name: &str, url: &str, creds: StoredCredentials) -> Result<()> {
+        offload_store(self.file_lock.clone(), {
+            let path = self.path.clone();
+            let key = Self::server_key(name, url);
+            move || {
+                let mut store = read_auth_store(&path);
+                store.servers.insert(key, creds);
+                write_auth_store(&path, &store)
+            }
+        })
+        .await
+    }
 
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let file_name = self
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("mcp-auth.json");
-        let tmp_path = self
-            .path
-            .with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-
-        let serialized =
-            serde_json::to_string_pretty(store).context("failed to serialize MCP auth store")?;
-        write_private_file(&tmp_path, serialized.as_bytes())?;
-        fs::rename(&tmp_path, &self.path).with_context(|| {
-            let _ = fs::remove_file(&tmp_path);
-            format!(
-                "failed to atomically commit MCP auth store {}",
-                self.path.display()
-            )
-        })?;
-        Ok(())
+    pub async fn remove(&self, name: &str, url: &str) -> Result<bool> {
+        offload_store(self.file_lock.clone(), {
+            let path = self.path.clone();
+            let key = Self::server_key(name, url);
+            move || {
+                let mut store = read_auth_store(&path);
+                let existed = store.servers.remove(&key).is_some();
+                if existed {
+                    write_auth_store(&path, &store)?;
+                }
+                Ok(existed)
+            }
+        })
+        .await
     }
 }
 
@@ -400,4 +331,118 @@ fn set_dir_mode_0700(dir: &Path) {
     {
         let _ = dir;
     }
+}
+
+fn read_trust_file(path: &Path) -> Result<TrustStoreFile> {
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).context("failed to parse MCP trust file"),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(TrustStoreFile::default()),
+        Err(err) => {
+            Err(err).with_context(|| format!("failed to read MCP trust file {}", path.display()))
+        }
+    }
+}
+
+fn write_trust_file(path: &Path, file: &TrustStoreFile) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+        set_dir_mode_0700(parent);
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let serialized = serde_json::to_string_pretty(file).context("failed to serialize trust")?;
+    {
+        let mut f = fs::File::create(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(serialized.as_bytes())?;
+        f.flush()?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path).with_context(|| {
+        format!(
+            "failed to move trust file {} -> {}",
+            tmp.display(),
+            path.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn read_auth_store(path: &Path) -> AuthStoreFile {
+    if !path.is_file() {
+        return AuthStoreFile::default();
+    }
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            debug_log::log(
+                "mcp.oauth",
+                &format!("failed to read credential store {}: {err}", path.display()),
+            );
+            return AuthStoreFile::default();
+        }
+    };
+    match serde_json::from_str::<AuthStoreFile>(&raw) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            debug_log::log(
+                "mcp.oauth",
+                &format!(
+                    "corrupt credential store {} (ignoring): {err}",
+                    path.display()
+                ),
+            );
+            AuthStoreFile::default()
+        }
+    }
+}
+
+fn write_auth_store(path: &Path, store: &AuthStoreFile) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+        set_dir_mode_0700(parent);
+    }
+
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("mcp-auth.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let serialized =
+        serde_json::to_string_pretty(store).context("failed to serialize MCP auth store")?;
+    write_private_file(&tmp_path, serialized.as_bytes())?;
+    fs::rename(&tmp_path, path).with_context(|| {
+        let _ = fs::remove_file(&tmp_path);
+        format!(
+            "failed to atomically commit MCP auth store {}",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+async fn offload_store<T, F>(lock: Arc<Mutex<()>>, op: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        op()
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("MCP store task failed: {e}"))?
 }

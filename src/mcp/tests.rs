@@ -153,6 +153,7 @@ async fn adopts_server_announced_protocol_version() {
     let trust_store = TrustStore::with_path(script_dir.join("mcp-trust.json"));
     trust_store
         .trust(&cfg.name, &server_fingerprint(&cfg))
+        .await
         .unwrap_or_else(|e| panic!("trust approval: {e}"));
     let srv = McpServer::start_with_trust(
         cfg,
@@ -312,14 +313,14 @@ async fn untrusted_project_server_is_not_launched_until_trusted() {
         .expect("call after trust");
     assert_eq!(result.text, "echo:hi");
 
-    assert!(manager.untrust_server("trusted.later").unwrap());
+    assert!(manager.untrust_server("trusted.later").await.unwrap());
     let err = manager
         .call("mcp_trusted_later_echo", json!({"text": "hi"}))
         .await
         .err()
         .expect("call after untrust must fail");
     assert!(err.to_string().contains("not trusted"));
-    assert!(!manager.untrust_server("trusted.later").unwrap());
+    assert!(!manager.untrust_server("trusted.later").await.unwrap());
 
     manager.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

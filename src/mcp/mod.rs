@@ -194,16 +194,16 @@ impl McpManager {
     /// it if it was waiting for trust.
     pub async fn trust_server(&self, server_name: &str) -> Result<usize> {
         let server = self.find_server(server_name)?;
-        server.trust()?;
+        server.trust().await?;
         let count = server.reconnect().await?;
         self.rebuild_index().await;
         Ok(count)
     }
 
     /// Remove the stored trust record for a server entry.
-    pub fn untrust_server(&self, server_name: &str) -> Result<bool> {
+    pub async fn untrust_server(&self, server_name: &str) -> Result<bool> {
         let server = self.find_server(server_name)?;
-        server.untrust()
+        server.untrust().await
     }
 
     fn find_server(&self, server_name: &str) -> Result<&Arc<McpServer>> {

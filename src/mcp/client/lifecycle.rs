@@ -112,7 +112,7 @@ impl McpServer {
             last_www_authenticate: std::sync::Mutex::new(None),
             trust_store,
         });
-        if server.is_trusted() {
+        if server.is_trusted().await {
             let _ = server.connect_inner().await;
         } else {
             let reason = format!(
@@ -136,22 +136,26 @@ impl McpServer {
     /// True when the server entry may launch automatically: global config is
     /// always trusted; other sources need a stored trust record whose
     /// fingerprint matches the current entry.
-    pub(crate) fn is_trusted(&self) -> bool {
+    pub(crate) async fn is_trusted(&self) -> bool {
         if self.config.source.trusted_by_default() {
             return true;
         }
         let fingerprint = crate::mcp::config::server_fingerprint(&self.config);
-        self.trust_store.is_trusted(&self.config.name, &fingerprint)
+        self.trust_store
+            .is_trusted(&self.config.name, &fingerprint)
+            .await
     }
 
     /// Persist explicit trust for this server entry. Global config entries
     /// are already trusted and need no record.
-    pub fn trust(&self) -> Result<()> {
+    pub async fn trust(&self) -> Result<()> {
         if self.config.source.trusted_by_default() {
             return Ok(());
         }
         let fingerprint = crate::mcp::config::server_fingerprint(&self.config);
-        self.trust_store.trust(&self.config.name, &fingerprint)?;
+        self.trust_store
+            .trust(&self.config.name, &fingerprint)
+            .await?;
         debug_log::log(
             "mcp.trust",
             &format!("server={} trusted by user", self.config.name),
@@ -161,8 +165,8 @@ impl McpServer {
 
     /// Remove the stored trust record for this server entry. Returns true
     /// when a record existed.
-    pub fn untrust(&self) -> Result<bool> {
-        self.trust_store.untrust(&self.config.name)
+    pub async fn untrust(&self) -> Result<bool> {
+        self.trust_store.untrust(&self.config.name).await
     }
 
     pub async fn reconnect(&self) -> Result<usize> {
@@ -171,7 +175,7 @@ impl McpServer {
     }
 
     pub async fn reconnect_if_trusted(&self) -> Result<usize> {
-        if !self.is_trusted() {
+        if !self.is_trusted().await {
             bail!(
                 "MCP server '{}' is not trusted; approve with `/mcp trust {}` first",
                 self.config.name,
@@ -422,6 +426,7 @@ impl McpServer {
 
         self.cred_store
             .save(&self.config.name, &url_str, creds)
+            .await
             .context("failed to save MCP OAuth credentials")?;
         self.reconnect_if_trusted().await
     }
@@ -429,7 +434,7 @@ impl McpServer {
     pub async fn sign_out(&self) -> Result<bool> {
         let (url_str, _) = self.require_oauth_http_spec()?;
         self.kill().await;
-        let existed = self.cred_store.remove(&self.config.name, &url_str)?;
+        let existed = self.cred_store.remove(&self.config.name, &url_str).await?;
         if let Ok(mut h) = self.health.lock() {
             *h = ServerHealth::NeedsSignIn(format!("run /mcp login {}", self.config.name));
         }
@@ -525,15 +530,7 @@ impl McpServer {
 
     pub(crate) async fn kill_process_group(&self) {
         if let Some(pid) = self.child_pid.lock().await.take() {
-            #[cfg(unix)]
-            {
-                let _ = tokio::process::Command::new("kill")
-                    .args(["-KILL", &format!("-{pid}")])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
-            }
+            kill_process_group_sync(pid);
         }
     }
 
@@ -548,6 +545,7 @@ impl McpServer {
                     let bearer = if conn.auth == HttpAuth::OAuth {
                         self.cred_store
                             .get(&self.config.name, conn.endpoint.as_str())
+                            .await
                             .map(|c| c.access_token)
                     } else {
                         None
@@ -849,14 +847,14 @@ impl McpServer {
     ) -> Option<StoredCredentials> {
         let name = &self.config.name;
         let url_str = endpoint.as_str();
-        let current = self.cred_store.get(name, url_str)?;
+        let current = self.cred_store.get(name, url_str).await?;
         if !current.is_expiring_within(EXPIRY_SKEW_SECS) || current.refresh_token.is_none() {
             return Some(current);
         }
 
         let mutex = self.cred_store.refresh_mutex(store_key);
         let _guard = mutex.lock().await;
-        let latest = self.cred_store.get(name, url_str)?;
+        let latest = self.cred_store.get(name, url_str).await?;
         if !latest.is_expiring_within(EXPIRY_SKEW_SECS) {
             return Some(latest);
         }
@@ -868,7 +866,7 @@ impl McpServer {
             .and_then(|g| g.clone());
         match refresh_access_token(http, endpoint, &latest, www_hint.as_deref()).await {
             Ok(refreshed) => {
-                let _ = self.cred_store.save(name, url_str, refreshed.clone());
+                let _ = self.cred_store.save(name, url_str, refreshed.clone()).await;
                 debug_log::log(
                     "mcp.oauth",
                     &format!("server={name} proactively refreshed token"),
@@ -898,7 +896,7 @@ impl McpServer {
         let mutex = self.cred_store.refresh_mutex(store_key);
         let _guard = mutex.lock().await;
 
-        let latest = self.cred_store.get(name, url_str)?;
+        let latest = self.cred_store.get(name, url_str).await?;
         if let Some(sent) = sent_token {
             if latest.access_token != sent {
                 return Some(latest.access_token);
@@ -911,6 +909,7 @@ impl McpServer {
                 if self
                     .cred_store
                     .save(name, url_str, refreshed.clone())
+                    .await
                     .is_ok()
                 {
                     debug_log::log(
@@ -955,15 +954,14 @@ impl Drop for McpServer {
         }
         if let Ok(mut pid_slot) = self.child_pid.try_lock() {
             if let Some(pid) = pid_slot.take() {
-                #[cfg(unix)]
-                {
-                    let _ = std::process::Command::new("kill")
-                        .args(["-KILL", &format!("-{pid}")])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                }
+                kill_process_group_sync(pid);
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn kill_process_group_sync(pid: u32) {
+    use nix::sys::signal::{kill, Signal};
+    let _ = kill(nix::unistd::Pid::from_raw(-(pid as i32)), Signal::SIGKILL);
 }
