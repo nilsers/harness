@@ -124,6 +124,12 @@ pub(crate) fn handle_agent_event(
             });
             app.mark_unread_if_manual();
         }
+        AgentEvent::ToolBlockedByHook { tool_name, reason } => {
+            app.tool_started_at = None;
+            app.set_status(AgentStatus::Idle);
+            app.push_transcript(TranscriptItem::ToolBlockedByHook { tool_name, reason });
+            app.mark_unread_if_manual();
+        }
         AgentEvent::UsageUpdated(usage) => {
             app.prompt_tokens = usage.prompt_tokens;
             app.completion_tokens = usage.completion_tokens;

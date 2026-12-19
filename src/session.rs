@@ -42,6 +42,10 @@ pub enum TranscriptItem {
         command: String,
         reason: String,
     },
+    ToolBlockedByHook {
+        tool_name: String,
+        reason: String,
+    },
     Compacted {
         before: usize,
         after: usize,

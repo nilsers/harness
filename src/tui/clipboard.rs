@@ -133,6 +133,11 @@ impl App {
                                 kind.display_name()
                             ));
                         }
+                        TranscriptItem::ToolBlockedByHook { tool_name, reason } => {
+                            out.push_str(&format!(
+                                "{tool_name} (blocked by hook):\nReason: {reason}\n\n"
+                            ));
+                        }
                         TranscriptItem::Error(e) => out.push_str(&format!("Error:\n{e}\n\n")),
                         TranscriptItem::System(_)
                         | TranscriptItem::Reasoning { .. }

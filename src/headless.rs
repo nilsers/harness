@@ -93,6 +93,11 @@ fn emit_json_event(ev: &AgentEvent) {
             "command": command,
             "reason": reason,
         }),
+        AgentEvent::ToolBlockedByHook { tool_name, reason } => serde_json::json!({
+            "type": "tool_blocked_hook",
+            "tool": tool_name,
+            "reason": reason,
+        }),
         AgentEvent::GoalCompleted(summary) => serde_json::json!({
             "type": "goal_completed",
             "summary": crate::goal::display_summary(summary),
@@ -451,6 +456,13 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 }
                 println!("[{}] BLOCKED (PLAN): {reason}", kind.display_name());
                 println!("  Command: {command}");
+            }
+            AgentEvent::ToolBlockedByHook { tool_name, reason } => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
+                println!("[{tool_name}] BLOCKED (HOOK): {reason}");
             }
             AgentEvent::GoalCompleted(summary) => {
                 if stdout_needs_newline {

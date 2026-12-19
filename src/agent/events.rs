@@ -44,6 +44,10 @@ pub enum AgentEvent {
         command: String,
         reason: String,
     },
+    ToolBlockedByHook {
+        tool_name: String,
+        reason: String,
+    },
     UsageUpdated(Usage),
     ContextUpdated {
         budgets: ModelBudgets,

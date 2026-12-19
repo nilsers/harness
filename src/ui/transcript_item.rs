@@ -394,6 +394,24 @@ pub(super) fn append_transcript_item(
             )));
             lines.push(Line::raw(""));
         }
+        TranscriptItem::ToolBlockedByHook { tool_name, reason } => {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{tool_name} "),
+                    Style::default()
+                        .fg(palette.yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" BLOCKED (HOOK) ", badge_style(palette.blue)),
+            ]));
+            lines.push(Line::from(Span::styled(
+                format!("    Reason: {reason}"),
+                Style::default()
+                    .fg(palette.blue)
+                    .add_modifier(Modifier::DIM),
+            )));
+            lines.push(Line::raw(""));
+        }
         TranscriptItem::Compacted { before, after } => {
             lines.push(Line::from(Span::styled(
                 format!("── Context compacted: {before} → {after} messages ──"),

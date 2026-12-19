@@ -59,6 +59,12 @@ pub async fn run_turn_inner<C: LlmClient>(
 ) -> TurnOutcome {
     agent.repair_dangling_tool_calls();
     agent.refresh_snapshot();
+    if agent.messages.is_empty() {
+        agent
+            .hooks
+            .run_event(&HookEvent::SessionStart, &agent.workdir)
+            .await;
+    }
     debug_log::log_block(
         "agent.turn",
         &format!(
@@ -199,11 +205,11 @@ pub async fn run_turn_inner<C: LlmClient>(
         if tool_calls.is_empty() {
             notify_finished_jobs(agent, events);
             if !last_assistant_text.trim().is_empty() {
-                let _ = agent
+                agent
                     .hooks
                     .run_event(
-                        &HookEvent::PostTurn {
-                            text: last_assistant_text.clone(),
+                        &HookEvent::Stop {
+                            last_assistant_message: last_assistant_text.clone(),
                         },
                         &agent.workdir,
                     )
@@ -376,6 +382,36 @@ pub(super) async fn run_llm_round<C: LlmClient>(
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn check_pre_tool_hooks<C: LlmClient>(
+    agent: &mut Agent<C>,
+    tool_name: &str,
+    tool_input: &str,
+    events: &mpsc::UnboundedSender<AgentEvent>,
+) -> Option<String> {
+    if agent.hooks.is_empty() {
+        return None;
+    }
+    let reason = agent
+        .hooks
+        .run_event(
+            &HookEvent::PreToolUse {
+                tool_name: tool_name.to_string(),
+                tool_input: tool_input.to_string(),
+            },
+            &agent.workdir,
+        )
+        .await?;
+    debug_log::log(
+        "hook.pre_tool_use",
+        &format!("BLOCKED tool={tool_name} reason={reason}"),
+    );
+    let _ = events.send(AgentEvent::ToolBlockedByHook {
+        tool_name: tool_name.to_string(),
+        reason: reason.clone(),
+    });
+    Some(reason)
+}
+
 pub(super) async fn run_tool_calls<C: LlmClient>(
     agent: &mut Agent<C>,
     tool_calls: Vec<crate::llm::ToolCall>,
@@ -414,6 +450,19 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
 
         let Some(kind) = route.builtin_kind() else {
             let route_name = route.display_name();
+            if let Some(reason) =
+                check_pre_tool_hooks(agent, &route_name, &call.function.arguments, events).await
+            {
+                tools_used_this_round = true;
+                apply_loop_action(
+                    loop_detector.record(&route_name, &call.function.arguments, true),
+                    &mut format!("Blocked by a user hook: {reason}"),
+                    events,
+                    &mut *doom_loop_reason,
+                );
+                push_tool_message(agent, call.id, format!("Blocked by a user hook: {reason}"));
+                continue;
+            }
             let mcp_info = agent.resolve_mcp_info(&route);
             let is_read_only = mcp_info.as_ref().is_some_and(|i| i.read_only);
             let server_requires_approval = mcp_info.as_ref().is_some_and(|i| i.requires_approval);
@@ -572,6 +621,18 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
         };
 
         let timeout = timeout_opt.unwrap_or(agent.default_timeout);
+
+        if let Some(reason) = check_pre_tool_hooks(agent, kind.name(), &payload, events).await {
+            tools_used_this_round = true;
+            apply_loop_action(
+                loop_detector.record(kind.name(), &payload, true),
+                &mut format!("Blocked by a user hook: {reason}"),
+                events,
+                &mut *doom_loop_reason,
+            );
+            push_tool_message(agent, call.id, format!("Blocked by a user hook: {reason}"));
+            continue;
+        }
 
         if background && kind == ToolKind::Bash {
             if agent.mode.is_plan() {
@@ -1008,29 +1069,6 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
         kind: route.clone(),
         command: payload.to_string(),
     });
-    if kind == ToolKind::Bash {
-        if let Some(reason) = agent
-            .hooks
-            .run_event(
-                &HookEvent::PreBash {
-                    command: payload.to_string(),
-                },
-                &agent.workdir,
-            )
-            .await
-        {
-            debug_log::log(
-                "hook.pre_bash",
-                &format!("BLOCKED reason={reason} cmd={payload}"),
-            );
-            let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
-                kind: route.clone(),
-                command: payload.to_string(),
-                reason: reason.clone(),
-            });
-            return (format!("Blocked by a user hook (pre_bash): {reason}"), true);
-        }
-    }
     let started = Instant::now();
     let max_output_bytes = agent.budgets.max_output_bytes;
     let has_filter = kind == ToolKind::Bash && agent.components.has_filter_for_command(payload);
@@ -1133,20 +1171,19 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                 output: ui_output,
                 summary,
             });
-            if kind == ToolKind::Bash {
-                let _ = agent
-                    .hooks
-                    .run_event(
-                        &HookEvent::PostBash {
-                            command: payload.to_string(),
-                            exit_code: ui_exit_code,
-                            duration_ms: started.elapsed().as_millis() as u64,
-                            failed,
-                        },
-                        &agent.workdir,
-                    )
-                    .await;
-            }
+            agent
+                .hooks
+                .run_event(
+                    &HookEvent::PostToolUse {
+                        tool_name: kind.name().to_string(),
+                        tool_input: payload.to_string(),
+                        tool_response: formatted.clone(),
+                        exit_code: ui_exit_code,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                    },
+                    &agent.workdir,
+                )
+                .await;
             (formatted, failed)
         }
         Err(err) => {
