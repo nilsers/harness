@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `!` prefix runs a local shell command in the TUI; successful output is injected into the agent's context (blocked while busy or in Plan Mode) [#TBD]
+- `!` prefix runs a local shell command in the TUI; successful output is injected into the agent's context (blocked while busy or in Plan Mode) [#b385ab1]
 
 ## [1.14.0] – 2026-12-18
 
