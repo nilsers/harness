@@ -57,6 +57,7 @@ pub(crate) enum ServerHealth {
     Down(String),
 }
 
+#[derive(Debug)]
 pub(crate) enum RpcError {
     Transport(anyhow::Error),
     /// Non-success HTTP status from an MCP server endpoint. Carries the
@@ -70,6 +71,7 @@ pub(crate) enum RpcError {
     Protocol {
         code: Option<i64>,
         message: String,
+        data: Option<Value>,
     },
 }
 
@@ -84,10 +86,12 @@ impl RpcError {
             RpcError::Protocol {
                 code: Some(code),
                 message,
+                ..
             } => anyhow!("MCP error ({code}) from server '{server_name}': {message}"),
             RpcError::Protocol {
                 code: None,
                 message,
+                ..
             } => anyhow!("MCP error from server '{server_name}': {message}"),
         }
     }

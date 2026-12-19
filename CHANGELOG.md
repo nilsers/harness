@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- MCP clients detect the modern (2026-07-28) protocol era per server: stdio probes `server/discover` before `initialize` and falls back to legacy initialize on timeout or unrecognized errors; HTTP probes with a modern `tools/list` and reads `-32022` rejection bodies; modern-era servers get per-request `_meta` envelopes with protocolVersion, clientInfo, and clientCapabilities instead of an initialize handshake [db74b53] (tests green, `stdio_probe_detects_modern_server_and_skips_initialize`, `stdio_probe_negotiates_version_from_error_data`, `stdio_probe_times_out_and_falls_back_to_initialize`)
 - `docs/mcp-gaps.md` audits `src/mcp/` against the MCP `2025-06-18` schema and lists missing server features (resources, prompts, elicitation, sampling, roots, logging, completion) and protocol hygiene items, with a recommended build order [dabbf61]
 
 ### Fixed

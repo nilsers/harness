@@ -25,6 +25,11 @@ use super::super::stdio::{
     STDIO_MCP_PROTOCOL_VERSION,
 };
 use super::super::stdio::{CLIENT_INFO_NAME, MAX_TOOLS_LIST_PAGES};
+use super::metadata::{
+    encode_header_value, header_values_for_tool, mcp_method_header, modern_params,
+    parse_supported_versions, validate_x_mcp_headers, MODERN_HEADER_MISMATCH,
+    MODERN_PROTOCOL_VERSION, MODERN_UNSUPPORTED_VERSION,
+};
 use super::protocol::{
     close_http_session, collect_listed_tools, extract_matching_jsonrpc, extract_next_cursor,
     probe_www_authenticate,
@@ -44,12 +49,88 @@ pub(crate) struct HttpConnection {
     pub(crate) auth: HttpAuth,
     pub(crate) session_id: Option<String>,
     pub(crate) protocol_version: String,
+    pub(crate) modern: bool,
     pub(crate) next_id: AtomicU64,
 }
 
 pub(crate) enum TransportState {
     Stdio(StdioConnection),
     Http(HttpConnection),
+}
+
+enum ModernProbe {
+    Modern(String),
+    Legacy,
+    Err(RpcError),
+}
+
+fn parse_rejected_modern_error(message: &str) -> Option<(i64, String, Option<Value>)> {
+    let start = message.find(r#""jsonrpc""#)?;
+    let parsed: Value = serde_json::from_str(&message[start..]).ok()?;
+    let err = parsed.get("error")?;
+    let code = err.get("code").and_then(Value::as_i64)?;
+    let m = err
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let data = err.get("data").cloned();
+    Some((code, m, data))
+}
+
+fn recognized_modern_error(err: &RpcError) -> Option<(i64, Option<Value>)> {
+    match err {
+        RpcError::Protocol {
+            code: Some(MODERN_UNSUPPORTED_VERSION),
+            data,
+            ..
+        } => Some((MODERN_UNSUPPORTED_VERSION, data.clone())),
+        _ => None,
+    }
+}
+
+async fn stdio_probe_modern(conn: &mut StdioConnection, timeout: Duration) -> ModernProbe {
+    match stdio_send_request(conn, "server/discover", json!({}), timeout).await {
+        Ok(result) => {
+            let offered: Vec<String> = result
+                .get("supportedVersions")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            match pick_version(&offered) {
+                Some(v) => ModernProbe::Modern(v),
+                None => ModernProbe::Err(RpcError::Protocol {
+                    code: Some(MODERN_UNSUPPORTED_VERSION),
+                    message: "server/discover returned no supportedVersions".to_string(),
+                    data: None,
+                }),
+            }
+        }
+        Err(err) => match recognized_modern_error(&err) {
+            Some((_, data)) => {
+                let offered = parse_supported_versions(data.as_ref().unwrap_or(&Value::Null));
+                match pick_version(&offered) {
+                    Some(v) => ModernProbe::Modern(v),
+                    None => ModernProbe::Err(err),
+                }
+            }
+            None => ModernProbe::Legacy,
+        },
+    }
+}
+
+fn pick_version(versions: &[String]) -> Option<String> {
+    versions
+        .iter()
+        .find(|v| v.as_str() == MODERN_PROTOCOL_VERSION)
+        .or_else(|| versions.iter().find(|v| v.starts_with("2026")))
+        .or_else(|| versions.last())
+        .cloned()
 }
 
 pub struct McpServer {
@@ -311,6 +392,7 @@ impl McpServer {
 
         let mut conn = StdioConnection {
             protocol_version: None,
+            modern: false,
             stdin,
             reader_done,
             stderr_done,
@@ -319,37 +401,57 @@ impl McpServer {
             next_id: 1,
         };
 
-        let init_params = json!({
-            "protocolVersion": STDIO_MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": CLIENT_INFO_NAME, "version": env!("CARGO_PKG_VERSION")}
-        });
-        let init = match stdio_send_request(&mut conn, "initialize", init_params, timeout).await {
-            Ok(v) => v,
-            Err(rpc_err) => {
-                abort_stdio_connection(conn).await;
-                return Err(rpc_err);
+        let probe_timeout = Duration::from_secs(timeout.as_secs().min(10));
+        let discovered = stdio_probe_modern(&mut conn, probe_timeout).await;
+        match discovered {
+            ModernProbe::Modern(version) => {
+                conn.modern = true;
+                conn.protocol_version = Some(version);
+                *self.protocol_version.lock().await = conn.protocol_version.clone();
+                debug_log::log(
+                    "mcp.start",
+                    &format!(
+                        "server={name} stdio modern protocol_version={}",
+                        conn.protocol_version.as_deref().unwrap_or_default()
+                    ),
+                );
             }
-        };
-        if let Some(ver) = init.get("protocolVersion").and_then(Value::as_str) {
-            if !ver.trim().is_empty() {
-                conn.protocol_version = Some(ver.trim().to_string());
-                *self.protocol_version.lock().await = Some(ver.trim().to_string());
+            ModernProbe::Legacy | ModernProbe::Err(_) => {
+                conn.modern = false;
+                let init_params = json!({
+                    "protocolVersion": STDIO_MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": CLIENT_INFO_NAME, "version": env!("CARGO_PKG_VERSION")}
+                });
+                let init =
+                    match stdio_send_request(&mut conn, "initialize", init_params, timeout).await {
+                        Ok(v) => v,
+                        Err(rpc_err) => {
+                            abort_stdio_connection(conn).await;
+                            return Err(rpc_err);
+                        }
+                    };
+                if let Some(ver) = init.get("protocolVersion").and_then(Value::as_str) {
+                    if !ver.trim().is_empty() {
+                        conn.protocol_version = Some(ver.trim().to_string());
+                        *self.protocol_version.lock().await = Some(ver.trim().to_string());
+                    }
+                }
+                debug_log::log(
+                    "mcp.start",
+                    &format!(
+                        "server={name} stdio initialized protocol_version={}: {}",
+                        conn.protocol_version
+                            .as_deref()
+                            .unwrap_or(STDIO_MCP_PROTOCOL_VERSION),
+                        init.get("serverInfo")
+                            .map(|v| v.to_string())
+                            .unwrap_or_default()
+                    ),
+                );
+                stdio_send_notification(&mut conn, "notifications/initialized", json!({})).await;
             }
         }
-        debug_log::log(
-            "mcp.start",
-            &format!(
-                "server={name} stdio initialized protocol_version={}: {}",
-                conn.protocol_version
-                    .as_deref()
-                    .unwrap_or(STDIO_MCP_PROTOCOL_VERSION),
-                init.get("serverInfo")
-                    .map(|v| v.to_string())
-                    .unwrap_or_default()
-            ),
-        );
-        stdio_send_notification(&mut conn, "notifications/initialized", json!({})).await;
 
         let mut tools = Vec::new();
         let mut next_cursor: Option<String> = None;
@@ -371,6 +473,21 @@ impl McpServer {
             if next_cursor.is_none() {
                 break;
             }
+        }
+        if conn.modern {
+            tools.retain(|t| {
+                let ok = validate_x_mcp_headers(&t.input_schema).is_ok();
+                if !ok {
+                    debug_log::log(
+                        "mcp.http",
+                        &format!(
+                            "server={} rejected tool '{}' with invalid x-mcp-header schema",
+                            name, t.name
+                        ),
+                    );
+                }
+                ok
+            });
         }
 
         Ok((TransportState::Stdio(conn), tools))
@@ -580,10 +697,50 @@ impl McpServer {
             auth,
             session_id: None,
             protocol_version: HTTP_MCP_PROTOCOL_VERSION.to_string(),
+            modern: false,
             next_id: AtomicU64::new(1),
         };
 
-        self.http_handshake(&mut conn).await?;
+        match self
+            .http_probe_modern(&mut conn, MODERN_PROTOCOL_VERSION)
+            .await
+        {
+            ModernProbe::Modern(version) => {
+                conn.modern = true;
+                conn.protocol_version = version;
+                debug_log::log(
+                    "mcp.start",
+                    &format!(
+                        "server={} http modern protocol_version={}",
+                        self.config.name, conn.protocol_version
+                    ),
+                );
+            }
+            ModernProbe::Legacy => {
+                conn.modern = false;
+                conn.protocol_version = HTTP_MCP_PROTOCOL_VERSION.to_string();
+                debug_log::log(
+                    "mcp.start",
+                    &format!(
+                        "server={} http legacy fallback (probe: unrecognized 400 body)",
+                        self.config.name
+                    ),
+                );
+                self.http_handshake(&mut conn).await?;
+            }
+            ModernProbe::Err(e) => {
+                conn.modern = false;
+                conn.protocol_version = HTTP_MCP_PROTOCOL_VERSION.to_string();
+                debug_log::log(
+                    "mcp.start",
+                    &format!(
+                        "server={} http legacy fallback (probe: {e:?})",
+                        self.config.name
+                    ),
+                );
+                self.http_handshake(&mut conn).await?;
+            }
+        }
 
         let mut tools = Vec::new();
         let mut next_cursor: Option<String> = None;
@@ -595,7 +752,25 @@ impl McpServer {
             let listed = self
                 .http_request_with_session_recovery(&mut conn, "tools/list", list_params)
                 .await?;
-            collect_listed_tools(&listed, &mut tools);
+            let mut page = Vec::new();
+            collect_listed_tools(&listed, &mut page);
+            if conn.modern {
+                for tool in page {
+                    if let Err(reason) = validate_x_mcp_headers(&tool.input_schema) {
+                        debug_log::log(
+                            "mcp.http",
+                            &format!(
+                                "server={} rejected tool '{}' with invalid x-mcp-header schema: {reason}",
+                                self.config.name, tool.name
+                            ),
+                        );
+                        continue;
+                    }
+                    tools.push(tool);
+                }
+            } else {
+                tools.extend(page);
+            }
             next_cursor = extract_next_cursor(&listed);
             if next_cursor.is_none() {
                 break;
@@ -640,6 +815,38 @@ impl McpServer {
         Ok(())
     }
 
+    async fn http_probe_modern(&self, conn: &mut HttpConnection, version: &str) -> ModernProbe {
+        match self
+            .http_send_jsonrpc(conn, "tools/list", modern_params(version, json!({})))
+            .await
+        {
+            Ok(_) => ModernProbe::Modern(version.to_string()),
+            Err(RpcError::HttpStatus {
+                status: 400,
+                message,
+            }) => match parse_rejected_modern_error(&message) {
+                Some((code, _message, data)) if code == MODERN_UNSUPPORTED_VERSION => {
+                    let offered = parse_supported_versions(data.as_ref().unwrap_or(&json!({})));
+                    let picked = pick_version(&offered).unwrap_or_else(|| version.to_string());
+                    match self
+                        .http_send_jsonrpc(conn, "tools/list", modern_params(&picked, json!({})))
+                        .await
+                    {
+                        Ok(_) => ModernProbe::Modern(picked),
+                        Err(retry) => ModernProbe::Err(retry),
+                    }
+                }
+                Some((c, m, d)) => ModernProbe::Err(RpcError::Protocol {
+                    code: Some(c),
+                    message: m,
+                    data: d,
+                }),
+                None => ModernProbe::Legacy,
+            },
+            Err(err) => ModernProbe::Err(err),
+        }
+    }
+
     pub(crate) async fn http_request_with_session_recovery(
         &self,
         conn: &mut HttpConnection,
@@ -660,6 +867,22 @@ impl McpServer {
                 );
                 self.http_handshake(conn).await?;
                 self.http_send_jsonrpc(conn, method, params).await
+            }
+            Err(RpcError::Protocol {
+                code: Some(MODERN_HEADER_MISMATCH),
+                ..
+            }) if conn.modern => {
+                match self
+                    .http_send_jsonrpc(
+                        conn,
+                        "tools/list",
+                        modern_params(&conn.protocol_version, json!({})),
+                    )
+                    .await
+                {
+                    Ok(_) => self.http_send_jsonrpc(conn, method, params).await,
+                    Err(retry) => Err(retry),
+                }
             }
             Err(e) => Err(e),
         }
@@ -687,13 +910,39 @@ impl McpServer {
         params: Value,
     ) -> std::result::Result<Value, RpcError> {
         let id = conn.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut params = params;
+        if conn.modern {
+            params = modern_params(&conn.protocol_version, params);
+        }
         let payload = json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
         });
-        self.http_post_payload(conn, &payload, Some(id)).await
+        self.http_post_payload(conn, &payload, Some(id))
+            .await
+            .map_err(|err| self.annotate_modern_protocol_error(conn, err))
+    }
+
+    fn annotate_modern_protocol_error(&self, conn: &HttpConnection, err: RpcError) -> RpcError {
+        if !conn.modern {
+            return err;
+        }
+        let RpcError::HttpStatus { status, message } = &err else {
+            return err;
+        };
+        if *status != 400 {
+            return err;
+        }
+        match parse_rejected_modern_error(message) {
+            Some((code, m, data)) => RpcError::Protocol {
+                code: Some(code),
+                message: m,
+                data,
+            },
+            None => err,
+        }
     }
 
     async fn http_post_payload(
@@ -726,9 +975,62 @@ impl McpServer {
                 ),
                 (
                     "MCP-Protocol-Version".to_string(),
-                    conn.protocol_version.clone(),
+                    if conn.modern {
+                        conn.protocol_version.clone()
+                    } else {
+                        HTTP_MCP_PROTOCOL_VERSION.to_string()
+                    },
                 ),
             ];
+            if conn.modern {
+                let method = payload
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                headers.push(("Mcp-Method".to_string(), mcp_method_header(method)));
+                match method {
+                    "tools/call" => {
+                        if let Some(name) = payload
+                            .get("params")
+                            .and_then(|p| p.get("name"))
+                            .and_then(Value::as_str)
+                        {
+                            headers.push(("Mcp-Name".to_string(), encode_header_value(name)));
+                        }
+                    }
+                    "resources/read" | "prompts/get" => {
+                        if let Some(uri) = payload
+                            .get("params")
+                            .and_then(|p| p.get("uri"))
+                            .and_then(Value::as_str)
+                        {
+                            headers.push(("Mcp-Name".to_string(), encode_header_value(uri)));
+                        }
+                    }
+                    _ => {}
+                }
+                if method == "tools/call" {
+                    if let (Some(name), Some(args)) = (
+                        payload
+                            .get("params")
+                            .and_then(|p| p.get("name"))
+                            .and_then(Value::as_str),
+                        payload.get("params").and_then(|p| p.get("arguments")),
+                    ) {
+                        let schema = self.tools.try_lock().ok().and_then(|guard| {
+                            guard
+                                .iter()
+                                .find(|t| t.name == name)
+                                .map(|t| t.input_schema.clone())
+                        });
+                        if let Some(schema) = schema {
+                            for (k, v) in header_values_for_tool(name, args, &schema) {
+                                headers.push((k, v));
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(ref sid) = conn.session_id {
                 headers.push(("Mcp-Session-Id".to_string(), sid.clone()));
             }
@@ -810,7 +1112,15 @@ impl McpServer {
             }
 
             if !status.is_success() {
-                let preview = truncate_utf8_prefix(resp.text().trim(), 200);
+                let body = resp.text().trim().to_string();
+                let preview = truncate_utf8_prefix(
+                    &body,
+                    if status == StatusCode::BAD_REQUEST {
+                        4000
+                    } else {
+                        200
+                    },
+                );
                 return Err(RpcError::HttpStatus {
                     status: status.as_u16(),
                     message: format!(

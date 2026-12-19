@@ -88,12 +88,14 @@ pub(crate) fn extract_matching_jsonrpc(
             Err(RpcError::Protocol {
                 code: None,
                 message: format!("JSON-RPC batch missing response for id {expected_id}"),
+                data: None,
             })
         }
         Value::Object(_) => parse_jsonrpc_envelope(val),
         _ => Err(RpcError::Protocol {
             code: None,
             message: "unexpected non-object JSON-RPC response".to_string(),
+            data: None,
         }),
     }
 }

@@ -58,9 +58,16 @@ impl McpServer {
 
         match result {
             Ok(value) => Ok(parse_call_result(&value)),
-            Err(RpcError::Protocol { code, message }) => {
-                Err(RpcError::Protocol { code, message }.into_anyhow(&self.config.name))
+            Err(RpcError::Protocol {
+                code,
+                message,
+                data,
+            }) => Err(RpcError::Protocol {
+                code,
+                message,
+                data,
             }
+            .into_anyhow(&self.config.name)),
             Err(RpcError::NeedsSignIn(reason)) => {
                 drop(state);
                 self.alive.store(false, Ordering::Release);

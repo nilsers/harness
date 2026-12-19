@@ -5,6 +5,7 @@
 
 pub mod calls;
 pub mod lifecycle;
+pub(crate) mod metadata;
 mod protocol;
 
 pub use lifecycle::McpServer;

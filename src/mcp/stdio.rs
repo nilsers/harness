@@ -31,6 +31,7 @@ pub(crate) type StderrTail = std::sync::Arc<std::sync::Mutex<VecDeque<String>>>;
 pub(crate) struct StdioConnection {
     /// Protocol version reported by the server in `initialize`.
     pub(crate) protocol_version: Option<String>,
+    pub(crate) modern: bool,
     pub(crate) stdin: ChildStdin,
     pub(crate) reader_done: tokio::task::JoinHandle<()>,
     pub(crate) stderr_done: tokio::task::JoinHandle<()>,
@@ -156,6 +157,7 @@ pub(crate) fn parse_jsonrpc_envelope(msg: &Value) -> std::result::Result<Value, 
                 .and_then(Value::as_str)
                 .unwrap_or("unknown")
                 .to_string(),
+            data: err.get("data").cloned(),
         })
     } else {
         match msg.get("result") {
@@ -163,6 +165,7 @@ pub(crate) fn parse_jsonrpc_envelope(msg: &Value) -> std::result::Result<Value, 
             None => Err(RpcError::Protocol {
                 code: None,
                 message: "MCP response missing result".to_string(),
+                data: None,
             }),
         }
     }
@@ -188,6 +191,16 @@ pub(crate) async fn stdio_send_request(
     params: Value,
     timeout: Duration,
 ) -> std::result::Result<Value, RpcError> {
+    let params = if conn.modern {
+        crate::mcp::client::metadata::modern_params(
+            conn.protocol_version
+                .as_deref()
+                .unwrap_or(crate::mcp::client::metadata::MODERN_PROTOCOL_VERSION),
+            params,
+        )
+    } else {
+        params
+    };
     let id = conn.next_id;
     conn.next_id += 1;
     let (tx, rx) = oneshot::channel();

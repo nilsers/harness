@@ -334,3 +334,140 @@ fn tempfile_dir(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+const MODERN_DISCOVER_SERVER: &str = r#"import sys, json
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    rid = req.get("id")
+    params = req.get("params") or {}
+    meta = params.get("_meta") or {}
+    if method == "server/discover":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}}
+    elif method == "tools/list":
+        assert meta.get("io.modelcontextprotocol/protocolVersion"), "modern tools/list must carry _meta protocolVersion"
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "complete", "tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {}}}]}}
+    elif method == "initialize":
+        raise AssertionError("modern server must not receive initialize")
+    elif rid is not None:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+
+const VERSION_MISMATCH_SERVER: &str = r#"import sys, json
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    rid = req.get("id")
+    if method == "server/discover":
+        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32022, "message": "unsupported protocol version", "data": {"supported": ["2026-06-01"], "requested": "2026-07-28"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "complete", "tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {}}}]}}
+    elif rid is not None:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+
+const SILENT_THEN_LEGACY: &str = r#"import sys, json
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    rid = req.get("id")
+    if method == "server/discover":
+        continue
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake", "version": "0.0.1"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {}}}]}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+
+fn discover_test_config(name: &str, script: &std::path::Path) -> McpServerConfig {
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    McpServerConfig {
+        timeout_secs: 1,
+        ..trusted_test_config(name, &python, &[script.to_str().unwrap()])
+    }
+}
+
+async fn start_probe_server(dir: &std::path::Path, script_body: &str) -> std::sync::Arc<McpServer> {
+    let script = dir.join("server.py");
+    std::fs::write(&script, script_body).unwrap();
+    let cfg = discover_test_config("probe.srv", &script);
+    let trust = TrustStore::with_path(dir.join("trust.json"));
+    trust
+        .trust(&cfg.name, &server_fingerprint(&cfg))
+        .await
+        .unwrap();
+    McpServer::start_with_trust(
+        cfg,
+        CredentialStore::with_path(dir.join("auth.json")),
+        trust,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn stdio_probe_detects_modern_server_and_skips_initialize() {
+    let srv =
+        start_probe_server(&tempfile_dir("mcp_modern_discover"), MODERN_DISCOVER_SERVER).await;
+    let names: Vec<_> = srv.tools().await.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names, vec!["echo".to_string()]);
+    assert_eq!(srv.protocol_version().as_deref(), Some("2026-07-28"));
+    McpManager::from_started_servers(vec![srv])
+        .await
+        .shutdown()
+        .await;
+}
+
+#[tokio::test]
+async fn stdio_probe_negotiates_version_from_error_data() {
+    let srv = start_probe_server(
+        &tempfile_dir("mcp_version_mismatch"),
+        VERSION_MISMATCH_SERVER,
+    )
+    .await;
+    let names: Vec<_> = srv.tools().await.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names, vec!["echo".to_string()]);
+    assert_eq!(srv.protocol_version().as_deref(), Some("2026-06-01"));
+    McpManager::from_started_servers(vec![srv])
+        .await
+        .shutdown()
+        .await;
+}
+
+#[tokio::test]
+async fn stdio_probe_times_out_and_falls_back_to_initialize() {
+    let srv = start_probe_server(&tempfile_dir("mcp_probe_timeout"), SILENT_THEN_LEGACY).await;
+    assert!(srv.is_up(), "legacy fallback must still connect");
+    assert_eq!(srv.protocol_version().as_deref(), Some("2024-11-05"));
+    assert!(
+        !srv.tools().await.is_empty(),
+        "tools must load after fallback"
+    );
+    McpManager::from_started_servers(vec![srv])
+        .await
+        .shutdown()
+        .await;
+}
