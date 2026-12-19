@@ -53,7 +53,7 @@ Dropped deliberately: TSV file, log.sh, transcript audit, cross-model review —
 
 A few AGENTS.md bullets for changelogs and commits:
 
-- [ ] Name the source; no "not just X but Y"; no abstract metaphor nouns; active voice; one idea per sentence.
+- [x] Name the source; no "not just X but Y"; no abstract metaphor nouns; active voice; one idea per sentence. Added as an AGENTS.md Output style bullet covering commits and changelogs.
 
 ## 6. CHANGELOG evidence rule
 
