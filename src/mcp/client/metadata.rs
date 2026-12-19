@@ -23,7 +23,7 @@ pub(crate) fn client_info() -> Value {
 pub(crate) fn modern_meta(version: &str) -> Value {
     json!({
         META_PROTOCOL_VERSION: version,
-        META_CLIENT_CAPABILITIES: {},
+        META_CLIENT_CAPABILITIES: json!({"elicitation": {"form": {}, "url": {}}}),
         META_CLIENT_INFO: client_info(),
     })
 }

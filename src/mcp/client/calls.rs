@@ -8,13 +8,26 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tokio::sync::{mpsc, oneshot};
+
 use super::super::stdio::{format_error_with_stderr, stdio_send_request};
-use super::super::types::{McpServerStatus, McpToolCallResult, RpcError, ServerHealth};
+use super::super::types::{
+    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpServerStatus, McpToolCallResult,
+    RpcError, ServerHealth,
+};
 use super::lifecycle::{McpServer, TransportState};
 
+const MAX_MRTR_ROUNDS: usize = 4;
+
 impl McpServer {
-    pub(crate) async fn call(&self, tool: &str, args: Value) -> Result<McpToolCallResult> {
+    pub(crate) async fn call(
+        &self,
+        tool: &str,
+        args: Value,
+        elicit_tx: Option<mpsc::Sender<ElicitExchange>>,
+    ) -> Result<McpToolCallResult> {
         let timeout = Duration::from_secs(self.config.timeout_secs);
+        let mut elicit_tx = elicit_tx;
         let mut state = self.state.lock().await;
         if !self.is_trusted().await {
             drop(state);
@@ -45,14 +58,73 @@ impl McpServer {
             };
         }
 
-        let params = json!({"name": tool, "arguments": args});
-        let result = match state.as_mut().expect("checked is_some") {
-            TransportState::Stdio(conn) => {
-                stdio_send_request(conn, "tools/call", params, timeout).await
+        let mut base = json!({"name": tool, "arguments": args});
+        let mut request_state: Option<Value> = None;
+        let mut input_responses: Option<Value> = None;
+        let mut rounds = 0;
+
+        let result = loop {
+            rounds += 1;
+            if rounds > MAX_MRTR_ROUNDS {
+                break Err(RpcError::Protocol {
+                    code: None,
+                    message: "too many MRTR rounds from server".to_string(),
+                    data: None,
+                });
             }
-            TransportState::Http(conn) => {
-                self.http_request_with_session_recovery(conn, "tools/call", params)
-                    .await
+            if let Some(state_token) = request_state.take() {
+                base["requestState"] = state_token;
+            }
+            if let Some(responses) = input_responses.take() {
+                base["inputResponses"] = responses;
+            }
+            let result = match state.as_mut().expect("checked is_some") {
+                TransportState::Stdio(conn) => {
+                    stdio_send_request(conn, "tools/call", base.clone(), timeout).await
+                }
+                TransportState::Http(conn) => {
+                    self.http_request_with_session_recovery(conn, "tools/call", base.clone())
+                        .await
+                }
+            };
+            match result {
+                Ok(value) => match mrtr_action(&value) {
+                    MrtrAction::Complete => break Ok(value),
+                    MrtrAction::InputRequired {
+                        input_requests,
+                        state: next_state,
+                    } => {
+                        match collect_input_responses(
+                            &input_requests,
+                            &next_state,
+                            &mut elicit_tx,
+                            timeout,
+                        )
+                        .await
+                        {
+                            Ok(Some(responses)) => {
+                                request_state = Some(next_state);
+                                input_responses = Some(responses);
+                            }
+                            Ok(None) => {
+                                break Err(RpcError::Protocol {
+                                    code: None,
+                                    message: "server cancelled the request".to_string(),
+                                    data: None,
+                                })
+                            }
+                            Err(err) => break Err(RpcError::Transport(err)),
+                        }
+                    }
+                    MrtrAction::Invalid => {
+                        break Err(RpcError::Protocol {
+                            code: None,
+                            message: "server returned an unknown resultType; expected \"complete\" or \"input_required\"".to_string(),
+                            data: Some(value),
+                        })
+                    }
+                },
+                Err(err) => break Err(err),
             }
         };
 
@@ -158,4 +230,101 @@ fn parse_call_result(value: &Value) -> McpToolCallResult {
         }
     }
     McpToolCallResult { is_error, text }
+}
+
+enum MrtrAction {
+    Complete,
+    InputRequired {
+        input_requests: Vec<(String, Value)>,
+        state: Value,
+    },
+    Invalid,
+}
+
+fn mrtr_action(value: &Value) -> MrtrAction {
+    match value.get("resultType").and_then(Value::as_str) {
+        None | Some("complete") => MrtrAction::Complete,
+        Some("input_required") => {
+            let Some(input_requests) = value.get("inputRequests").and_then(Value::as_object) else {
+                return MrtrAction::Invalid;
+            };
+            let Some(state) = value.get("requestState").cloned() else {
+                return MrtrAction::Invalid;
+            };
+            MrtrAction::InputRequired {
+                input_requests: input_requests
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                state,
+            }
+        }
+        Some(_) => MrtrAction::Invalid,
+    }
+}
+
+async fn collect_input_responses(
+    input_requests: &[(String, Value)],
+    request_state: &Value,
+    elicit_tx: &mut Option<mpsc::Sender<ElicitExchange>>,
+    timeout: Duration,
+) -> Result<Option<Value>> {
+    let mut responses = serde_json::Map::new();
+    for (name, request) in input_requests {
+        let Some(kind) = input_request_kind(request) else {
+            responses.insert(
+                name.clone(),
+                json!({
+                    "action": "error",
+                    "message": "harness does not support this request type"
+                }),
+            );
+            continue;
+        };
+        let Some(elicit_tx) = elicit_tx.as_mut() else {
+            bail!("MCP server requires elicitation input, but no user channel is available; decline the call or run interactively");
+        };
+        let elicit = ElicitRequest::parse(kind, request);
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let sent = elicit_tx.send((elicit, reply_tx)).await;
+        let reply = match sent {
+            Ok(()) => match tokio::time::timeout(timeout, reply_rx).await {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(_)) | Err(_) => ElicitReply::Decline("no elicitation response".into()),
+            },
+            Err(_) => ElicitReply::Decline("no elicitation response".into()),
+        };
+        let was_cancel = matches!(reply, ElicitReply::Cancel);
+        let outcome = match reply {
+            ElicitReply::Accept(content) => {
+                json!({"action": "accept", "content": content, "requestState": request_state})
+            }
+            ElicitReply::Cancel => {
+                json!({"action": "cancel", "requestState": request_state})
+            }
+            ElicitReply::Decline(reason) => json!({
+                "action": "error",
+                "message": reason,
+                "requestState": request_state,
+            }),
+        };
+        responses.insert(name.clone(), outcome);
+        if was_cancel {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Value::Object(responses)))
+}
+
+fn input_request_kind(request: &Value) -> Option<ElicitKind> {
+    if request.get("mode").is_some() {
+        return Some(ElicitKind::Deprecated);
+    }
+    if request.get("message").is_some() || request.get("requestedSchema").is_some() {
+        return Some(ElicitKind::Form);
+    }
+    if request.get("url").is_some() {
+        return Some(ElicitKind::Url);
+    }
+    None
 }

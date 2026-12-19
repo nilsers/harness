@@ -3,6 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::agent::ApprovalDecision;
+use crate::mcp::types::{ElicitKind, ElicitReply};
 use crate::session::TranscriptItem;
 
 use super::super::state::{AgentStatus, App, ScrollState, ToastLevel};
@@ -58,6 +59,84 @@ pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
         app.set_status(AgentStatus::Idle);
     }
 }
+pub(super) fn handle_elicitation_key(app: &mut App, key: KeyEvent) {
+    if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
+        if let Some(elicitation) = app.pending_elicitation.take() {
+            app.approval_scroll = 0;
+            let _ = elicitation
+                .reply
+                .send(ElicitReply::Decline("cancelled".into()));
+            app.set_status(AgentStatus::Idle);
+        }
+        return;
+    }
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.approval_scroll = app.approval_scroll.saturating_sub(1);
+            return;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.approval_scroll = app.approval_scroll.saturating_add(1);
+            return;
+        }
+        KeyCode::PageUp => {
+            app.approval_scroll = app.approval_scroll.saturating_sub(8);
+            return;
+        }
+        KeyCode::PageDown => {
+            app.approval_scroll = app.approval_scroll.saturating_add(8);
+            return;
+        }
+        _ => {}
+    }
+    let Some(elicitation) = app.pending_elicitation.as_ref() else {
+        return;
+    };
+    let is_cancel =
+        matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N')) || key.code == KeyCode::Esc;
+    let reply = match elicitation.request.kind {
+        ElicitKind::Url
+            if key.code == KeyCode::Enter
+                || matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) =>
+        {
+            ElicitReply::Accept(serde_json::Value::Null)
+        }
+        ElicitKind::Url => {
+            if is_cancel {
+                ElicitReply::Cancel
+            } else {
+                return;
+            }
+        }
+        ElicitKind::Form if is_cancel => ElicitReply::Decline("user declined".into()),
+        ElicitKind::Form if key.code == KeyCode::Enter => {
+            let input = app.input.trim();
+            match serde_json::from_str::<serde_json::Value>(input) {
+                Ok(value) => ElicitReply::Accept(value),
+                Err(err) => {
+                    app.show_toast(
+                        format!("Input must be valid JSON: {err}"),
+                        ToastLevel::Warning,
+                    );
+                    return;
+                }
+            }
+        }
+        ElicitKind::Form => return,
+        ElicitKind::Deprecated if key.code == KeyCode::Enter || key.code == KeyCode::Esc => {
+            ElicitReply::Decline("unsupported request type".into())
+        }
+        ElicitKind::Deprecated => return,
+    };
+    if let Some(elicitation) = app.pending_elicitation.take() {
+        app.input.clear();
+        app.cursor = 0;
+        app.approval_scroll = 0;
+        let _ = elicitation.reply.send(reply);
+        app.set_status(AgentStatus::Idle);
+    }
+}
+
 pub(super) fn handle_help_modal_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {

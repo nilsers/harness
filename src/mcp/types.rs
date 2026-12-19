@@ -11,6 +11,47 @@ pub struct McpToolCallResult {
 }
 
 #[derive(Debug, Clone)]
+pub struct ElicitRequest {
+    pub kind: ElicitKind,
+    pub message: Option<String>,
+    pub schema: Option<Value>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElicitKind {
+    Form,
+    Url,
+    Deprecated,
+}
+
+#[derive(Debug, Clone)]
+pub enum ElicitReply {
+    Accept(Value),
+    Cancel,
+    Decline(String),
+}
+
+pub type ElicitExchange = (ElicitRequest, tokio::sync::oneshot::Sender<ElicitReply>);
+
+impl ElicitRequest {
+    pub(crate) fn parse(kind: ElicitKind, value: &Value) -> Self {
+        Self {
+            kind,
+            message: value
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            schema: value
+                .get("requestedSchema")
+                .or_else(|| value.get("schema"))
+                .cloned(),
+            url: value.get("url").and_then(Value::as_str).map(str::to_string),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct McpTool {
     pub name: String,
     pub description: String,

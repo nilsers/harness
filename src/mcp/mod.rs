@@ -22,7 +22,9 @@ use config::{load_mcp_configs, McpServerConfig};
 use oauth::{CredentialStore, TrustStore};
 use types::McpServerStatus;
 
-pub use types::McpToolCallResult as ToolCallResult;
+pub use types::{
+    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpToolCallResult as ToolCallResult,
+};
 
 pub const MAX_OPENAI_TOOL_NAME_LEN: usize = 64;
 
@@ -258,7 +260,12 @@ impl McpManager {
             .map(|s| s.timeout_secs())
     }
 
-    pub async fn call(&self, wire_name: &str, args: Value) -> Result<ToolCallResult> {
+    pub async fn call(
+        &self,
+        wire_name: &str,
+        args: Value,
+        elicit_tx: Option<mpsc::Sender<ElicitExchange>>,
+    ) -> Result<ToolCallResult> {
         let info = self
             .resolve(wire_name)
             .ok_or_else(|| anyhow::anyhow!("unknown MCP tool '{wire_name}'"))?;
@@ -267,7 +274,7 @@ impl McpManager {
             .iter()
             .find(|s| s.name() == info.server)
             .ok_or_else(|| anyhow::anyhow!("MCP server '{}' not found", info.server))?;
-        let res = server.call(&info.tool, args).await;
+        let res = server.call(&info.tool, args, elicit_tx).await;
         if server.needs_sign_in()
             || matches!(server.status(), McpServerStatus::AwaitingTrust { .. })
         {

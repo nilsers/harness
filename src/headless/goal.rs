@@ -129,7 +129,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         }
 
         match ev {
-            AgentEvent::UserShellDone { .. } => {}
+            AgentEvent::UserShellDone { .. } | AgentEvent::RequestElicitation { .. } => {}
             AgentEvent::GoalStarted {
                 objective,
                 max_iterations,

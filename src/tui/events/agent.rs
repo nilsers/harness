@@ -12,7 +12,9 @@ use crate::session::TranscriptItem;
 use crate::tool::ToolKind;
 use crate::tool::ToolRoute;
 
-use super::super::state::{ActiveGoal, AgentStatus, App, PendingApproval, ToastLevel};
+use super::super::state::{
+    ActiveGoal, AgentStatus, App, PendingApproval, PendingElicitation, ToastLevel,
+};
 use crate::agent::ExecutionMode;
 
 pub(crate) fn handle_agent_event(
@@ -68,6 +70,20 @@ pub(crate) fn handle_agent_event(
                 timeout_secs,
                 warning,
                 background,
+                reply,
+            });
+        }
+        AgentEvent::RequestElicitation {
+            server,
+            tool,
+            request,
+            reply,
+        } => {
+            app.set_status(AgentStatus::AwaitingApproval);
+            app.pending_elicitation = Some(PendingElicitation {
+                server,
+                tool,
+                request,
                 reply,
             });
         }

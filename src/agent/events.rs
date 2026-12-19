@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use tokio::sync::oneshot;
 
 use crate::llm::Usage;
+use crate::mcp::types::{ElicitReply, ElicitRequest};
 use crate::model_limits::ModelBudgets;
 use crate::tool::{ToolOutput, ToolRoute};
 
@@ -38,6 +39,12 @@ pub enum AgentEvent {
     ToolDeclined {
         kind: ToolRoute,
         command: String,
+    },
+    RequestElicitation {
+        server: String,
+        tool: String,
+        request: ElicitRequest,
+        reply: oneshot::Sender<ElicitReply>,
     },
     ToolBlockedInPlanMode {
         kind: ToolRoute,

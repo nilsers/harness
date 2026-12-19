@@ -89,6 +89,7 @@ impl App {
             code_indexing: false,
             mcp: None,
             pending_mcp_auth: None,
+            pending_elicitation: None,
             active_jobs: 0,
             slash_selected: 0,
             mention_selected: 0,
@@ -366,6 +367,7 @@ impl App {
 
     pub fn has_blocking_modal(&self) -> bool {
         self.pending_approval.is_some()
+            || self.pending_elicitation.is_some()
             || self.show_help_modal
             || self.show_system_prompt_modal
             || self.effort_selection.is_some()

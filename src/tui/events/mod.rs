@@ -48,10 +48,12 @@ use rename::handle_rename_keys;
 use mouse::classify_click;
 use vim::handle_vim_normal_key;
 
+use crate::mcp::types::ElicitKind;
 use agent::load_selected_session;
 pub(crate) use agent::{handle_agent_event, handle_user_shell_done};
 use modals::{
-    handle_approval_key, handle_help_modal_key, handle_search_key, handle_system_prompt_modal_key,
+    handle_approval_key, handle_elicitation_key, handle_help_modal_key, handle_search_key,
+    handle_system_prompt_modal_key,
 };
 
 pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
@@ -61,6 +63,19 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
+    if app
+        .pending_elicitation
+        .as_ref()
+        .is_some_and(|e| e.request.kind == ElicitKind::Form)
+    {
+        app.input.push_str(&input);
+        handle_elicitation_key(
+            app,
+            crossterm::event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        return;
+    }
+
     if let Some(ref mut pending) = app.pending_mcp_auth {
         let trimmed = input.trim();
         if looks_like_oauth_callback_paste(trimmed) {
@@ -326,6 +341,11 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
 
     if app.pending_approval.is_some() {
         handle_approval_key(app, key);
+        return;
+    }
+
+    if app.pending_elicitation.is_some() {
+        handle_elicitation_key(app, key);
         return;
     }
 

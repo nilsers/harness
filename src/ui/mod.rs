@@ -27,7 +27,7 @@ pub use format::suggest_error_remediation;
 pub(crate) use input::compute_visual_input_lines;
 use input::{input_prefix, render_input};
 use overlays::{
-    render_approval_modal, render_effort_selection, render_help_overlay,
+    render_approval_modal, render_effort_selection, render_elicitation_modal, render_help_overlay,
     render_mention_autocomplete, render_model_selection, render_session_selection,
     render_session_sidebar, render_skill_selection, render_slash_autocomplete,
     render_system_prompt_modal, render_upgrade_selection,
@@ -150,6 +150,17 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             approval.timeout_secs,
             approval.warning.as_deref(),
             approval.background,
+            app.approval_scroll,
+            palette,
+        );
+    }
+    if let Some(ref elicitation) = app.pending_elicitation {
+        render_elicitation_modal(
+            frame,
+            area,
+            &elicitation.server,
+            &elicitation.tool,
+            &elicitation.request,
             app.approval_scroll,
             palette,
         );

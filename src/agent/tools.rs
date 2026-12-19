@@ -7,6 +7,7 @@ use crate::components::FILTER_RAW_CAPTURE_BYTES;
 use crate::debug_log;
 use crate::hooks::HookEvent;
 use crate::llm::{LlmClient, Message};
+use crate::mcp::types::ElicitExchange;
 use crate::tool::{
     execute_bash_with_options, jobs, sanitize_terminal_output, truncate_output,
     truncate_output_with_spill, BashExecOptions, ToolKind, ToolOutput, ToolRoute, MAX_TIMEOUT_SECS,
@@ -60,9 +61,13 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
             return (err_text, true);
         }
     };
+    let (elicit_tx, elicit_rx) = mpsc::channel::<ElicitExchange>(1);
+    spawn_elicitation_forwarder(events.clone(), elicit_rx, server.clone(), tool.clone());
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(clamped_timeout),
-        agent.mcp.call(&wire_name, parsed_args),
+        agent
+            .mcp
+            .call(&wire_name, parsed_args, Some(elicit_tx.clone())),
     )
     .await;
     match output {
@@ -303,6 +308,29 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
             (err_text, true)
         }
     }
+}
+
+fn spawn_elicitation_forwarder(
+    events: mpsc::UnboundedSender<AgentEvent>,
+    mut requests: mpsc::Receiver<ElicitExchange>,
+    server: String,
+    tool: String,
+) {
+    tokio::spawn(async move {
+        while let Some((request, reply)) = requests.recv().await {
+            if events
+                .send(AgentEvent::RequestElicitation {
+                    server: server.clone(),
+                    tool: tool.clone(),
+                    request,
+                    reply,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
 }
 
 pub(super) async fn execute_tool_call<C: LlmClient>(

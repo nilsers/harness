@@ -14,6 +14,7 @@ pub use selection::*;
 
 use crate::agent::ApprovalDecision;
 use crate::markdown::IconMode;
+use crate::mcp::types::{ElicitReply, ElicitRequest};
 use crate::model_limits::ContextWindowSource;
 use crate::session::TranscriptItem;
 use crate::theme::Palette;
@@ -89,6 +90,14 @@ pub struct PendingApproval {
     pub warning: Option<String>,
     pub background: Option<u64>,
     pub reply: oneshot::Sender<ApprovalDecision>,
+}
+
+#[derive(Debug)]
+pub struct PendingElicitation {
+    pub server: String,
+    pub tool: String,
+    pub request: ElicitRequest,
+    pub reply: oneshot::Sender<ElicitReply>,
 }
 
 #[derive(Debug)]

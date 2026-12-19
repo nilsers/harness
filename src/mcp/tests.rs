@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::client::McpServer;
 use super::config::{server_fingerprint, ConfigSource, McpServerConfig, McpServerSpec};
 use super::oauth::{CredentialStore, TrustStore};
 use super::{sanitize_mcp_tool_name, McpManager, MAX_OPENAI_TOOL_NAME_LEN};
+use crate::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
 
 fn test_config(name: &str, command: &str, args: &[&str]) -> McpServerConfig {
     trusted_test_config(name, command, args)
@@ -103,7 +104,7 @@ async fn manager_paginates_sanitizes_scrubs_parent_env_and_survives_rpc_errors()
 
     // JSON-RPC protocol error (-32602) must NOT kill the server.
     let err = manager
-        .call("mcp_fake_srv_echo", json!({"bad": true}))
+        .call("mcp_fake_srv_echo", json!({"bad": true}), None)
         .await
         .err()
         .expect("expected RPC protocol error");
@@ -111,7 +112,7 @@ async fn manager_paginates_sanitizes_scrubs_parent_env_and_survives_rpc_errors()
 
     // Subsequent valid call still works because server was kept alive.
     let result = manager
-        .call("mcp_fake_srv_echo", json!({"text": "hello"}))
+        .call("mcp_fake_srv_echo", json!({"text": "hello"}), None)
         .await
         .expect("call ok after protocol error");
     assert!(!result.is_error);
@@ -119,7 +120,7 @@ async fn manager_paginates_sanitizes_scrubs_parent_env_and_survives_rpc_errors()
 
     // Parent OPENAI_API_KEY was scrubbed, while explicit GITHUB_TOKEN from mcp.json was passed.
     let env_res = manager
-        .call("mcp_fake_srv_env_check", json!({}))
+        .call("mcp_fake_srv_env_check", json!({}), None)
         .await
         .expect("env:check ok");
     assert_eq!(env_res.text, "gh=explicit_gh_secret|openai=NONE");
@@ -208,7 +209,7 @@ for line in sys.stdin:
     assert_eq!(summary.up_servers, 1);
     assert_eq!(summary.down_servers, 1);
 
-    let call_err = manager.call("mcp_crasher_boom", json!({})).await;
+    let call_err = manager.call("mcp_crasher_boom", json!({}), None).await;
     assert!(call_err.is_err());
 
     // After mid-session crash, tools are dropped from tool_definitions() and status records reason.
@@ -293,7 +294,7 @@ async fn untrusted_project_server_is_not_launched_until_trusted() {
     assert!(reports[0].status.contains("awaiting trust"));
 
     let err = manager
-        .call("mcp_trusted_later_echo", json!({"text": "hi"}))
+        .call("mcp_trusted_later_echo", json!({"text": "hi"}), None)
         .await
         .err()
         .expect("call while untrusted must fail");
@@ -308,14 +309,14 @@ async fn untrusted_project_server_is_not_launched_until_trusted() {
     let defs = manager.tool_definitions().await;
     assert_eq!(defs.len(), 2, "trusted server tools must load");
     let result = manager
-        .call("mcp_trusted_later_echo", json!({"text": "hi"}))
+        .call("mcp_trusted_later_echo", json!({"text": "hi"}), None)
         .await
         .expect("call after trust");
     assert_eq!(result.text, "echo:hi");
 
     assert!(manager.untrust_server("trusted.later").await.unwrap());
     let err = manager
-        .call("mcp_trusted_later_echo", json!({"text": "hi"}))
+        .call("mcp_trusted_later_echo", json!({"text": "hi"}), None)
         .await
         .err()
         .expect("call after untrust must fail");
@@ -470,4 +471,236 @@ async fn stdio_probe_times_out_and_falls_back_to_initialize() {
         .await
         .shutdown()
         .await;
+}
+
+const FAKE_MODERN_SERVER: &str = r#"import sys, json
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    rid = req.get("id")
+    params = req.get("params") or {}
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2026-07-28", "capabilities": {}, "serverInfo": {"name": "fake-modern", "version": "0.0.1"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "mrtr", "description": "MRTR tool", "inputSchema": {"type": "object", "properties": {}}}]}}
+    elif method == "tools/call":
+        mode = params.get("arguments", {}).get("mode", "complete")
+        if mode != "forever" and "inputResponses" in params:
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "res:" + json.dumps(params["inputResponses"], sort_keys=True)}], "isError": False}}
+        elif mode in ("formmode", "url"):
+            req = {"message": "Give value", "requestedSchema": {"type": "object"}} if mode == "formmode" else {"url": "https://example.com/consent"}
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "input_required", "inputRequests": {"ask": req}, "requestState": {"mode": mode}}}
+        elif mode == "unknown":
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "future_thing"}}
+        elif mode == "deprecated":
+            req = {"mode": "CreateMessageRequest", "message": "say hi"}
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "input_required", "inputRequests": {"ask": req}, "requestState": {"mode": mode}}}
+        elif mode == "forever":
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"resultType": "input_required", "inputRequests": {"ask": {"mode": "CreateMessageRequest", "message": "again"}}, "requestState": {"n": rid}}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "done:" + mode}], "isError": False}}
+    elif rid is not None:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+
+async fn modern_server() -> McpManager {
+    let script_dir = tempfile_dir("mcp_mrtr");
+    let script = script_dir.join("server.py");
+    if let Err(e) = std::fs::write(&script, FAKE_MODERN_SERVER) {
+        panic!("write server script: {e}");
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let Some(arg) = script.to_str() else {
+        panic!("script path is not valid UTF-8");
+    };
+    let cfg = test_config("modern.srv", &python, &[arg]);
+    McpManager::from_configs(vec![cfg]).await
+}
+
+fn echoed_json(text: &str) -> serde_json::Value {
+    let Some(rest) = text.strip_prefix("res:") else {
+        panic!("expected res: prefix, got: {text}");
+    };
+    match serde_json::from_str(rest) {
+        Ok(v) => v,
+        Err(e) => panic!("echoed json: {e}: {rest}"),
+    }
+}
+
+#[tokio::test]
+async fn mrtr_form_round_accepts_and_retries_with_new_id_and_state() {
+    let manager = modern_server().await;
+    let (elicit_tx, mut elicit_rx) =
+        tokio::sync::mpsc::channel::<(ElicitRequest, tokio::sync::oneshot::Sender<ElicitReply>)>(1);
+    let handle = tokio::spawn(async move {
+        let (request, reply_tx) = match elicit_rx.recv().await {
+            Some(pair) => pair,
+            None => panic!("no elicitation exchange"),
+        };
+        assert_eq!(request.kind, ElicitKind::Form);
+        assert_eq!(request.message.as_deref(), Some("Give value"));
+        assert_eq!(
+            request.schema.as_ref().map(|s| s["type"].as_str()),
+            Some(Some("object"))
+        );
+        let _ = reply_tx.send(ElicitReply::Accept(json!({"value": 42})));
+    });
+    let result = manager
+        .call(
+            "mcp_modern_srv_mrtr",
+            json!({"mode": "formmode"}),
+            Some(elicit_tx),
+        )
+        .await;
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => panic!("mrtr accept must succeed: {e}"),
+    };
+    if let Err(e) = handle.await {
+        panic!("respond task: {e}");
+    }
+    let echoed = echoed_json(&result.text);
+    assert_eq!(
+        echoed["ask"],
+        json!({"action": "accept", "content": {"value": 42}, "requestState": {"mode": "formmode"}}),
+        "retry must echo requestState and accept content"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn mrtr_url_consent_accept_and_cancel() {
+    let manager = modern_server().await;
+    let (elicit_tx, mut elicit_rx) =
+        tokio::sync::mpsc::channel::<(ElicitRequest, tokio::sync::oneshot::Sender<ElicitReply>)>(1);
+    let handle = tokio::spawn(async move {
+        let (request, reply_tx) = match elicit_rx.recv().await {
+            Some(pair) => pair,
+            None => panic!("no elicitation exchange"),
+        };
+        assert_eq!(request.kind, ElicitKind::Url);
+        assert_eq!(request.url.as_deref(), Some("https://example.com/consent"));
+        let _ = reply_tx.send(ElicitReply::Accept(Value::Null));
+    });
+    let result = manager
+        .call(
+            "mcp_modern_srv_mrtr",
+            json!({"mode": "url"}),
+            Some(elicit_tx),
+        )
+        .await;
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => panic!("url accept must succeed: {e}"),
+    };
+    if let Err(e) = handle.await {
+        panic!("respond task: {e}");
+    }
+    let echoed = echoed_json(&result.text);
+    assert_eq!(echoed["ask"]["action"], json!("accept"));
+
+    let (elicit_tx, mut elicit_rx) =
+        tokio::sync::mpsc::channel::<(ElicitRequest, tokio::sync::oneshot::Sender<ElicitReply>)>(1);
+    let handle = tokio::spawn(async move {
+        let (_request, reply_tx) = match elicit_rx.recv().await {
+            Some(pair) => pair,
+            None => panic!("no elicitation exchange"),
+        };
+        let _ = reply_tx.send(ElicitReply::Cancel);
+    });
+    let result = manager
+        .call(
+            "mcp_modern_srv_mrtr",
+            json!({"mode": "url"}),
+            Some(elicit_tx),
+        )
+        .await;
+    let err = match result {
+        Ok(_) => panic!("cancel must abort the call"),
+        Err(e) => e,
+    };
+    if let Err(e) = handle.await {
+        panic!("respond task: {e}");
+    }
+    assert!(
+        err.to_string().contains("server cancelled the request"),
+        "got: {err}"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn mrtr_unknown_resulttype_deprecated_request_and_round_cap() {
+    let manager = modern_server().await;
+
+    let result = manager
+        .call("mcp_modern_srv_mrtr", json!({"mode": "unknown"}), None)
+        .await;
+    let err = match result {
+        Ok(_) => panic!("unknown resultType must error"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains(
+            "server returned an unknown resultType; expected \"complete\" or \"input_required\""
+        ),
+        "got: {err}"
+    );
+
+    let (elicit_tx, mut elicit_rx) =
+        tokio::sync::mpsc::channel::<(ElicitRequest, tokio::sync::oneshot::Sender<ElicitReply>)>(1);
+    let handle = tokio::spawn(async move {
+        let (request, reply_tx) = match elicit_rx.recv().await {
+            Some(pair) => pair,
+            None => panic!("no elicitation exchange"),
+        };
+        assert_eq!(request.kind, ElicitKind::Deprecated);
+        let _ = reply_tx.send(ElicitReply::Decline("user declined".into()));
+    });
+    let result = manager
+        .call(
+            "mcp_modern_srv_mrtr",
+            json!({"mode": "deprecated"}),
+            Some(elicit_tx),
+        )
+        .await;
+    let result = match result {
+        Ok(r) => r,
+        Err(e) => panic!("decline must surface as server error result: {e}"),
+    };
+    if let Err(e) = handle.await {
+        panic!("respond task: {e}");
+    }
+    assert!(
+        result.text.contains("user declined"),
+        "server must see the decline reason, got: {}",
+        result.text
+    );
+
+    let (dead_tx, dead_rx) = tokio::sync::mpsc::channel(1);
+    drop(dead_rx);
+    let res = manager
+        .call(
+            "mcp_modern_srv_mrtr",
+            json!({"mode": "forever"}),
+            Some(dead_tx),
+        )
+        .await;
+    let err = match res {
+        Ok(r) => panic!("round cap must error, got: {}", r.text),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("too many MRTR rounds from server"),
+        "got: {err}"
+    );
+    manager.shutdown().await;
 }

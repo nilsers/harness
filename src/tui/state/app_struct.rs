@@ -18,7 +18,8 @@ use super::selection::{
 use super::url::UrlHit;
 use super::{
     ActiveGoal, AgentStatus, ContextWindowSource, ExpansionOverride, MouseSelection,
-    PendingApproval, PendingMcpAuth, ScrollState, SearchState, Toast, TranscriptCache, VimMode,
+    PendingApproval, PendingElicitation, PendingMcpAuth, ScrollState, SearchState, Toast,
+    TranscriptCache, VimMode,
 };
 use std::num::NonZeroUsize;
 
@@ -94,6 +95,7 @@ pub struct App {
     pub spinner_tick: usize,
     pub pending_approval: Option<PendingApproval>,
     pub approval_scroll: u16,
+    pub pending_elicitation: Option<PendingElicitation>,
     pub rename_mode: Option<String>,
     pub session_selection: Option<SessionSelection>,
     pub session_sidebar: Option<SessionSelection>,

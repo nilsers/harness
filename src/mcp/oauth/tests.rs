@@ -707,7 +707,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
     assert_eq!(defs[0].function.name, "mcp_remote_whoami");
 
     let call1 = manager
-        .call("mcp_remote_whoami", json!({}))
+        .call("mcp_remote_whoami", json!({}), None)
         .await
         .expect("authed tool call");
     assert_eq!(call1.text, "authed-ok");
@@ -715,7 +715,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
     // 4. Simulate MCP session expiration (HTTP 404 with Mcp-Session-Id) -> transparent re-init & retry!
     mock_state.lock().unwrap().expire_session_once = true;
     let call_after_404 = manager
-        .call("mcp_remote_whoami", json!({}))
+        .call("mcp_remote_whoami", json!({}), None)
         .await
         .expect("session recovery after 404");
     assert_eq!(call_after_404.text, "authed-ok");
@@ -723,7 +723,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
     // 5. Simulate access token expiration/revocation on server -> 401 triggers refresh_token & retries!
     mock_state.lock().unwrap().active_access_token = Some("rotated_away".to_string());
     let call_after_refresh = manager
-        .call("mcp_remote_whoami", json!({}))
+        .call("mcp_remote_whoami", json!({}), None)
         .await
         .expect("401 refresh + retry");
     assert_eq!(call_after_refresh.text, "authed-ok");
@@ -743,7 +743,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
         g.active_refresh_token = None;
     }
     let revoked_err = manager
-        .call("mcp_remote_whoami", json!({}))
+        .call("mcp_remote_whoami", json!({}), None)
         .await
         .err()
         .expect("hard revocation must fail");
@@ -794,7 +794,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
     assert_eq!(count2, 1);
     assert_eq!(
         manager
-            .call("mcp_remote_whoami", json!({}))
+            .call("mcp_remote_whoami", json!({}), None)
             .await
             .unwrap()
             .text,
@@ -861,7 +861,7 @@ async fn stale_error_text_mentioning_http_404_does_not_trigger_session_recovery(
     let manager = McpManager::from_started_servers(vec![srv]).await;
 
     let err = manager
-        .call("mcp_remote_whoami", json!({}))
+        .call("mcp_remote_whoami", json!({}), None)
         .await
         .err()
         .expect("stale 404 text must not recover the session");
@@ -957,7 +957,7 @@ async fn concurrent_rotation_is_picked_up_on_retry_after_startup_401() {
         .expect("OAuth login must succeed");
 
     let first = manager
-        .call("mcp_remote_whoami", json!({}))
+        .call("mcp_remote_whoami", json!({}), None)
         .await
         .expect("call must pick up the concurrently rotated token");
     assert_eq!(first.text, "authed-ok");
