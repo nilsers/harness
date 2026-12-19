@@ -36,6 +36,13 @@ Use `./scripts/release.sh <version> --local-macos`.
 - Modules outside the UI layer must not print to stdout or stderr.
 - Do not use `#[allow(dead_code)]`. Remove dead code instead. There are no exceptions.
 
+## Working Rules
+
+- Never block on the human: reversible work proceeds, then present; only irreversible actions ask first.
+- Explain the number: no perf/eval number without run count, spread, limiter, and "did the work even run?"
+- Boundary discipline: validate and parse at boundaries; trust types inside; keep business logic pure.
+- Separate before serializing: each actor gets its own state; "we need a lock" is a smell.
+
 ## Conventions
 
 - Use Conventional Commits (`feat(scope): ...`, `fix(ui): ...`).

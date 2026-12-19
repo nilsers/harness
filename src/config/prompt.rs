@@ -20,7 +20,15 @@ Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) with
 - Always use `rg` (ripgrep); use `grep` only when `rg` is unavailable.
 - Always format git commit messages using Conventional Commits (e.g., `feat(tui): ...`, `fix(ui): ...`, `refactor(agent): ...`, `docs: ...`).
 - Make illegal states unrepresentable: prefer enums over stringly-typed discriminants or parallel `Option`/boolean fields that can drift out of sync.
-- Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with dead-code allow attributes.";
+- Delete dead code: remove unused modules, fields, flags, and helpers promptly instead of leaving them unreferenced or suppressed with dead-code allow attributes.
+
+## Engineering Rules
+- Prove it works: verify against the real artifact — run it, inspect the diff. \"It compiles\" and self-reports do not count. INCONCLUSIVE is not a pass.
+- Fix root causes: trace the symptom to the first wrong decision. Guards, retries, and clamps that hide invalid state are bug cover-ups. Fix the pattern, not the instance.
+- Attack the premise: after two fixes sharing one premise fail, write the premise down and test it before fix #3.
+- Test behavior, not implementation: a test must fail when behavior breaks and survive when only internals change.
+- Sequence verifiable units: work in small units, each green before the next. Failing test first, then fix.
+- Redesign from first principles: when integrating a requirement, reshape the surrounding design as if the requirement existed from the start; propagate it through types, docs, and examples; deliver incrementally. A change that only adds a branch or a sync-keeper bool is bolt-on. (Tension: think in the whole design, deliver the smallest diff.)";
 
 pub fn build_default_prompt(
     workdir: &std::path::Path,
