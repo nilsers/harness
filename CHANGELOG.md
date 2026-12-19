@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Base prompt gains an Engineering Rules section: prove it works against the real artifact, fix root causes, attack the premise, test behavior not implementation, sequence verifiable units, redesign from first principles [30cefae]
 - AGENTS.md gains Working Rules: never block on the human, explain the number, boundary discipline, separate before serializing [30cefae]
+- New `verify` project component runs the full `./scripts/check.sh` gate; AGENTS.md now requires each repo to document build, run, and the key proof predicate [d006a6e]
 - Add TODO-pstack-adoption.md tracking the pstack principles adoption checklist [30cefae]
 
 ## [1.16.0] – 2026-12-19

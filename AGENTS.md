@@ -45,5 +45,6 @@ Use `./scripts/release.sh <version> --local-macos`.
 
 ## Conventions
 
+- Verification: each repo carries a `verify` project component (see `.harness/components.json`) plus a "how to prove a change works" section in AGENTS.md: how to build, how to run, and the key predicate that proves the change works.
 - Use Conventional Commits (`feat(scope): ...`, `fix(ui): ...`).
 - Use semantic versioning (SemVer) and Keep a Changelog. `feat` means a MINOR version increase. `fix` means a PATCH version increase. A breaking change means a MAJOR version increase. Add an entry in `CHANGELOG.md` under `[Unreleased]`. Put the commit reference `[#hash]` in the entry.

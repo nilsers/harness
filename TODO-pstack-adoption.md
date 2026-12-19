@@ -40,7 +40,7 @@ Encode repeated corrections as checks, not prose (dogfooding encode-lessons-in-s
 
 Reuse the existing `ComponentRegistry`; no new code.
 
-- [ ] AGENTS.md convention: each repo carries a "how to prove a change works" section (build, run, key predicate).
+- [x] AGENTS.md convention: each repo carries a "how to prove a change works" section (build, run, key predicate). Documented under Conventions.
 
 ## 4. `--goal` trail contract (stripped show-me-your-work)
 
