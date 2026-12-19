@@ -15,6 +15,7 @@ pub enum BuiltinFilter {
     RustcDiagnostics,
     Pytest,
     GoTest,
+    SummaryOnly,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +77,7 @@ pub async fn apply_filter(
             BuiltinFilter::CargoTest => filter_cargo_test(command, raw),
             BuiltinFilter::RustcDiagnostics => filter_rustc_diagnostics(command, raw),
             BuiltinFilter::Pytest => filter_pytest(command, raw),
+            BuiltinFilter::SummaryOnly => filter_summary_only(raw, None),
             BuiltinFilter::GoTest => filter_go_test(command, raw),
         },
         FilterSpec::SummaryOnly { on_pass } => filter_summary_only(raw, on_pass.as_deref()),
@@ -147,7 +149,7 @@ fn save_raw_log(label: &str, command: &str, raw: &ToolOutput) -> Option<PathBuf>
     Some(path)
 }
 
-fn filter_summary_only(raw: &ToolOutput, on_pass: Option<&str>) -> FilteredOutput {
+pub fn filter_summary_only(raw: &ToolOutput, on_pass: Option<&str>) -> FilteredOutput {
     if is_success(raw) {
         let msg = on_pass.unwrap_or("PASS").to_string();
         FilteredOutput {

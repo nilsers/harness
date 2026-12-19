@@ -10,7 +10,7 @@ use clap::Parser;
 
 use super::filters::{
     apply_filter, filter_cargo_test, filter_go_test, filter_pytest, filter_rustc_diagnostics,
-    BuiltinFilter, FilterSpec,
+    filter_summary_only, BuiltinFilter, FilterSpec,
 };
 use super::runner::run_component;
 use super::{parse_simple_harness_run_component, ComponentRegistry};
@@ -26,6 +26,55 @@ fn unique_tmpdir(prefix: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+#[test]
+fn summary_only_filter_pass_hides_output_and_fail_keeps_full_output() {
+    let noisy = "x".repeat(50_000);
+    let pass = ToolOutput {
+        exit_code: Some(0),
+        timed_out: false,
+        stdout: format!("{noisy}\nPASS npm test\n"),
+        stderr: String::new(),
+    };
+    let res = filter_summary_only(&pass, None);
+    assert_eq!(res.llm_text, "exit_code: 0\nPASS\n");
+    assert!(!res.llm_text.contains(&noisy));
+    assert_eq!(res.summary.as_deref(), Some("PASS"));
+    assert!(res.raw_log_path.is_none());
+
+    let fail = ToolOutput {
+        exit_code: Some(1),
+        timed_out: false,
+        stdout: noisy,
+        stderr: String::new(),
+    };
+    let res = filter_summary_only(&fail, None);
+    assert!(res.llm_text.contains("exit_code: 1"));
+    assert!(res
+        .summary
+        .as_deref()
+        .is_some_and(|m| m.starts_with("FAIL (")));
+
+    let reg = ComponentRegistry::default();
+    assert_eq!(
+        reg.match_filter_for_command("cargo nextest run"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
+    assert_eq!(
+        reg.match_filter_for_command("cd x && npm test"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
+    assert_eq!(
+        reg.match_filter_for_command("npm run test -- --verbose"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
 }
 
 #[test]
@@ -403,6 +452,19 @@ fn command_filter_matching_and_raw_opt_out() {
     );
     assert_eq!(reg.match_filter_for_command("cargo test | rg FAILED"), None);
     assert_eq!(reg.match_filter_for_command("harness run test"), None);
+    assert_eq!(
+        reg.match_filter_for_command("cargo nextest run"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
+    assert_eq!(
+        reg.match_filter_for_command("npm test"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
+    assert_eq!(reg.match_filter_for_command("HARNESS_RAW=1 npm test"), None);
 
     // Verbose/debug flags should opt out of automatic filtering.
     assert_eq!(

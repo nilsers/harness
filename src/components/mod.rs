@@ -312,6 +312,19 @@ fn match_builtin_command(normalized: &str) -> Option<BuiltinFilter> {
             return None;
         }
         Some(BuiltinFilter::GoTest)
+    } else if matches_word_prefix(last_cmd, "cargo nextest run")
+        || matches_word_prefix(last_cmd, "npm test")
+        || matches_word_prefix(last_cmd, "npm run test")
+        || matches_word_prefix(last_cmd, "yarn test")
+        || matches_word_prefix(last_cmd, "pnpm test")
+        || matches_word_prefix(last_cmd, "bun test")
+        || matches_word_prefix(last_cmd, "vitest")
+        || matches_word_prefix(last_cmd, "jest")
+        || matches_word_prefix(last_cmd, "mvn test")
+        || matches_word_prefix(last_cmd, "gradle test")
+        || matches_word_prefix(last_cmd, "rspec")
+    {
+        Some(BuiltinFilter::SummaryOnly)
     } else {
         None
     }
