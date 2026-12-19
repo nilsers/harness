@@ -1,5 +1,6 @@
 //! Headless `--goal` mode: run the agent goal loop and print progress to stdout.
 
+use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, RwLock};
@@ -429,6 +430,15 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         &title_client,
     )
     .await;
+
+    if !json_output {
+        let mut seen = HashSet::new();
+        let entries: Vec<String> = snapshot
+            .read()
+            .map(|guard| crate::agent::collect_trail_entries(&guard, &mut seen))
+            .unwrap_or_default();
+        print!("{}", crate::goal::format_goal_trail(&entries));
+    }
 
     let exit_code = match handle.await {
         Ok(GoalOutcome::Completed(summary)) => {

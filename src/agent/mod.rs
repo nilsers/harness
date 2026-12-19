@@ -30,7 +30,7 @@ use compaction::{estimate_tools_tokens, CompactionMode};
 use progress::ProgressTracker;
 
 pub use events::AgentEvent;
-pub use goal::run_goal;
+pub use goal::{collect_trail_entries, run_goal};
 pub use mode::{ApprovalDecision, ExecutionMode, ModelSwitchOutcome, SharedExecutionMode};
 pub use turn::run_turn;
 

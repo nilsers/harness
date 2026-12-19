@@ -14,7 +14,21 @@ use crate::tool::ToolOutput;
 use super::compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
 use super::turn::{run_turn_inner, TurnOutcome};
 use super::{Agent, AgentEvent};
-use crate::llm::LlmClient;
+use crate::llm::{LlmClient, Message};
+
+pub fn collect_trail_entries(
+    messages: &[Message],
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .filter_map(|m| m.content.as_deref())
+        .filter(|content| content.contains("[!SUMMARY]"))
+        .filter(|content| seen.insert(content.to_string()))
+        .map(str::to_string)
+        .collect()
+}
 
 const IDLE_GOAL_ROUNDS: usize = 3;
 const GOAL_JOB_WAIT_SECS: u64 = 300;
@@ -193,4 +207,38 @@ pub async fn run_goal<C: LlmClient>(
     )));
     let _ = events.send(AgentEvent::TurnFinished);
     GoalOutcome::MaxIterationsReached
+}
+
+#[cfg(test)]
+mod trail_tests {
+    use super::*;
+    use crate::llm::Message;
+
+    fn msg(role: &str, content: Option<&str>) -> Message {
+        Message {
+            role: role.to_string(),
+            content: content.map(str::to_string),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    #[test]
+    fn collects_only_assistant_summaries_once() {
+        let messages = vec![
+            msg("user", Some("do it")),
+            msg("assistant", Some("[!SUMMARY] first\nproof: tests green")),
+            msg("assistant", Some("[!SUMMARY] first\nproof: tests green")),
+            msg("assistant", Some("[!SUMMARY] second\nproof: clippy clean")),
+            msg("tool", Some("[!SUMMARY] not from assistant")),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(
+            collect_trail_entries(&messages, &mut seen),
+            vec![
+                "[!SUMMARY] first\nproof: tests green".to_string(),
+                "[!SUMMARY] second\nproof: clippy clean".to_string(),
+            ]
+        );
+    }
 }

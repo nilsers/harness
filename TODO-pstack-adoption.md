@@ -44,8 +44,8 @@ Reuse the existing `ComponentRegistry`; no new code.
 
 ## 4. `--goal` trail contract (stripped show-me-your-work)
 
-- [ ] End each headless run with a short trail: per phase — decision, why, evidence (commit SHA or check output), result (`green` / `reverted` / `INCONCLUSIVE` / `open`).
-- [ ] Append-only rule: a wrong call gets a new entry; history isn't edited.
+- [x] End each headless run with a short trail: per phase — decision, why, evidence (commit SHA or check output), result (`green` / `reverted` / `INCONCLUSIVE` / `open`). Goal prompt instructs the trail; headless mode prints rendered `[trail]` entries at the end of the run.
+- [x] Append-only rule: a wrong call gets a new entry; history isn't edited. Prompt states this; the renderer never rewrites earlier entries.
 
 Dropped deliberately: TSV file, log.sh, transcript audit, cross-model review — commits + CHANGELOG already own the trail.
 

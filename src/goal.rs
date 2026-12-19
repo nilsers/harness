@@ -100,6 +100,7 @@ pub fn build_goal_initial_prompt(objective: &str, verify_code: Option<&str>) -> 
          Instructions:\n\
          - Work autonomously using `bash` (files/processes) and `execute_code` (stateful Python 3) until the objective is completely achieved and verified. Chain and batch related commands (e.g., using `&&`, `;`, pipes, or subshells) together within a single `bash` call rather than issuing separate tool calls for each step.\n\
          - Test and verify your work before finishing.\n\
+         - Keep a work trail: after each phase, note the decision, why you chose it, the evidence (commit SHA or check output), and the result (green / reverted / INCONCLUSIVE / open). When wrong, add a new trail entry; never edit history.\n\
          - When finished and verified, report the outcome as a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (the title after `[!SUMMARY]` becomes the callout heading, e.g. `[!SUMMARY] Goal achieved`).\n\
          - Only if you are genuinely blocked and cannot proceed, include `<GOAL_BLOCKED>reason</GOAL_BLOCKED>`."
     )
@@ -203,4 +204,38 @@ fn summary_callout_signal_is_preferred_over_legacy_tag() {
             "[!SUMMARY] callout summary".to_string()
         ))
     );
+}
+
+pub fn format_goal_trail(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n[goal] Work trail:\n");
+    for entry in entries {
+        for line in entry.lines() {
+            out.push_str("[trail] ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod trail_tests {
+    use super::*;
+
+    #[test]
+    fn trail_prefixes_each_line() {
+        let out = format_goal_trail(&["fix(ui): done\ncheck: green".to_string()]);
+        assert_eq!(
+            out,
+            "\n[goal] Work trail:\n[trail] fix(ui): done\n[trail] check: green\n"
+        );
+    }
+
+    #[test]
+    fn empty_trail_renders_nothing() {
+        assert_eq!(format_goal_trail(&[]), "");
+    }
 }
