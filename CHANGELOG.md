@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Base prompt gains an Engineering Rules section: prove it works against the real artifact, fix root causes, attack the premise, test behavior not implementation, sequence verifiable units, redesign from first principles [801be25]
-- AGENTS.md gains Working Rules: never block on the human, explain the number, boundary discipline, separate before serializing [801be25]
-- Add TODO-pstack-adoption.md tracking the pstack principles adoption checklist [801be25]
+- Base prompt gains an Engineering Rules section: prove it works against the real artifact, fix root causes, attack the premise, test behavior not implementation, sequence verifiable units, redesign from first principles [30cefae]
+- AGENTS.md gains Working Rules: never block on the human, explain the number, boundary discipline, separate before serializing [30cefae]
+- Add TODO-pstack-adoption.md tracking the pstack principles adoption checklist [30cefae]
+
 ## [1.16.0] – 2026-12-19
 
 ### Added
