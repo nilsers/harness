@@ -78,6 +78,18 @@ else
   echo "check-rules: unwrap/expect count $UNWRAP_COUNT / budget $UNWRAP_BUDGET."
 fi
 
+echo "check-rules: verifying no new #[allow(...)] suppressions (frozen ratchet) ..."
+# Existing suppressions are grandfathered; the ratchet fails on any NEW one so
+# each addition forces a conversation first. Remove or justify before adding.
+ALLOW_BUDGET=17
+ALLOW_COUNT=$(rg -n '#\[(allow|expect)\(' src --type rust 2>/dev/null | wc -l | tr -d ' ')
+if [ "$ALLOW_COUNT" -gt "$ALLOW_BUDGET" ]; then
+  echo "ERROR: #[allow/expect] count $ALLOW_COUNT exceeds frozen budget $ALLOW_BUDGET. Do not add new suppressions; remove or justify existing ones first."
+  FAILED=1
+else
+  echo "check-rules: #[allow/expect] count $ALLOW_COUNT / frozen budget $ALLOW_BUDGET."
+fi
+
 if [ "$FAILED" -ne 0 ]; then
   exit 1
 fi

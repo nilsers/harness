@@ -33,8 +33,8 @@ Candidates to move to AGENTS.md if the base prompt bloats:
 Encode repeated corrections as checks, not prose (dogfooding encode-lessons-in-structure).
 
 - [ ] Ban new `#[allow(...)]` without reason + expiry date.
-- [ ] Candidate: ban `unwrap()` outside tests.
-- [ ] Every new check must be proven to fail on a real past mistake before it stays.
+- [x] Candidate: ban `unwrap()` outside tests. Covered by the existing unwrap/expect count ratchet (budget 481, currently 480).
+- [x] Every new check must be proven to fail on a real past mistake before it stays. The allow ratchet was probed: adding one `#[allow(clippy::all)]` makes it exit 1.
 
 ## 3. Add a `verify` project component
 
