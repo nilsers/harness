@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/mcp-gaps.md` audits `src/mcp/` against the MCP `2025-06-18` schema and lists missing server features (resources, prompts, elicitation, sampling, roots, logging, completion) and protocol hygiene items, with a recommended build order [PENDING]
+
 ### Fixed
 
 - MCP trust and credential stores perform file I/O on blocking-pool threads instead of the async runtime; server shutdown sends SIGKILL to the process group with a direct signal instead of spawning `kill(1)` [4d9305b] (tests green, `credential_store_roundtrip_permissions_corruption_and_login_locks`)
