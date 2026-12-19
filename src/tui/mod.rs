@@ -206,14 +206,14 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let mut active_task: Option<ActiveTask> = None;
 
-    let mut auto_index = commands::misc_cmds::AutoIndexPolicy::new(
+    let mut auto_index = commands::code_cmds::AutoIndexPolicy::new(
         opts.scip_auto_index,
         opts.scip_auto_interval,
         &app.prefs_store,
         &app.workdir,
     );
     if auto_index.needs_run(&app) {
-        commands::misc_cmds::spawn_auto_index(&mut app, &event_tx);
+        commands::code_cmds::spawn_auto_index(&mut app, &event_tx);
     }
 
     let mut update_rx = if opts.check_for_updates {
@@ -532,7 +532,7 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
                     needs_redraw = true;
                 }
                 if auto_index.due() && auto_index.needs_run(&app) {
-                    commands::misc_cmds::spawn_auto_index(&mut app, &event_tx);
+                    commands::code_cmds::spawn_auto_index(&mut app, &event_tx);
                 }
                 if app
                     .last_esc_at

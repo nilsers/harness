@@ -1154,7 +1154,7 @@ fn unwrap_result<T, E: std::fmt::Debug>(result: Result<T, E>, msg: &str) -> T {
 
 #[test]
 fn parse_code_args_covers_all_actions_and_unknown() {
-    use super::commands::{parse_code_args, CodeAction};
+    use super::commands::code_cmds::{parse_code_args, CodeAction};
 
     assert_eq!(parse_code_args(""), CodeAction::Status);
     assert_eq!(parse_code_args("status"), CodeAction::Status);
@@ -1225,7 +1225,10 @@ fn code_status_action_reports_tree_sitter_and_scip_state() {
     );
 
     let text = unwrap_result(
-        super::commands::run_code_action(&dir, super::commands::CodeAction::Status),
+        super::commands::code_cmds::run_code_action(
+            &dir,
+            super::commands::code_cmds::CodeAction::Status,
+        ),
         "status renders",
     );
     assert!(text.contains("workdir:"), "status: {text}");
@@ -1245,7 +1248,7 @@ fn auto_index_policy_disabled_never_runs() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    let mut policy = super::commands::misc_cmds::AutoIndexPolicy::new(false, 0, &None, &dir);
+    let mut policy = super::commands::code_cmds::AutoIndexPolicy::new(false, 0, &None, &dir);
     assert!(!policy.needs_run(&app));
     assert!(!policy.due());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1254,7 +1257,7 @@ fn auto_index_policy_disabled_never_runs() {
 #[test]
 fn auto_index_policy_due_respects_interval() {
     let dir = temp_test_dir("auto_idx_due");
-    let mut policy = super::commands::misc_cmds::AutoIndexPolicy::new(true, 3600, &None, &dir);
+    let mut policy = super::commands::code_cmds::AutoIndexPolicy::new(true, 3600, &None, &dir);
     assert!(policy.due());
     assert!(!policy.due());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1286,7 +1289,7 @@ fn auto_index_policy_detects_manifest_fingerprint_changes() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    let mut policy = super::commands::misc_cmds::AutoIndexPolicy::new(true, 0, &None, &dir);
+    let mut policy = super::commands::code_cmds::AutoIndexPolicy::new(true, 0, &None, &dir);
 
     let entry = IndexerManifest {
         sources: BTreeMap::new(),
@@ -1366,7 +1369,7 @@ fn code_auto_toggle_persists_preference() {
     );
     app.prefs_store = Some(store);
 
-    super::commands::misc_cmds::set_auto_index(&mut app, true);
+    super::commands::code_cmds::set_auto_index(&mut app, true);
     let prefs = app.prefs_store.as_ref().and_then(|s| s.load().ok());
     assert_eq!(prefs.and_then(|p| p.scip_auto_index), Some(true));
     assert!(
@@ -1377,7 +1380,7 @@ fn code_auto_toggle_persists_preference() {
         app.transcript
     );
 
-    super::commands::misc_cmds::set_auto_index(&mut app, false);
+    super::commands::code_cmds::set_auto_index(&mut app, false);
     let prefs = app.prefs_store.as_ref().and_then(|s| s.load().ok());
     assert_eq!(prefs.and_then(|p| p.scip_auto_index), Some(false));
     assert!(
