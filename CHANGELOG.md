@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `docs/mcp-gaps.md` audits `src/mcp/` against the MCP `2025-06-18` schema and lists missing server features (resources, prompts, elicitation, sampling, roots, logging, completion) and protocol hygiene items, with a recommended build order [PENDING]
+- `docs/mcp-gaps.md` audits `src/mcp/` against the MCP `2025-06-18` schema and lists missing server features (resources, prompts, elicitation, sampling, roots, logging, completion) and protocol hygiene items, with a recommended build order [dabbf61]
 
 ### Fixed
 
