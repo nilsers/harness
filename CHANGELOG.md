@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Redesigned lifecycle hooks: `SessionStart`, `PreToolUse`, `PostToolUse`, and `Stop` events replace `pre_bash`/`post_bash`/`post_turn`; hooks now match all tools (bash, `execute_code`, MCP) via `tool_name` in the stdin JSON event [#c000870]
+
+### Changed
+
+- Hooks use two-level exit semantics: only exit code 2 blocks a `PreToolUse` hook (stderr/stdout becomes the reason sent to the model); any other non-zero exit, timeout, or spawn failure is a warning logged to the debug log and never blocks. The old rule of blocking on any non-zero exit is gone [#c000870]
+
 ## [1.15.0] – 2026-12-19
 
 ### Added

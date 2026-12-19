@@ -164,6 +164,23 @@ Set `auto_index` to `true` (or pass `--scip-auto` / `HARNESS_SCIP_AUTO=1`) to le
 
 Run `harness --help` for the full list of options.
 
+### Hooks
+
+User hooks live in `~/.harness/hooks.json` and are never loaded from the working directory. Each hook is a shell command that receives a JSON event on stdin:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"command": "~/.harness/hooks/notify.sh"}],
+    "PreToolUse":  [{"command": "~/.harness/hooks/check.sh", "timeout_s": 10}],
+    "PostToolUse": ["~/.harness/hooks/log.sh"],
+    "Stop":        ["~/.harness/hooks/notify.sh"]
+  }
+}
+```
+
+`PreToolUse` is the only blocking event: exit code 2 blocks the tool call and the hook's stderr (or stdout) is sent to the model as the reason. Any other non-zero exit, timeout, or spawn failure is a warning logged to the debug log and never blocks. Timeouts clamp to 1–120 s (default 15 s).
+
 ## Development
 
 Install the git pre-commit hook once:
