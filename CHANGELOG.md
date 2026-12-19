@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- MCP stdio and HTTP clients now negotiate the protocol version with the server and expose the adopted version in reports and logs instead of sending a hard-coded one; config loading fails on unset `${VAR}` placeholders and missing `HOME` instead of silently expanding to empty strings or writing credentials into the workdir [PENDING] (tests green, `adopts_server_announced_protocol_version`)
+- MCP stdio and HTTP clients now negotiate the protocol version with the server and expose the adopted version in reports and logs instead of sending a hard-coded one; config loading fails on unset `${VAR}` placeholders and missing `HOME` instead of silently expanding to empty strings or writing credentials into the workdir [38dd35a] (tests green, `adopts_server_announced_protocol_version`)
 - Snapshot git commands retry once on transient spawn or timeout failures, and checkpoint failures are logged to the debug log instead of silently dropping the checkpoint [3034b95] (tests green)
 
 ## [1.17.0] – 2026-12-19
