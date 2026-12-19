@@ -79,12 +79,15 @@ pub async fn run_mcp_subcommand(
                 eprintln!("MCP server '{target_name}' not found in configuration.");
                 return 1;
             };
-            let manager = McpManager::from_configs_with_stores(
-                vec![cfg],
-                cred_store,
-                crate::mcp::oauth::TrustStore::global(),
-            )
-            .await;
+            let trust_store = match crate::mcp::oauth::TrustStore::global() {
+                Ok(t) => t,
+                Err(err) => {
+                    eprintln!("Failed to open trust store: {err:#}");
+                    return 1;
+                }
+            };
+            let manager =
+                McpManager::from_configs_with_stores(vec![cfg], cred_store, trust_store).await;
             let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
             let progress_task = tokio::spawn(async move {
                 while let Some(msg) = progress_rx.recv().await {
@@ -198,7 +201,13 @@ pub async fn run_mcp_subcommand(
                 );
                 return 0;
             }
-            let trust_store = crate::mcp::oauth::TrustStore::global();
+            let trust_store = match crate::mcp::oauth::TrustStore::global() {
+                Ok(t) => t,
+                Err(err) => {
+                    eprintln!("Failed to open trust store: {err:#}");
+                    return 1;
+                }
+            };
             let fingerprint = crate::mcp::config::server_fingerprint(&cfg);
             match trust_store.trust(&cfg.name, &fingerprint) {
                 Ok(()) => println!(
@@ -212,7 +221,13 @@ pub async fn run_mcp_subcommand(
             0
         }
         McpCommands::Untrust { name } => {
-            let trust_store = crate::mcp::oauth::TrustStore::global();
+            let trust_store = match crate::mcp::oauth::TrustStore::global() {
+                Ok(t) => t,
+                Err(err) => {
+                    eprintln!("Failed to open trust store: {err:#}");
+                    return 1;
+                }
+            };
             let target_name = name.trim();
             match trust_store.untrust(target_name) {
                 Ok(true) => {

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
-use super::config::{ConfigSource, McpServerConfig, McpServerSpec};
+use super::client::McpServer;
+use super::config::{server_fingerprint, ConfigSource, McpServerConfig, McpServerSpec};
+use super::oauth::{CredentialStore, TrustStore};
 use super::{sanitize_mcp_tool_name, McpManager, MAX_OPENAI_TOOL_NAME_LEN};
 
 fn test_config(name: &str, command: &str, args: &[&str]) -> McpServerConfig {
@@ -133,6 +135,39 @@ async fn manager_paginates_sanitizes_scrubs_parent_env_and_survives_rpc_errors()
         ]
     );
 
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn adopts_server_announced_protocol_version() {
+    let script_dir = tempfile_dir("mcp_protocol");
+    let script = script_dir.join("server.py");
+    std::fs::write(&script, FAKE_SERVER).unwrap_or_else(|e| panic!("write script: {e}"));
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+
+    let cfg = test_config(
+        "proto.srv",
+        &python,
+        &[script.to_str().expect("utf-8 path")],
+    );
+    let trust_store = TrustStore::with_path(script_dir.join("mcp-trust.json"));
+    trust_store
+        .trust(&cfg.name, &server_fingerprint(&cfg))
+        .unwrap_or_else(|e| panic!("trust approval: {e}"));
+    let srv = McpServer::start_with_trust(
+        cfg,
+        CredentialStore::with_path(script_dir.join("mcp-auth.json")),
+        trust_store,
+    )
+    .await;
+    assert_eq!(
+        srv.protocol_version().as_deref(),
+        Some("2024-11-05"),
+        "version announced by the fake server must be adopted"
+    );
+    let manager = McpManager::from_started_servers(vec![srv]).await;
+    let reports = manager.server_details().await;
+    assert_eq!(reports[0].protocol_version.as_deref(), Some("2024-11-05"));
     manager.shutdown().await;
 }
 

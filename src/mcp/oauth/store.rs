@@ -103,8 +103,10 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
-    pub fn global() -> Arc<Self> {
-        Self::with_path(home_dir().join(GLOBAL_MCP_TRUST_FILE))
+    pub fn global() -> Result<Arc<Self>> {
+        let home = home_dir()
+            .ok_or_else(|| anyhow::anyhow!("HOME is not set; cannot locate global trust store"))?;
+        Ok(Self::with_path(home.join(GLOBAL_MCP_TRUST_FILE)))
     }
 
     pub fn with_path(path: PathBuf) -> Arc<Self> {
@@ -229,8 +231,11 @@ impl Drop for LoginGuard {
 }
 
 impl CredentialStore {
-    pub fn global() -> Arc<Self> {
-        Self::with_path(home_dir().join(GLOBAL_MCP_AUTH_FILE))
+    pub fn global() -> Result<Arc<Self>> {
+        let home = home_dir().ok_or_else(|| {
+            anyhow::anyhow!("HOME is not set; cannot locate global credential store")
+        })?;
+        Ok(Self::with_path(home.join(GLOBAL_MCP_AUTH_FILE)))
     }
 
     pub fn with_path(path: PathBuf) -> Arc<Self> {

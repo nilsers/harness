@@ -102,7 +102,13 @@ async fn main() -> Result<()> {
 
     if let Some(SubCommand::Mcp(ref mcp_args)) = config.command {
         let workdir = config.resolved_workdir();
-        let cred_store = harness::mcp::oauth::CredentialStore::global();
+        let cred_store = match harness::mcp::oauth::CredentialStore::global() {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("Failed to open credential store: {err:#}");
+                std::process::exit(1);
+            }
+        };
         let exit_code = harness::headless::run_mcp_subcommand(
             mcp_args,
             &workdir,
@@ -320,15 +326,20 @@ async fn main() -> Result<()> {
         client.seed_reported_context_windows(&discovered_entries);
     }
     let mut startup_warnings: Vec<String> = Vec::new();
-    let cred_store = harness::mcp::oauth::CredentialStore::global();
-    let mcp_manager = match harness::mcp::McpManager::from_config_with_store(
-        &workdir,
-        config.mcp_config.as_deref(),
-        config.mcp_servers.as_deref(),
-        cred_store,
-    )
-    .await
-    {
+    let cred_store = harness::mcp::oauth::CredentialStore::global().ok();
+    let mcp_manager = match cred_store {
+        Some(cred_store) => {
+            harness::mcp::McpManager::from_config_with_store(
+                &workdir,
+                config.mcp_config.as_deref(),
+                config.mcp_servers.as_deref(),
+                cred_store,
+            )
+            .await
+        }
+        None => Err(anyhow::anyhow!("HOME is not set; MCP disabled")),
+    };
+    let mcp_manager = match mcp_manager {
         Ok(mgr) => Arc::new(mgr),
         Err(err) => {
             let msg = format!("Failed to load MCP config: {err:#}");

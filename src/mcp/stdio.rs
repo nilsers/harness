@@ -29,6 +29,8 @@ pub(crate) type PendingMap =
 pub(crate) type StderrTail = std::sync::Arc<std::sync::Mutex<VecDeque<String>>>;
 
 pub(crate) struct StdioConnection {
+    /// Protocol version reported by the server in `initialize`.
+    pub(crate) protocol_version: Option<String>,
     pub(crate) stdin: ChildStdin,
     pub(crate) reader_done: tokio::task::JoinHandle<()>,
     pub(crate) stderr_done: tokio::task::JoinHandle<()>,

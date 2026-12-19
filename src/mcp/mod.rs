@@ -69,7 +69,7 @@ impl McpManager {
             override_path,
             env_filter,
             cred_store,
-            TrustStore::global(),
+            TrustStore::global()?,
         )
         .await
     }
@@ -87,8 +87,14 @@ impl McpManager {
 
     #[cfg(test)]
     pub async fn from_configs(configs: Vec<McpServerConfig>) -> Self {
-        Self::from_configs_with_stores(configs, CredentialStore::global(), TrustStore::global())
-            .await
+        let dir =
+            std::env::temp_dir().join(format!("harness_mcp_from_configs_{}", std::process::id()));
+        Self::from_configs_with_stores(
+            configs,
+            CredentialStore::with_path(dir.join("mcp-auth.json")),
+            TrustStore::with_path(dir.join("mcp-trust.json")),
+        )
+        .await
     }
 
     pub async fn from_configs_with_stores(
@@ -349,6 +355,7 @@ impl McpManager {
                 awaiting_trust,
                 requires_approval: server.requires_approval(),
                 read_only: server.read_only(),
+                protocol_version: server.protocol_version(),
                 tools: tool_names,
             });
         }
@@ -367,6 +374,8 @@ pub struct McpServerReport {
     pub awaiting_trust: bool,
     pub requires_approval: bool,
     pub read_only: bool,
+    /// Protocol version adopted from the server's `initialize` response.
+    pub protocol_version: Option<String>,
     pub tools: Vec<String>,
 }
 

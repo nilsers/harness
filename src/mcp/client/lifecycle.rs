@@ -59,6 +59,7 @@ pub struct McpServer {
     pub(crate) state: Mutex<Option<TransportState>>,
     pub(crate) tools: Mutex<Vec<McpTool>>,
     pub(crate) child_pid: Mutex<Option<u32>>,
+    pub(crate) protocol_version: Mutex<Option<String>>,
     pub(crate) alive: Arc<AtomicBool>,
     pub(crate) health: Arc<std::sync::Mutex<ServerHealth>>,
     pub(crate) stderr_tail: StderrTail,
@@ -104,6 +105,7 @@ impl McpServer {
             state: Mutex::new(None),
             tools: Mutex::new(Vec::new()),
             child_pid: Mutex::new(None),
+            protocol_version: Mutex::new(None),
             alive,
             health,
             stderr_tail,
@@ -304,6 +306,7 @@ impl McpServer {
         ));
 
         let mut conn = StdioConnection {
+            protocol_version: None,
             stdin,
             reader_done,
             stderr_done,
@@ -324,10 +327,19 @@ impl McpServer {
                 return Err(rpc_err);
             }
         };
+        if let Some(ver) = init.get("protocolVersion").and_then(Value::as_str) {
+            if !ver.trim().is_empty() {
+                conn.protocol_version = Some(ver.trim().to_string());
+                *self.protocol_version.lock().await = Some(ver.trim().to_string());
+            }
+        }
         debug_log::log(
             "mcp.start",
             &format!(
-                "server={name} stdio initialized: {}",
+                "server={name} stdio initialized protocol_version={}: {}",
+                conn.protocol_version
+                    .as_deref()
+                    .unwrap_or(STDIO_MCP_PROTOCOL_VERSION),
                 init.get("serverInfo")
                     .map(|v| v.to_string())
                     .unwrap_or_default()
@@ -460,6 +472,13 @@ impl McpServer {
 
     pub fn read_only(&self) -> bool {
         self.config.read_only
+    }
+
+    pub fn protocol_version(&self) -> Option<String> {
+        self.protocol_version
+            .try_lock()
+            .ok()
+            .and_then(|g| g.clone())
     }
 
     pub fn is_up(&self) -> bool {
@@ -601,13 +620,17 @@ impl McpServer {
         if let Some(ver) = init.get("protocolVersion").and_then(Value::as_str) {
             if !ver.trim().is_empty() {
                 conn.protocol_version = ver.trim().to_string();
+                if let Ok(mut slot) = self.protocol_version.try_lock() {
+                    *slot = Some(ver.trim().to_string());
+                }
             }
         }
         debug_log::log(
             "mcp.start",
             &format!(
-                "server={} http initialized (session_id_present={}): {}",
+                "server={} http initialized protocol_version={} (session_id_present={}): {}",
                 self.config.name,
+                conn.protocol_version,
                 conn.session_id.is_some(),
                 init.get("serverInfo")
                     .map(|v| v.to_string())

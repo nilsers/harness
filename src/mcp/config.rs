@@ -188,8 +188,8 @@ struct McpServerEntry {
     disabled: bool,
 }
 
-pub const GLOBAL_MCP_CONFIG: &str = ".harness/mcp.json";
-pub const PROJECT_MCP_CONFIG: &str = ".harness/mcp.json";
+/// MCP config file name, looked up in $HOME and in the workdir.
+pub const MCP_CONFIG_FILE: &str = ".harness/mcp.json";
 pub const DEFAULT_MCP_TIMEOUT_SECS: u64 = 30;
 pub const MAX_MCP_TIMEOUT_SECS: u64 = 300;
 
@@ -238,8 +238,10 @@ pub fn load_mcp_configs(
     override_path: Option<&Path>,
     env_filter: Option<&str>,
 ) -> Result<Vec<McpServerConfig>> {
-    let global = home_dir().join(GLOBAL_MCP_CONFIG);
-    let project = workdir.join(PROJECT_MCP_CONFIG);
+    let home =
+        home_dir().ok_or_else(|| anyhow::anyhow!("HOME is not set; cannot locate MCP config"))?;
+    let global = home.join(MCP_CONFIG_FILE);
+    let project = workdir.join(MCP_CONFIG_FILE);
     load_mcp_configs_from_paths(
         Some(workdir),
         Some(global.as_path()),
@@ -329,7 +331,7 @@ fn load_file_into(
             ),
             (true, false) => {
                 let command = entry.command.expect("checked has_cmd");
-                let env = expand_env_vars(&entry.env);
+                let env = expand_env_vars(&entry.env)?;
                 McpServerSpec::Stdio {
                     command,
                     args: entry.args,
@@ -337,12 +339,12 @@ fn load_file_into(
                 }
             }
             (false, true) => {
-                let raw_url = expand_vars(entry.url.as_deref().expect("checked has_url"));
+                let raw_url = expand_vars(entry.url.as_deref().expect("checked has_url"))?;
                 let validated = validate_mcp_http_url(
                     &raw_url,
                     &format!("MCP server '{name}' in {}", path.display()),
                 )?;
-                let headers = expand_env_vars(&entry.headers);
+                let headers = expand_env_vars(&entry.headers)?;
                 let has_auth_header = headers
                     .keys()
                     .any(|k| k.eq_ignore_ascii_case("authorization"));
@@ -354,11 +356,15 @@ fn load_file_into(
                 let mut oauth = entry.oauth.unwrap_or_default();
                 oauth.client_id = oauth
                     .client_id
-                    .map(|v| expand_vars(&v))
+                    .as_deref()
+                    .map(expand_vars)
+                    .transpose()?
                     .filter(|v| !v.trim().is_empty());
                 oauth.client_secret = oauth
                     .client_secret
-                    .map(|v| expand_vars(&v))
+                    .as_deref()
+                    .map(expand_vars)
+                    .transpose()?
                     .filter(|v| !v.trim().is_empty());
                 McpServerSpec::Http {
                     url: validated.to_string(),
@@ -388,15 +394,15 @@ fn load_file_into(
     Ok(())
 }
 
-fn expand_env_vars(map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+fn expand_env_vars(map: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for (key, value) in map {
-        out.insert(key.clone(), expand_vars(value));
+        out.insert(key.clone(), expand_vars(value)?);
     }
-    out
+    Ok(out)
 }
 
-pub(crate) fn expand_vars(input: &str) -> String {
+pub(crate) fn expand_vars(input: &str) -> Result<String> {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find("${") {
@@ -404,7 +410,9 @@ pub(crate) fn expand_vars(input: &str) -> String {
         let after = &rest[start + 2..];
         if let Some(end) = after.find('}') {
             let var = &after[..end];
-            out.push_str(&std::env::var(var).unwrap_or_default());
+            let value = std::env::var(var)
+                .map_err(|_| anyhow::anyhow!("environment variable '${{{var}}}' is not set"))?;
+            out.push_str(&value);
             rest = &after[end + 1..];
         } else {
             out.push_str("${");
@@ -412,13 +420,11 @@ pub(crate) fn expand_vars(input: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
-pub(crate) fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -606,10 +612,15 @@ mod tests {
     #[test]
     fn expands_env_placeholders() {
         std::env::set_var("HARNESS_MCP_TEST_VAR", "secret123");
-        let expanded = expand_vars("Bearer ${HARNESS_MCP_TEST_VAR}");
+        let expanded =
+            expand_vars("Bearer ${HARNESS_MCP_TEST_VAR}").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(expanded, "Bearer secret123");
         let missing = expand_vars("x${HARNESS_MCP_MISSING_VAR}y");
-        assert_eq!(missing, "xy");
+        assert!(missing.is_err());
+        assert!(missing
+            .unwrap_err()
+            .to_string()
+            .contains("HARNESS_MCP_MISSING_VAR"));
     }
 
     #[test]
