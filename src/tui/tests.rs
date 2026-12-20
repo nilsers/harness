@@ -1792,3 +1792,64 @@ async fn skills_command_push_resets_history_index() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn form_elicitation_enter_submits_typed_json() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::{mpsc, oneshot, Mutex};
+
+    use crate::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (reply_tx, mut reply_rx) = oneshot::channel::<ElicitReply>();
+    app.pending_elicitation = Some(super::state::PendingElicitation {
+        server: "srv".to_string(),
+        tool: "form_tool".to_string(),
+        request: ElicitRequest {
+            kind: ElicitKind::Form,
+            message: None,
+            schema: None,
+            url: None,
+        },
+        reply: reply_tx,
+    });
+    app.input = "{\"a\":1}".to_string();
+    app.cursor = app.input.chars().count();
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Arc::new(Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &event_tx,
+        &mut active_task,
+    )
+    .await;
+
+    let reply = match reply_rx.try_recv() {
+        Ok(reply) => reply,
+        Err(err) => panic!("Enter should submit the form immediately: {err}"),
+    };
+    match reply {
+        ElicitReply::Accept(value) => assert_eq!(value, serde_json::json!({"a": 1})),
+        other => panic!("expected Accept, got {other:?}"),
+    }
+    assert!(app.pending_elicitation.is_none());
+    assert_eq!(app.input, "");
+    assert!(active_task.is_none());
+}
