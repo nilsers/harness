@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Auto-apply summary-only filtering to `cargo nextest run`, `npm test`, and `npm run test`: output is hidden on success and kept in full on failure; `HARNESS_RAW=1` opts out [f6ea588] (tests green, `summary_only_filter_pass_hides_output_and_fail_keeps_full_output`, `command_filter_matching_and_raw_opt_out`)
+- Auto-filter coverage extends to `npx vitest`, `npx jest`, and `npx rspec`; `harness run` components without an explicit filter now fall back to builtin matching on their resolved command instead of emitting unfiltered output [2601b87] (tests green, `harness_run_component_with_default_filter_still_filters_known_test_commands`, `command_filter_matching_and_raw_opt_out`)
 
 ## [1.18.0] – 2026-12-20
 
