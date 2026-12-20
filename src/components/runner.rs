@@ -118,7 +118,13 @@ async fn run_component_inner(
         };
 
         let timeout = spec.timeout_secs.unwrap_or(default_timeout);
-        let has_filter = !raw_mode && !matches!(spec.filter, FilterSpec::None);
+        let effective_filter = match &spec.filter {
+            FilterSpec::None => registry
+                .match_filter_for_command(&full_cmd)
+                .unwrap_or(FilterSpec::None),
+            f => f.clone(),
+        };
+        let has_filter = !raw_mode && !matches!(effective_filter, FilterSpec::None);
         let capture_limit = if has_filter {
             max_output_bytes.max(FILTER_RAW_CAPTURE_BYTES)
         } else {
@@ -145,7 +151,7 @@ async fn run_component_inner(
             tool_out.format_for_llm()
         } else {
             let filtered = apply_filter(
-                &spec.filter,
+                &effective_filter,
                 &full_cmd,
                 &tool_out,
                 max_output_bytes,

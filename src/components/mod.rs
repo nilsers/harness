@@ -136,10 +136,11 @@ impl ComponentRegistry {
         for spec in self.components.values() {
             for prefix in &spec.match_prefixes {
                 if command_matches_prefix(normalized, prefix) {
-                    return match spec.filter {
-                        FilterSpec::None => None,
-                        ref f => Some(f.clone()),
+                    let builtin = match &spec.filter {
+                        FilterSpec::None => match_builtin_command(normalized),
+                        f => return Some(f.clone()),
                     };
+                    return builtin.map(|name| FilterSpec::Builtin { name });
                 }
             }
         }
@@ -312,22 +313,39 @@ fn match_builtin_command(normalized: &str) -> Option<BuiltinFilter> {
             return None;
         }
         Some(BuiltinFilter::GoTest)
-    } else if matches_word_prefix(last_cmd, "cargo nextest run")
-        || matches_word_prefix(last_cmd, "npm test")
-        || matches_word_prefix(last_cmd, "npm run test")
-        || matches_word_prefix(last_cmd, "yarn test")
-        || matches_word_prefix(last_cmd, "pnpm test")
-        || matches_word_prefix(last_cmd, "bun test")
-        || matches_word_prefix(last_cmd, "vitest")
-        || matches_word_prefix(last_cmd, "jest")
-        || matches_word_prefix(last_cmd, "mvn test")
-        || matches_word_prefix(last_cmd, "gradle test")
-        || matches_word_prefix(last_cmd, "rspec")
-    {
+    } else if is_summary_only_runner(last_cmd) {
         Some(BuiltinFilter::SummaryOnly)
     } else {
         None
     }
+}
+
+fn is_summary_only_runner(last_cmd: &str) -> bool {
+    const BARE_RUNNERS: &[&str] = &[
+        "cargo nextest run",
+        "npm test",
+        "npm run test",
+        "yarn test",
+        "pnpm test",
+        "bun test",
+        "vitest",
+        "jest",
+        "mvn test",
+        "gradle test",
+        "rspec",
+    ];
+    if BARE_RUNNERS
+        .iter()
+        .any(|p| matches_word_prefix(last_cmd, p))
+    {
+        return true;
+    }
+    const NPX_RUNNERS: &[&str] = &["vitest", "jest", "rspec"];
+    if let Some(rest) = last_cmd.strip_prefix("npx ") {
+        let rest = strip_leading_env_vars(rest.trim_start());
+        return NPX_RUNNERS.iter().any(|p| matches_word_prefix(rest, p));
+    }
+    false
 }
 
 fn has_any_token(cmd: &str, targets: &[&str]) -> bool {

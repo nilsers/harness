@@ -465,6 +465,25 @@ fn command_filter_matching_and_raw_opt_out() {
         })
     );
     assert_eq!(reg.match_filter_for_command("HARNESS_RAW=1 npm test"), None);
+    assert_eq!(
+        reg.match_filter_for_command("npx vitest run"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
+    assert_eq!(
+        reg.match_filter_for_command("npx jest"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
+    assert_eq!(
+        reg.match_filter_for_command("npx rspec"),
+        Some(FilterSpec::Builtin {
+            name: BuiltinFilter::SummaryOnly
+        })
+    );
+    assert_eq!(reg.match_filter_for_command("npx create-vite"), None);
 
     // Verbose/debug flags should opt out of automatic filtering.
     assert_eq!(
@@ -670,6 +689,81 @@ async fn run_component_executes_depends_and_detects_cycles() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("Cyclic"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn io_ok<T>(res: std::io::Result<T>) -> T {
+    match res {
+        Ok(v) => v,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn run_ok(
+    res: anyhow::Result<super::runner::ComponentRunResult>,
+) -> super::runner::ComponentRunResult {
+    match res {
+        Ok(v) => v,
+        Err(e) => panic!("run_component failed: {e}"),
+    }
+}
+
+#[tokio::test]
+async fn harness_run_component_with_default_filter_still_filters_known_test_commands() {
+    let root = unique_tmpdir("runner-filter");
+    let proj = root.join(".harness");
+    io_ok(fs::create_dir_all(&proj));
+    io_ok(fs::write(
+        proj.join("components.json"),
+        r#"{
+            "components": {
+                "pass": {
+                    "description": "Passes",
+                    "command": "npx vitest run",
+                    "read_only": true
+                },
+                "fail": {
+                    "description": "Fails",
+                    "command": "HARNESS_FAKE_FAIL=1 npx vitest run",
+                    "read_only": true
+                }
+            }
+        }"#,
+    ));
+
+    let bin_dir = proj.join("bin");
+    io_ok(fs::create_dir_all(&bin_dir));
+    let npx_path = bin_dir.join("npx");
+    io_ok(fs::write(
+        &npx_path,
+        "#!/bin/sh\nif [ -n \"$HARNESS_FAKE_FAIL\" ]; then echo 'test result: FAILED. 0 passed; 1 failed' >&2; exit 1; fi\necho noise >&2\nexit 0\n",
+    ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        io_ok(fs::set_permissions(
+            &npx_path,
+            fs::Permissions::from_mode(0o755),
+        ));
+    }
+
+    let reg = ComponentRegistry::load_from_paths(None, Some(&proj));
+
+    let pass = run_ok(run_component(&reg, "pass", &[], false, &root, 10, 32_768).await);
+    assert_eq!(pass.exit_code, 0);
+    assert_eq!(pass.output, "exit_code: 0\nPASS\n");
+
+    let fail = run_ok(run_component(&reg, "fail", &[], false, &root, 10, 32_768).await);
+    assert_eq!(fail.exit_code, 1);
+    assert!(fail.output.starts_with("exit_code: 1"));
+    assert!(fail.output.contains("FAIL"));
+    assert!(fail.output.contains("test result: FAILED"));
+
+    let raw = run_ok(run_component(&reg, "fail", &[], true, &root, 10, 32_768).await);
+    assert_eq!(raw.exit_code, 1);
+    assert!(raw.output.contains("test result: FAILED"));
+    assert!(!raw.output.contains("FAIL ("));
 
     let _ = fs::remove_dir_all(&root);
 }
