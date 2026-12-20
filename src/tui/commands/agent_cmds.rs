@@ -505,6 +505,7 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
     };
 
     app.history.push(original_input.clone());
+    app.history_idx = None;
     let needs_title = app.session.title_source == crate::session::TitleSource::None;
     app.session
         .set_title_from_prompt_if_default(&format!("Skill: {}", skill.name));

@@ -384,3 +384,14 @@ pub(super) fn parse_context_tokens_arg(raw: &str) -> Result<u64, String> {
         )),
     }
 }
+
+#[cfg(test)]
+pub(super) async fn skills_cmd_for_test(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent<crate::tui::tests::MockLlmClient>>>,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    active_task: &mut Option<ActiveTask>,
+    rest: &str,
+) {
+    agent_cmds::skills_cmd(app, agent, event_tx, active_task, rest).await;
+}

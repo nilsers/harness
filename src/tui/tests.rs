@@ -1735,3 +1735,60 @@ async fn bang_cancel_mid_shell_aborts_without_turn_events() {
     assert!(rx.try_recv().is_err());
     assert_eq!(agent.lock().await.messages().len(), 1);
 }
+
+#[tokio::test]
+async fn skills_command_push_resets_history_index() {
+    use tokio::sync::{mpsc, Mutex};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "harness_skills_history_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default()
+    ));
+    let skill_dir = tmp.join(".harness").join("skills").join("demo");
+    match std::fs::create_dir_all(&skill_dir) {
+        Ok(()) => {}
+        Err(e) => panic!("create skill dir: {e}"),
+    }
+    match std::fs::write(skill_dir.join("SKILL.md"), "# Demo skill body\n") {
+        Ok(()) => {}
+        Err(e) => panic!("write SKILL.md: {e}"),
+    }
+
+    let mut app = App::new(
+        "m".to_string(),
+        tmp.to_string_lossy().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.history.push("first prompt".to_string());
+    app.history_idx = Some(0);
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Arc::new(Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    super::commands::skills_cmd_for_test(&mut app, &agent, &event_tx, &mut active_task, "demo")
+        .await;
+
+    assert!(
+        app.history.contains(&"/skills demo".to_string()),
+        "skill invocation should be pushed to history"
+    );
+    assert_eq!(
+        app.history_idx, None,
+        "pushing to history must reset the navigation index"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
