@@ -25,12 +25,15 @@ pub(super) fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect 
         .split(vertical[1])[1]
 }
 
-pub(super) fn render_vertical_scrollbar(
+pub(crate) fn render_vertical_scrollbar(
     frame: &mut Frame,
     area: Rect,
     max_scroll: usize,
     position: usize,
 ) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let mut sb_state = ScrollbarState::new(max_scroll).position(position);
     let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
         .begin_symbol(None)

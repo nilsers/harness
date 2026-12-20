@@ -5,7 +5,7 @@ mod elicitation;
 mod help;
 mod pickers;
 mod prompt;
-mod shared;
+pub(super) mod shared;
 mod sidebar;
 mod skill;
 

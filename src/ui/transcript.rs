@@ -1,7 +1,7 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
-use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::theme::Palette;
@@ -211,11 +211,7 @@ pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, pa
     app.url_hits = compute_url_hits(&app.visible_cells);
 
     if max_scroll > 0 {
-        let mut scrollbar_state = ScrollbarState::new(max_scroll).position(scroll_offset);
-        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(None)
-            .end_symbol(None);
-        frame.render_stateful_widget(scrollbar, inner, &mut scrollbar_state);
+        super::overlays::shared::render_vertical_scrollbar(frame, inner, max_scroll, scroll_offset);
 
         if matches!(app.scroll_state, ScrollState::Manual(_))
             && inner.width >= 20

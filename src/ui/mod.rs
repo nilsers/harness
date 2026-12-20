@@ -1,7 +1,7 @@
 mod cache;
 mod format;
 mod input;
-mod overlays;
+pub(crate) mod overlays;
 mod search;
 mod status;
 mod streaming;

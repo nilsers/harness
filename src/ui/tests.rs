@@ -2050,3 +2050,125 @@ fn renders_code_index_finished_toast_cleanly() {
         "toast not rendered:\n{rendered}"
     );
 }
+
+fn approval_app() -> App {
+    let (tx, _rx) = oneshot::channel();
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::AwaitingApproval;
+    app.pending_approval = Some(PendingApproval {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "echo hi".to_string(),
+        timeout_secs: 30,
+        warning: None,
+        background: None,
+        reply: tx,
+    });
+    app
+}
+
+#[test]
+fn renders_overlays_at_extreme_terminal_sizes_without_panic() {
+    let sizes = [
+        (1u16, 1u16),
+        (3, 1),
+        (5, 1),
+        (10, 2),
+        (1, 2),
+        (2, 2),
+        (80, 1),
+        (1, 40),
+    ];
+    for (w, h) in sizes {
+        let mut app = approval_app();
+        let mut terminal = match make_terminal(w, h) {
+            Some(terminal) => terminal,
+            None => panic!("terminal {w}x{h}"),
+        };
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw approval {w}x{h}");
+        }
+
+        let mut app = App::new(
+            "gpt-4o".to_string(),
+            "/tmp/test".to_string(),
+            false,
+            ExecutionMode::Auto,
+            Theme::Ansi,
+        );
+        app.show_help_modal = true;
+        let mut terminal = match make_terminal(w, h) {
+            Some(terminal) => terminal,
+            None => panic!("terminal {w}x{h}"),
+        };
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw help {w}x{h}");
+        }
+    }
+}
+
+#[test]
+fn renders_transcript_scrollbar_with_scrolled_history() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    for i in 0..80 {
+        app.transcript
+            .push(TranscriptItem::User(format!("line {i}")));
+    }
+    app.scroll_state = ScrollState::Manual(5);
+
+    let mut terminal = match make_terminal(40, 12) {
+        Some(terminal) => terminal,
+        None => panic!("terminal"),
+    };
+    if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+        panic!("draw");
+    }
+    let buf = terminal.backend().buffer();
+    let mut has_scrollbar = false;
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            if sym == "█" || sym == "▀" || sym == "▄" {
+                has_scrollbar = true;
+            }
+        }
+    }
+    assert!(has_scrollbar, "scrollbar missing when scrolled");
+}
+
+#[test]
+fn renders_transcript_scrollbar_at_extreme_terminal_sizes_without_panic() {
+    let sizes = [(1u16, 1u16), (3, 1), (10, 2), (80, 1), (1, 40)];
+    for (w, h) in sizes {
+        let mut app = App::new(
+            "gpt-4o".to_string(),
+            "/tmp/test".to_string(),
+            false,
+            ExecutionMode::Auto,
+            Theme::Ansi,
+        );
+        for i in 0..80 {
+            app.transcript
+                .push(TranscriptItem::User(format!("line {i}")));
+        }
+        app.scroll_state = ScrollState::Manual(5);
+        let mut terminal = match make_terminal(w, h) {
+            Some(terminal) => terminal,
+            None => panic!("terminal {w}x{h}"),
+        };
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw {w}x{h}");
+        }
+    }
+}
