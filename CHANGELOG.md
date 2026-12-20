@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Rendering the approval or help modal on a very small terminal no longer panics with "Scrollbar area is empty"; vertical scrollbars skip empty areas and the transcript scrollbar uses the same guard [5a4e4b9] (tests green, `renders_overlays_at_extreme_terminal_sizes_without_panic`, `renders_transcript_scrollbar_at_extreme_terminal_sizes_without_panic`)
+
 ### Added
 
 - Auto-apply summary-only filtering to `cargo nextest run`, `npm test`, and `npm run test`: output is hidden on success and kept in full on failure; `HARNESS_RAW=1` opts out [f6ea588] (tests green, `summary_only_filter_pass_hides_output_and_fail_keeps_full_output`, `command_filter_matching_and_raw_opt_out`)
