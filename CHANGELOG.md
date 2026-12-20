@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- After a `/skills` invocation, pressing Up no longer jumps to a stale history entry; the navigation index resets when the invocation is pushed to history [bca073e] (tests green, `skills_command_push_resets_history_index`)
+- Typing JSON into a form elicitation and pressing Enter submits the parsed value in one step; the input modal handler owns this path and the unreachable duplicate branch in `dispatch_user_prompt` is removed [e168972] (tests green, `form_elicitation_enter_submits_typed_json`)
 - Rendering the approval or help modal on a very small terminal no longer panics with "Scrollbar area is empty"; vertical scrollbars skip empty areas and the transcript scrollbar uses the same guard [5a4e4b9] (tests green, `renders_overlays_at_extreme_terminal_sizes_without_panic`, `renders_transcript_scrollbar_at_extreme_terminal_sizes_without_panic`)
 
 ### Added
