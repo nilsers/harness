@@ -4,12 +4,19 @@
 //!
 //! Prices are USD per one million tokens. Models without a known price are
 //! counted but not priced; unknown models fall back to a generic estimate.
+//!
+//! Refresh procedure (see `docs/model-tables.md`): re-check every entry
+//! against the provider pricing pages, bump `TABLE_LAST_REVIEWED`, and keep
+//! the staleness test green.
 
 #[derive(Debug, Clone, Copy)]
 pub struct PricePerMillion {
     pub input: f64,
     pub output: f64,
 }
+
+/// Last date the price table was re-checked against provider pricing pages.
+pub const TABLE_LAST_REVIEWED: &str = "2026-12-21";
 
 const TABLE: &[(&str, PricePerMillion)] = &[
     (
@@ -197,5 +204,39 @@ mod tests {
         assert_eq!(format_cost(0.001), "$0.0010");
         assert_eq!(format_cost(0.123), "$0.12");
         assert_eq!(format_cost(12.345), "$12.35");
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    fn julian_day(y: i64, m: u32, d: u32) -> i64 {
+        let a = (14 - m as i64) / 12;
+        let y2 = y + 4800 - a;
+        let m2 = m as i64 + 12 * a - 3;
+        d as i64 + (153 * m2 + 2) / 5 + 365 * y2 + y2 / 4 - y2 / 100 + y2 / 400 - 32045
+    }
+
+    #[test]
+    fn pricing_table_has_recent_review_date() {
+        let (y, m, d): (i64, u32, u32) = TABLE_LAST_REVIEWED
+            .split_once('-')
+            .and_then(|(yy, rest)| {
+                let (mm, dd) = rest.split_once('-')?;
+                Some((yy.parse().ok()?, mm.parse().ok()?, dd.parse().ok()?))
+            })
+            .unwrap_or_else(|| {
+                panic!("TABLE_LAST_REVIEWED must be YYYY-MM-DD, got {TABLE_LAST_REVIEWED}")
+            });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|dur| dur.as_secs() / 86_400)
+            .unwrap_or(0) as i64;
+        let age = julian_day(1970, 1, 1) + now - julian_day(y, m, d);
+        assert!(
+            age <= 180,
+            "price table is {age} days old (last reviewed {TABLE_LAST_REVIEWED}); refresh per docs/model-tables.md"
+        );
     }
 }

@@ -1,5 +1,9 @@
 use std::fmt;
 
+/// Last date the model context-window table was re-checked against provider
+/// documentation. See `docs/model-tables.md` for the refresh procedure.
+pub const CONTEXT_TABLE_LAST_REVIEWED: &str = "2026-12-21";
+
 pub const DEFAULT_CLOUD_CONTEXT_WINDOW: u64 = 128_000;
 pub const DEFAULT_MLX_CONTEXT_WINDOW: u64 = 32_768;
 pub const MIN_CONTEXT_WINDOW: u64 = 1_024;
@@ -644,6 +648,42 @@ mod tests {
         assert_eq!(
             parse_context_limit_from_error("API error (400): context_length_exceeded"),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    fn julian_day(y: i64, m: u32, d: u32) -> i64 {
+        let a = (14 - m as i64) / 12;
+        let y2 = y + 4800 - a;
+        let m2 = m as i64 + 12 * a - 3;
+        d as i64 + (153 * m2 + 2) / 5 + 365 * y2 + y2 / 4 - y2 / 100 + y2 / 400 - 32045
+    }
+
+    #[test]
+    fn context_table_has_recent_review_date() {
+        let (y, m, d): (i64, u32, u32) = CONTEXT_TABLE_LAST_REVIEWED
+            .split_once('-')
+            .and_then(|(yy, rest)| {
+                let (mm, dd) = rest.split_once('-')?;
+                Some((yy.parse().ok()?, mm.parse().ok()?, dd.parse().ok()?))
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "CONTEXT_TABLE_LAST_REVIEWED must be YYYY-MM-DD, got {CONTEXT_TABLE_LAST_REVIEWED}"
+                )
+            });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|dur| dur.as_secs() / 86_400)
+            .unwrap_or(0) as i64;
+        let age = julian_day(1970, 1, 1) + now - julian_day(y, m, d);
+        assert!(
+            age <= 180,
+            "context table is {age} days old (last reviewed {CONTEXT_TABLE_LAST_REVIEWED}); refresh per docs/model-tables.md"
         );
     }
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Price and context-window tables carry a last-reviewed date (`TABLE_LAST_REVIEWED`, `CONTEXT_TABLE_LAST_REVIEWED`) with staleness tests that fail after 180 days, plus a refresh runbook in `docs/model-tables.md` covering cadence, procedure, and what the tests cannot detect 17e4835 (tests green, `pricing_table_has_recent_review_date`, `context_table_has_recent_review_date`)
+
 ### Changed
 
 - Compaction token estimates recalibrated against tiktoken `o200k_base` on a 60-fragment agent-history corpus: dense content (code, JSON, logs) moves from 3.5 to 2.5 chars/token and prose from 4.0 to 5.5, with per-message overhead raised to 8; the previous constants underestimated dense content by ~33%, which could overflow the context window before compaction triggered [3dc5929] (tests green, `token_estimates_stay_within_calibrated_error_bands`)
