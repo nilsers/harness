@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Guardrail risk classification walks the Tree-sitter AST for bash and Python instead of relying only on substring checks; compound commands (`bash -c 'rm -rf /tmp/x'`, `xargs rm`, `eval`), dynamic Python execution (`eval`, `exec`, `getattr`, non-literal `subprocess` arguments), and aliased `shutil` imports are flagged, while analyzable workspace-safe commands stay exempt; the substring heuristics remain as a conservative backstop for unparseable or dynamic input [5bb26de] (tests green, `flags_compound_command_bypasses`, `flags_dynamic_python_execution`, `keeps_analyzable_python_shell_calls_safe`)
+- `git reset --hard` and `git clean -f` are now classified HighRisk because they silently discard uncommitted or untracked work; the previous Safe classification is removed with its tests [5bb26de] (tests green, `flags_git_history_destruction`)
+
 ## [1.19.0] – 2026-12-20
 
 ### Fixed

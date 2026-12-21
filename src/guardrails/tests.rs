@@ -60,8 +60,6 @@ fn exempts_workspace_destructive_commands() {
         "rm -rf node_modules",
         "rm -rf scratch/*",
         "rm -rf ./target/debug",
-        "git reset --hard HEAD~1",
-        "git clean -fdx",
     ];
     for cmd in workspace_safe {
         assert!(
@@ -270,6 +268,80 @@ fn blocks_harness_code_mutations() {
         assert!(
             matches!(result, PlanModeDecision::BlockMutation { .. }),
             "Expected BlockMutation for dangerous command: {cmd}, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn flags_compound_command_bypasses() {
+    let bypasses = [
+        "bash -c 'rm -rf /tmp/x'",
+        "sh -c 'rm -rf /tmp/x'",
+        "echo x | xargs rm -rf",
+        "eval 'rm -rf /tmp/x'",
+        "rm -rf \\\n/tmp/x",
+    ];
+    for cmd in bypasses {
+        assert!(
+            matches!(
+                classify_command_risk(ToolKind::Bash, cmd, wd()),
+                CommandRisk::HighRisk { .. }
+            ),
+            "Expected HighRisk for bypass: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn flags_git_history_destruction() {
+    let dangerous = ["git reset --hard HEAD~1", "git clean -fdx", "git clean -f"];
+    for cmd in dangerous {
+        assert!(
+            matches!(
+                classify_command_risk(ToolKind::Bash, cmd, wd()),
+                CommandRisk::HighRisk { .. }
+            ),
+            "Expected HighRisk for: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn flags_dynamic_python_execution() {
+    let dangerous = [
+        "import os; os.system('bash -c \'rm -rf /tmp/x\'')",
+        "import subprocess; subprocess.run(['rm','-rf','/tmp/x'])",
+        "import shutil as s; s.rmtree('/tmp/x')",
+        "import os; getattr(os, 'system')('id')",
+        "eval(\"__import__('os').system('id')\")",
+        "subprocess.run(cmd_list)",
+        "shutil.rmtree(target_dir)",
+    ];
+    for code in dangerous {
+        assert!(
+            matches!(
+                classify_command_risk(ToolKind::ExecuteCode, code, wd()),
+                CommandRisk::HighRisk { .. }
+            ),
+            "Expected HighRisk for: {code}"
+        );
+    }
+}
+
+#[test]
+fn keeps_analyzable_python_shell_calls_safe() {
+    let safe = [
+        "import os; os.system('echo hi')",
+        "import subprocess; subprocess.run(['git','status'])",
+        "import shutil; shutil.rmtree('scratch')",
+    ];
+    for code in safe {
+        assert!(
+            matches!(
+                classify_command_risk(ToolKind::ExecuteCode, code, wd()),
+                CommandRisk::Safe
+            ),
+            "Expected Safe for: {code}"
         );
     }
 }

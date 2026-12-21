@@ -21,11 +21,9 @@ pub enum PlanModeDecision {
 }
 
 pub fn classify_command_risk(kind: ToolKind, payload: &str, workdir: &Path) -> CommandRisk {
-    let lower = payload.to_ascii_lowercase();
-
     match kind {
-        ToolKind::Bash => risk::classify_bash_risk(&lower, workdir),
-        ToolKind::ExecuteCode => risk::classify_python_risk(&lower, workdir),
+        ToolKind::Bash => risk::classify_bash_risk(payload, workdir),
+        ToolKind::ExecuteCode => risk::classify_python_risk(payload, workdir),
     }
 }
 
@@ -33,8 +31,8 @@ pub fn classify_plan_mode_command(kind: ToolKind, payload: &str) -> PlanModeDeci
     let lower = payload.to_ascii_lowercase();
 
     let risk = match kind {
-        ToolKind::Bash => risk::classify_bash_risk(&lower, Path::new(".")),
-        ToolKind::ExecuteCode => risk::classify_python_risk(&lower, Path::new(".")),
+        ToolKind::Bash => risk::classify_bash_risk(payload, Path::new(".")),
+        ToolKind::ExecuteCode => risk::classify_python_risk(payload, Path::new(".")),
     };
     if let CommandRisk::HighRisk { reason } = risk {
         return PlanModeDecision::BlockMutation {
