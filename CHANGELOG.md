@@ -9,25 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Price and context-window tables carry a last-reviewed date (`TABLE_LAST_REVIEWED`, `CONTEXT_TABLE_LAST_REVIEWED`) with staleness tests that fail after 180 days, plus a refresh runbook in `docs/model-tables.md` covering cadence, procedure, and what the tests cannot detect 17e4835 (tests green, `pricing_table_has_recent_review_date`, `context_table_has_recent_review_date`)
+- Streamable HTTP modern-era integration coverage with a mock `HttpTransport`: probe skips `initialize` and envelopes requests with `_meta`, `-32022` version negotiation, `x-mcp-header` schema validation drops invalid tools, session recovery re-initializes after 404, MRTR form rounds complete over HTTP, and legacy servers fall back to the initialize handshake [ea527bf] (tests green, `http_modern_probe_skips_initialize_and_envelopes_requests`, `http_modern_negotiates_supported_version_from_rejection`, `http_modern_drops_tools_with_invalid_x_mcp_header`, `http_session_recovery_reinitializes_after_404`, `http_mrtr_round_completes_over_http`, `http_legacy_server_falls_back_to_initialize_handshake`)
+- Price and context-window tables carry a last-reviewed date (`TABLE_LAST_REVIEWED`, `CONTEXT_TABLE_LAST_REVIEWED`) with staleness tests that fail after 180 days, plus a refresh runbook in `docs/model-tables.md` covering cadence, procedure, and what the tests cannot detect [c997ea2] (tests green, `pricing_table_has_recent_review_date`, `context_table_has_recent_review_date`)
+- `docs/mcp-gaps.md` rewritten to match implemented code: modern-era envelope, era detection, version negotiation, MRTR, elicitation, resources/prompts, and progress tokens are implemented; remaining gaps are `-32021` capability handling, HTTP progress/cancel, resource subscriptions, and tasks [ea527bf] (docs only)
 
 ### Changed
 
-- Compaction token estimates recalibrated against tiktoken `o200k_base` on a 60-fragment agent-history corpus: dense content (code, JSON, logs) moves from 3.5 to 2.5 chars/token and prose from 4.0 to 5.5, with per-message overhead raised to 8; the previous constants underestimated dense content by ~33%, which could overflow the context window before compaction triggered [3dc5929] (tests green, `token_estimates_stay_within_calibrated_error_bands`)
+- Guardrail risk classification walks the Tree-sitter AST for bash and Python instead of relying only on substring checks; compound commands (`bash -c 'rm -rf /tmp/x'`, `xargs rm`, `eval`), dynamic Python execution (`eval`, `exec`, `getattr`, non-literal `subprocess` arguments), and aliased `shutil` imports are flagged, while analyzable workspace-safe commands stay exempt; the substring heuristics remain as a conservative backstop for unparseable or dynamic input [5b5ca00] (tests green, `flags_compound_command_bypasses`, `flags_dynamic_python_execution`, `keeps_analyzable_python_shell_calls_safe`)
+- Compaction token estimates recalibrated against tiktoken `o200k_base` on a 60-fragment agent-history corpus: dense content (code, JSON, logs) moves from 3.5 to 2.5 chars/token and prose from 4.0 to 5.5, with per-message overhead raised to 8; the previous constants underestimated dense content by ~33%, which could overflow the context window before compaction triggered [952d93c] (tests green, `token_estimates_stay_within_calibrated_error_bands`)
+- `git reset --hard` and `git clean -f` are now classified HighRisk because they silently discard uncommitted or untracked work; the previous Safe classification is removed with its tests [5b5ca00] (tests green, `flags_git_history_destruction`)
+- `src/tool/python.rs` and `src/tool/subprocess.rs` replace their five non-test `expect()` calls with contextual `anyhow` errors; the unwrap/expect ratchet in `scripts/check-rules.sh` drops from 484 to 479 (tests green, `tool::` suite, clippy clean)
 
 ### Fixed
 
-- HTTP MCP servers detected as modern-era now publish the negotiated protocol version via `protocol_version()`; before this, only the stdio modern path and the legacy HTTP handshake wrote the slot [27f3f1a] (tests green, `http_modern_probe_skips_initialize_and_envelopes_requests`)
-
-### Added
-
-- Streamable HTTP modern-era integration coverage with a mock `HttpTransport`: probe skips `initialize` and envelopes requests with `_meta`, `-32022` version negotiation, `x-mcp-header` schema validation drops invalid tools, session recovery re-initializes after 404, MRTR form rounds complete over HTTP, and legacy servers fall back to the initialize handshake [27f3f1a] (tests green, `http_modern_probe_skips_initialize_and_envelopes_requests`, `http_modern_negotiates_supported_version_from_rejection`, `http_modern_drops_tools_with_invalid_x_mcp_header`, `http_session_recovery_reinitializes_after_404`, `http_mrtr_round_completes_over_http`, `http_legacy_server_falls_back_to_initialize_handshake`)
-- `docs/mcp-gaps.md` rewritten to match implemented code: modern-era envelope, era detection, version negotiation, MRTR, elicitation, resources/prompts, and progress tokens are implemented; remaining gaps are `-32021` capability handling, HTTP progress/cancel, resource subscriptions, and tasks [27f3f1a] (docs only)
-
-### Changed
-
-- Guardrail risk classification walks the Tree-sitter AST for bash and Python instead of relying only on substring checks; compound commands (`bash -c 'rm -rf /tmp/x'`, `xargs rm`, `eval`), dynamic Python execution (`eval`, `exec`, `getattr`, non-literal `subprocess` arguments), and aliased `shutil` imports are flagged, while analyzable workspace-safe commands stay exempt; the substring heuristics remain as a conservative backstop for unparseable or dynamic input [5bb26de] (tests green, `flags_compound_command_bypasses`, `flags_dynamic_python_execution`, `keeps_analyzable_python_shell_calls_safe`)
-- `git reset --hard` and `git clean -f` are now classified HighRisk because they silently discard uncommitted or untracked work; the previous Safe classification is removed with its tests [5bb26de] (tests green, `flags_git_history_destruction`)
+- HTTP MCP servers detected as modern-era now publish the negotiated protocol version via `protocol_version()`; before this, only the stdio modern path and the legacy HTTP handshake wrote the slot [ea527bf] (tests green, `http_modern_probe_skips_initialize_and_envelopes_requests`)
 
 ## [1.19.0] – 2026-12-20
 

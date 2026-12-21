@@ -363,8 +363,8 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
         None
     };
 
-    let stdout_pipe = child.stdout.take().expect("stdout piped");
-    let stderr_pipe = child.stderr.take().expect("stderr piped");
+    let stdout_pipe = child.stdout.take().context("child stdout was not piped")?;
+    let stderr_pipe = child.stderr.take().context("child stderr was not piped")?;
 
     let stdout_task = tokio::spawn(read_bounded_output(
         stdout_pipe,

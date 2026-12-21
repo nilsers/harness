@@ -307,15 +307,18 @@ impl PythonSession {
                 )
             })?;
 
-            let stdin = child.stdin.take().expect("stdin piped");
-            let stdout = BufReader::new(child.stdout.take().expect("stdout piped"));
+            let stdin = child.stdin.take().context("worker stdin was not piped")?;
+            let stdout =
+                BufReader::new(child.stdout.take().context("worker stdout was not piped")?);
             self.worker = Some(PythonWorker {
                 child,
                 stdin,
                 stdout,
             });
         }
-        Ok(self.worker.as_mut().expect("worker initialized"))
+        self.worker
+            .as_mut()
+            .context("python worker not initialized after spawn")
     }
 
     pub async fn execute(
