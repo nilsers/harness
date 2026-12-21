@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Reasoning effort selection now stores explicit effort, explicit server default, or no preference independently for each model. `/effort`, the effort picker, and both model-switch paths use the active model's value; saved preferences reload at startup and an explicit `--reasoning-effort` override wins for the initial model [a278e31] (tests green, `reasoning_effort_follows_the_active_model`, `seeds_reasoning_effort_preferences_by_model`, `effort_selection_survives_model_switches_and_persists_per_model`, `./scripts/check.sh` all stages passed)
+
 ## [1.22.0] – 2026-12-21
 
 ### Changed
