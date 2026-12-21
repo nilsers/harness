@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.20.1] – 2026-12-21
-
 ### Fixed
 
 - Tool results whose JSON nests deeper than 32 levels are reframed into a string envelope before the next LLM request. Some providers (Google via LiteLLM) expand tool-message JSON into protobuf `Struct`s, where deep nesting trips their recursion limit and fails every request with `400 INVALID_ARGUMENT`, permanently bricking the session [a160eed] (tests green, `reframes_only_deep_json`, `reframe_is_idempotent`, `deep_tool_json_in_restored_history_is_reframed_on_next_turn`)
