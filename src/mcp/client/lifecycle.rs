@@ -923,7 +923,10 @@ impl McpServer {
         {
             ModernProbe::Modern(version) => {
                 conn.modern = true;
-                conn.protocol_version = version;
+                conn.protocol_version = version.clone();
+                if let Ok(mut slot) = self.protocol_version.try_lock() {
+                    *slot = Some(version);
+                }
                 debug_log::log(
                     "mcp.start",
                     &format!(

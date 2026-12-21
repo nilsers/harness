@@ -13,14 +13,28 @@ and Roots, Sampling, and Logging are deprecated.
 ## Implemented today
 
 - `initialize` handshake and `notifications/initialized`, on both transports
-  (stdio and Streamable HTTP).
+  (stdio and Streamable HTTP), for legacy-era servers.
+- Modern (2026-07-28) protocol era on both transports:
+  - stdio probes `server/discover` before `initialize` and falls back to
+    legacy initialize on timeout or unrecognized errors.
+  - HTTP probes with a modern `tools/list` carrying the `_meta` envelope and
+    reads `-32022` rejection bodies; an unrecognized 400 body falls back to
+    the legacy handshake.
+  - Modern-era servers get per-request `_meta` envelopes
+    (`protocolVersion`, `clientInfo`, `clientCapabilities`) instead of an
+    initialize handshake, plus `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*` headers
+    and `x-mcp-header` schema validation (invalid tools are dropped).
+- Version negotiation: `-32022` retries with a mutually supported version
+  (`data.supported`); `-32020` header mismatch re-issues the request after a
+  fresh `tools/list`; HTTP `404` re-initializes the session.
 - `tools/list` (paginated, with page cap) and `tools/call`.
 - Tool results: text content, embedded resource text, `structuredContent`
   fallback (`src/mcp/client/calls.rs`).
 - OAuth 2.1 PKCE sign-in for HTTP servers, with issuer validation.
-- Client capabilities: empty object, both transports.
+- Client capabilities: `elicitation` form+url for modern era, empty object
+  for legacy.
 
-## Protocol era: harness is a legacy client today
+## Protocol era: implemented
 
 The `2026-07-28` revision defines a "modern" stateless protocol alongside the
 legacy handshake protocol.
@@ -36,30 +50,25 @@ legacy handshake protocol.
   Absent field means `"complete"` for back-compat. Unknown value: invalid.
 - Server responses SHOULD carry `io.modelcontextprotocol/serverInfo`.
 
-Harness today: sends `protocolVersion` `2025-03-26` over HTTP
-(`src/mcp/client/lifecycle.rs`) and `2024-11-05` over stdio
-(`src/mcp/stdio.rs`), empty capabilities, no `_meta` on requests. A
-modern-only server rejects harness outright.
-
-Gap: harness cannot speak the modern protocol at all. Lowest-value path is
-staying legacy where possible, but the version-negotiation loop below is
-required for real coverage.
+Harness state (`src/mcp/client/metadata.rs`, `src/mcp/client/lifecycle.rs`):
+sends the modern `_meta` envelope with `protocolVersion` `2026-07-28` after
+era detection; legacy paths still send `2025-03-26` over HTTP and
+`2024-11-05` over stdio. Era is detected per server and cached on the
+connection.
 
 ### Version negotiation and era detection
 
-- New error codes: `-32020` HeaderMismatch, `-32021`
-  MissingRequiredClientCapability (with `data.requiredCapabilities`), `-32022`
-  UnsupportedProtocolVersion (with `data.supported` and `data.requested`).
-- Client handles `-32022` by retrying with a mutually supported version.
+- Error codes handled: `-32020` HeaderMismatch (re-issue after fresh
+  `tools/list`), `-32022` UnsupportedProtocolVersion (retry with a version
+  from `data.supported`), `-32021` surfaces as a protocol error.
 - `server/discover` is a MUST for servers, MAY for clients. Era detection:
-  stdio: probe with `server/discover`; HTTP: send a modern request, inspect
-  the 400 body. Cache the era per server.
-- Harness has no `server/discover` support and no retry loop.
+  stdio probes `server/discover`; HTTP sends a modern request and inspects
+  the 400 body. Era is cached per connection.
+- Remaining gap: no `-32021` `data.requiredCapabilities` handling (harness
+  declares no capabilities beyond elicitation, so servers requiring more
+  fail with a surfaced error rather than a capability upgrade).
 
-Gap: no era detection, no version negotiation, no new error-code mapping in
-`src/mcp/client/protocol.rs`.
-
-## Multi round-trip requests (MRTR): replaces elicitation-as-inbound-request
+## Multi round-trip requests (MRTR): implemented
 
 Server-initiated requests (`elicitation/create` over the open session) are
 gone in the modern protocol. The flow is now:
@@ -73,26 +82,24 @@ gone in the modern protocol. The flow is now:
    `inputResponses`, and the echoed `requestState`.
 4. Server returns the final result or another `input_required`.
 
-Harness today: parses results as complete; an `input_required` result would be
-treated as an empty successful call. No `resultType` handling anywhere.
+Harness state (`src/mcp/client/calls.rs`): the MRTR loop is implemented for
+both transports, capped at `MAX_MRTR_ROUNDS = 4`; unknown `resultType`
+values are invalid; deprecated `CreateMessageRequest`/`ListRootsRequest`
+values are declined.
 
-Gap: MRTR retry loop for tool calls, plus `resultType` validation. This also
-covers elicitation, which arrives only through MRTR now.
-
-## Elicitation (via MRTR)
+## Elicitation (via MRTR): implemented
 
 - Two modes, declared in per-request `clientCapabilities.elicitation`:
   - `form`: JSON-schema structured input. Response `action: accept` with
     `content`.
   - `url`: out-of-band interaction (auth, payment, secrets). Client shows the
     host and URL, gets consent, responds `action: "accept"`. The server alone
-    decides completion via `requestState`; client should offer retry/cancel.
+    decides completion via `requestState`; client offers retry/cancel.
 - Servers MUST NOT use form mode for sensitive data; MUST use url mode.
 - Empty capabilities = form-only, back-compat.
 
-Harness value: high for practical servers (OAuth-like consent, secrets). The
-TUI approval flow covers form mode; url mode is a "consent to open" prompt
-plus retry.
+Harness state: the TUI elicitation modal covers form mode (JSON input) and
+url mode (consent prompt); headless mode auto-declines.
 
 ## Deprecated in `2026-07-28`: do not implement
 
@@ -120,14 +127,17 @@ are no longer worth building.
   no harness support needed unless a server requires handles across turns.
 - `input_required` tool results: see MRTR above.
 
-## Resources and Prompts: unchanged gaps
+## Resources and Prompts: partial coverage
 
-- Resources: `resources/list`, `resources/templates/list`, `resources/read`
-  (paginated, subscriptions, `input_required` reads), icons, annotations.
-  Harness: none.
-- Prompts: `prompts/list`, `prompts/get`. Harness: none.
-- Completion, ping, progress tokens (`_meta.progressToken` +
-  `notifications/progress`), `notifications/cancelled`: none in harness.
+- Resources: `resources/list` (paginated, cached at connect, surfaced as
+  system-prompt context) and `resources/read` (capped at 32 items / 16 KiB).
+  Missing: `resources/templates/list`, subscriptions, `input_required` reads,
+  icons, annotations.
+- Prompts: `prompts/list` (cached at connect) and `prompts/get` with raw
+  message passthrough.
+- Progress tokens: modern-era stdio requests attach `_meta.progressToken`
+  and log `notifications/progress`. Missing: HTTP progress tokens,
+  `notifications/cancelled`, completion, ping.
 - Non-text tool content: image and binary-resource content is summarized as
   omitted placeholders (`src/mcp/client/calls.rs`). Fine for a text-only
   agent; revisit if image support lands.
@@ -153,15 +163,14 @@ size limits. Any icon rendering must validate. Harness does not render icons.
 
 ## Suggested order of work
 
-1. Modern-era request envelope: `_meta` protocolVersion, clientCapabilities,
-   clientInfo; handle `-32021`/`-32022` with retry; era detection via
-   `server/discover` (stdio) and 400-body inspection (HTTP); cache era.
-2. MRTR loop for `tools/call`: `resultType` parsing, form-mode elicitation
-   via the TUI, url-mode consent prompt with retry/cancel.
-3. Progress tokens for long tool calls.
-4. Resources (list/read) as context.
-5. `tools/list_changed` re-index; prompts (low effort once resources exist).
-6. Tasks extension, if long-running tool jobs become a priority.
+Done: modern-era envelope + era detection + version negotiation, MRTR loop
+with form/url elicitation, progress tokens (stdio), resources and prompts as
+context, `tools/list_changed` re-index.
 
-Items 1 and 2 are required to talk to modern servers at all. The rest is
-feature coverage.
+Remaining, by value:
+
+1. `-32021` `data.requiredCapabilities` handling for servers that demand
+   capabilities harness does not declare.
+2. HTTP progress tokens and `notifications/cancelled`.
+3. Resource subscriptions and `resources/templates/list`.
+4. Tasks extension, if long-running tool jobs become a priority.

@@ -10,6 +10,7 @@ use super::config::{server_fingerprint, ConfigSource, McpServerConfig, McpServer
 use super::oauth::{CredentialStore, TrustStore};
 use super::{sanitize_mcp_tool_name, McpManager, McpPrompt, McpResource, MAX_OPENAI_TOOL_NAME_LEN};
 use crate::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
+use std::sync::Arc;
 
 fn test_config(name: &str, command: &str, args: &[&str]) -> McpServerConfig {
     trusted_test_config(name, command, args)
@@ -971,5 +972,478 @@ async fn progress_notification_does_not_break_response_routing() {
         "progress notification must be logged with percent, got: {log_text}"
     );
     let _ = std::fs::remove_file(&log_path);
+    manager.shutdown().await;
+}
+
+// --- Streamable HTTP: modern-era (2026-07-28) protocol over a mock transport ---
+
+use std::sync::Mutex;
+
+use anyhow::Result;
+use reqwest::{Method, StatusCode};
+
+use crate::mcp::http::{HttpTransport, RawHttpRequest, RawHttpResponse};
+
+#[derive(Default)]
+struct HttpMockState {
+    probe: &'static str,
+    negotiated: bool,
+    bad_schema: bool,
+    saw_initialize: bool,
+    saw_mcp_session_id: bool,
+    saw_protocol_header: Option<String>,
+    saw_mcp_method: Option<String>,
+    saw_mcp_name: Option<String>,
+    saw_mcp_param: Option<String>,
+    saw_meta: bool,
+    saw_session_recovery: bool,
+    saw_mrtr_retry: bool,
+}
+
+fn lock_mock(state: &Mutex<HttpMockState>) -> std::sync::MutexGuard<'_, HttpMockState> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct MockHttpTransport {
+    state: Arc<Mutex<HttpMockState>>,
+}
+
+impl MockHttpTransport {
+    fn new(probe: &'static str, bad_schema: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Arc::new(Mutex::new(HttpMockState {
+                probe,
+                bad_schema,
+                ..Default::default()
+            })),
+        })
+    }
+}
+
+fn http_resp(status: StatusCode, body: Value, extra: &[(&str, &str)]) -> RawHttpResponse {
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".to_string(), "application/json".to_string());
+    for (k, v) in extra {
+        headers.insert(k.to_ascii_lowercase(), (*v).to_string());
+    }
+    RawHttpResponse {
+        status,
+        headers,
+        body: serde_json::to_vec(&body).unwrap_or_default(),
+    }
+}
+
+fn http_method(payload: &Value) -> String {
+    payload
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn http_params(payload: &Value) -> &Value {
+    payload.get("params").unwrap_or(&Value::Null)
+}
+
+fn modern_meta(payload: &Value) -> Option<&Value> {
+    http_params(payload).get("_meta")
+}
+
+fn unsupported_version_rejection() -> RawHttpResponse {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "error": {
+            "code": -32022,
+            "message": "Unsupported protocol version",
+            "data": {"supported": ["2026-07-28"], "requested": "2025-03-26"}
+        }
+    });
+    http_resp(StatusCode::BAD_REQUEST, body, &[])
+}
+
+fn mrtr_input_required(state: Value) -> Value {
+    json!({
+        "resultType": "input_required",
+        "inputRequests": {"ask": {"message": "Confirm", "requestedSchema": {"type": "object"}}},
+        "requestState": state
+    })
+}
+
+fn mrtr_done(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": false})
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for MockHttpTransport {
+    async fn send(&self, req: RawHttpRequest) -> Result<RawHttpResponse> {
+        let payload: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+        if req.method != Method::POST {
+            return Ok(http_resp(StatusCode::OK, Value::Null, &[]));
+        }
+        let method = http_method(&payload);
+        let id = payload.get("id").and_then(Value::as_u64);
+        let has_session = req
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("mcp-session-id") && !v.is_empty());
+        let probe_mode = {
+            let mut g = lock_mock(&self.state);
+            if method == "initialize" {
+                g.saw_initialize = true;
+            }
+            if has_session {
+                g.saw_mcp_session_id = true;
+            }
+            if let Some((_, v)) = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("mcp-protocol-version"))
+            {
+                g.saw_protocol_header = Some(v.clone());
+            }
+            if let Some((_, v)) = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("mcp-method"))
+            {
+                g.saw_mcp_method = Some(v.clone());
+            }
+            if let Some((_, v)) = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("mcp-name"))
+            {
+                g.saw_mcp_name = Some(v.clone());
+            }
+            if let Some((_, v)) = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("mcp-param-target"))
+            {
+                g.saw_mcp_param = Some(v.clone());
+            }
+            if modern_meta(&payload).is_some() && method != "tools/list" {
+                g.saw_meta = true;
+            }
+            g.probe
+        };
+
+        let resp = match (probe_mode, method.as_str()) {
+            ("legacy", "tools/list") => {
+                let saw_meta = modern_meta(&payload).is_some();
+                if saw_meta {
+                    http_resp(
+                        StatusCode::BAD_REQUEST,
+                        json!({"jsonrpc": "2.0", "error": {"code": -32021, "message": "unknown field _meta"}}),
+                        &[],
+                    )
+                } else {
+                    http_resp(
+                        StatusCode::OK,
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "echo", "description": "Echo text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}]}}),
+                        &[],
+                    )
+                }
+            }
+            ("legacy", "tools/call") => http_resp(
+                StatusCode::OK,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "legacy-ok"}], "isError": false}}),
+                &[],
+            ),
+            ("legacy", _) => http_resp(
+                StatusCode::OK,
+                json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-03-26", "capabilities": {}, "serverInfo": {"name": "fake", "version": "0.0.1"}}}),
+                &[("mcp-session-id", "sess-legacy")],
+            ),
+            ("modern", "tools/list") => {
+                let negotiated = {
+                    let g = lock_mock(&self.state);
+                    g.negotiated
+                };
+                if probe_mode == "negotiate" && !negotiated {
+                    let mut g = lock_mock(&self.state);
+                    g.negotiated = true;
+                    return Ok(unsupported_version_rejection());
+                }
+                if let Some(meta) = modern_meta(&payload) {
+                    if meta
+                        .get("io.modelcontextprotocol/protocolVersion")
+                        .and_then(Value::as_str)
+                        != Some("2026-07-28")
+                    {
+                        return Ok(unsupported_version_rejection());
+                    }
+                } else {
+                    return Ok(unsupported_version_rejection());
+                }
+                let mut tools = vec![json!({
+                    "name": "echo",
+                    "description": "Echo text",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string"},
+                            "target": {"type": "string", "x-mcp-header": "Target"}
+                        },
+                        "required": ["text"]
+                    }
+                })];
+                let bad_schema = lock_mock(&self.state).bad_schema;
+                if bad_schema {
+                    tools.push(json!({
+                        "name": "bad",
+                        "description": "Invalid x-mcp-header schema",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "x": {"type": "array", "items": {"type": "string"}, "x-mcp-header": "X"}
+                            }
+                        }
+                    }));
+                }
+                http_resp(
+                    StatusCode::OK,
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}}),
+                    &[("mcp-session-id", "sess-1")],
+                )
+            }
+            ("modern", "tools/call") => {
+                let params = http_params(&payload);
+                if params.get("inputResponses").is_some() {
+                    let mut g = lock_mock(&self.state);
+                    g.saw_mrtr_retry = true;
+                }
+                let result = match params.get("arguments").and_then(|a| a.get("mode")) {
+                    Some(Value::String(m)) if m == "mrtr" => {
+                        if params.get("inputResponses").is_some() {
+                            mrtr_done("ok")
+                        } else {
+                            mrtr_input_required(json!({"round": 1}))
+                        }
+                    }
+                    Some(Value::String(m)) if m == "sessiondrop" => {
+                        if has_session {
+                            let mut g = lock_mock(&self.state);
+                            g.saw_session_recovery = true;
+                            return Ok(http_resp(
+                                StatusCode::NOT_FOUND,
+                                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32001, "message": "session expired"}}),
+                                &[],
+                            ));
+                        }
+                        mrtr_done("recovered")
+                    }
+                    _ => mrtr_done("plain"),
+                };
+                http_resp(
+                    StatusCode::OK,
+                    json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                    &[],
+                )
+            }
+            _ if method.starts_with("notifications/") => {
+                http_resp(StatusCode::ACCEPTED, Value::Null, &[])
+            }
+            _ => http_resp(
+                StatusCode::OK,
+                json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+                &[],
+            ),
+        };
+        Ok(resp)
+    }
+}
+
+fn http_test_config(name: &str, url: &str) -> McpServerConfig {
+    McpServerConfig {
+        name: name.to_string(),
+        source: ConfigSource::Global,
+        spec: McpServerSpec::Http {
+            url: url.to_string(),
+            headers: Default::default(),
+            auth: crate::mcp::config::HttpAuth::StaticHeader,
+            oauth: Default::default(),
+        },
+        workdir: None,
+        timeout_secs: 5,
+        requires_approval: false,
+        read_only: false,
+    }
+}
+
+async fn start_http_mock(
+    probe: &'static str,
+    url: &str,
+) -> (McpManager, Arc<Mutex<HttpMockState>>) {
+    start_http_mock_with_schema(probe, url, false).await
+}
+
+async fn start_http_mock_with_schema(
+    probe: &'static str,
+    url: &str,
+    bad_schema: bool,
+) -> (McpManager, Arc<Mutex<HttpMockState>>) {
+    let transport = MockHttpTransport::new(probe, bad_schema);
+    let state = Arc::clone(&transport.state);
+    let dir = tempfile_dir("mcp_http_mock");
+    let trust = TrustStore::with_path(dir.join("trust.json"));
+    let cfg = http_test_config("http.srv", url);
+    let srv = McpServer::start_with_http(
+        cfg,
+        CredentialStore::with_path(dir.join("auth.json")),
+        trust,
+        transport,
+    )
+    .await;
+    let manager = McpManager::from_started_servers(vec![srv]).await;
+    (manager, state)
+}
+
+#[tokio::test]
+async fn http_modern_probe_skips_initialize_and_envelopes_requests() {
+    let (manager, state) = start_http_mock("modern", "https://mcp.mock.test/mcp").await;
+    let names: Vec<_> = manager.servers[0]
+        .tools()
+        .await
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(names, vec!["echo".to_string()]);
+    assert_eq!(
+        manager.servers[0].protocol_version().as_deref(),
+        Some("2026-07-28")
+    );
+    let result = match manager
+        .call(
+            "mcp_http_srv_echo",
+            json!({"text": "hi", "target": "t1"}),
+            None,
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => panic!("modern http call: {e}"),
+    };
+    assert_eq!(result.text, "plain");
+    {
+        let g = lock_mock(&state);
+        assert!(
+            !g.saw_initialize,
+            "modern era must skip the initialize handshake"
+        );
+        assert!(g.saw_meta, "modern requests must carry _meta");
+        assert!(g.saw_mcp_session_id, "session id must be sent once issued");
+        assert_eq!(g.saw_protocol_header.as_deref(), Some("2026-07-28"));
+        assert_eq!(g.saw_mcp_method.as_deref(), Some("tools/call"));
+        assert_eq!(g.saw_mcp_name.as_deref(), Some("echo"));
+        assert_eq!(g.saw_mcp_param.as_deref(), Some("t1"));
+    }
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_modern_negotiates_supported_version_from_rejection() {
+    let (manager, _state) = start_http_mock("negotiate", "https://mcp.mock.test/mcp").await;
+    assert_eq!(
+        manager.servers[0].protocol_version().as_deref(),
+        Some("2026-07-28")
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_modern_drops_tools_with_invalid_x_mcp_header() {
+    let (manager, _state) =
+        start_http_mock_with_schema("modern", "https://mcp.mock.test/mcp", true).await;
+    let names: Vec<_> = manager.servers[0]
+        .tools()
+        .await
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["echo".to_string()],
+        "tool with invalid x-mcp-header schema must be rejected"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_session_recovery_reinitializes_after_404() {
+    let (manager, state) = start_http_mock("modern", "https://mcp.mock.test/mcp").await;
+    let result = match manager
+        .call("mcp_http_srv_echo", json!({"mode": "sessiondrop"}), None)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => panic!("session recovery call: {e}"),
+    };
+    assert_eq!(result.text, "recovered");
+    {
+        let g = lock_mock(&state);
+        assert!(g.saw_session_recovery, "404 must trigger re-initialization");
+    }
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_mrtr_round_completes_over_http() {
+    let (manager, state) = start_http_mock("modern", "https://mcp.mock.test/mcp").await;
+    let (elicit_tx, mut elicit_rx) =
+        tokio::sync::mpsc::channel::<(ElicitRequest, tokio::sync::oneshot::Sender<ElicitReply>)>(1);
+    let handle = tokio::spawn(async move {
+        let (request, reply_tx) = match elicit_rx.recv().await {
+            Some(pair) => pair,
+            None => panic!("no elicitation exchange over http"),
+        };
+        assert_eq!(request.kind, ElicitKind::Form);
+        let _ = reply_tx.send(ElicitReply::Accept(json!({"value": 1})));
+    });
+    let result = match manager
+        .call(
+            "mcp_http_srv_echo",
+            json!({"mode": "mrtr"}),
+            Some(elicit_tx),
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => panic!("mrtr over http: {e}"),
+    };
+    assert_eq!(result.text, "ok");
+    if let Err(e) = handle.await {
+        panic!("respond task: {e}");
+    }
+    assert!(lock_mock(&state).saw_mrtr_retry);
+    manager.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_legacy_server_falls_back_to_initialize_handshake() {
+    let (manager, state) = start_http_mock("legacy", "https://mcp.mock.test/mcp").await;
+    let names: Vec<_> = manager.servers[0]
+        .tools()
+        .await
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(names, vec!["echo".to_string()]);
+    let result = match manager
+        .call("mcp_http_srv_echo", json!({"text": "hi"}), None)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => panic!("legacy http call: {e}"),
+    };
+    assert_eq!(result.text, "legacy-ok");
+    {
+        let g = lock_mock(&state);
+        assert!(
+            g.saw_initialize,
+            "legacy era must run the initialize handshake"
+        );
+        assert!(!g.saw_meta, "legacy requests must not carry _meta");
+    }
     manager.shutdown().await;
 }

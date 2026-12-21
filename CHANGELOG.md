@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- HTTP MCP servers detected as modern-era now publish the negotiated protocol version via `protocol_version()`; before this, only the stdio modern path and the legacy HTTP handshake wrote the slot [27f3f1a] (tests green, `http_modern_probe_skips_initialize_and_envelopes_requests`)
+
+### Added
+
+- Streamable HTTP modern-era integration coverage with a mock `HttpTransport`: probe skips `initialize` and envelopes requests with `_meta`, `-32022` version negotiation, `x-mcp-header` schema validation drops invalid tools, session recovery re-initializes after 404, MRTR form rounds complete over HTTP, and legacy servers fall back to the initialize handshake [27f3f1a] (tests green, `http_modern_probe_skips_initialize_and_envelopes_requests`, `http_modern_negotiates_supported_version_from_rejection`, `http_modern_drops_tools_with_invalid_x_mcp_header`, `http_session_recovery_reinitializes_after_404`, `http_mrtr_round_completes_over_http`, `http_legacy_server_falls_back_to_initialize_handshake`)
+- `docs/mcp-gaps.md` rewritten to match implemented code: modern-era envelope, era detection, version negotiation, MRTR, elicitation, resources/prompts, and progress tokens are implemented; remaining gaps are `-32021` capability handling, HTTP progress/cancel, resource subscriptions, and tasks [27f3f1a] (docs only)
+
 ### Changed
 
 - Guardrail risk classification walks the Tree-sitter AST for bash and Python instead of relying only on substring checks; compound commands (`bash -c 'rm -rf /tmp/x'`, `xargs rm`, `eval`), dynamic Python execution (`eval`, `exec`, `getattr`, non-literal `subprocess` arguments), and aliased `shutil` imports are flagged, while analyzable workspace-safe commands stay exempt; the substring heuristics remain as a conservative backstop for unparseable or dynamic input [5bb26de] (tests green, `flags_compound_command_bypasses`, `flags_dynamic_python_execution`, `keeps_analyzable_python_shell_calls_safe`)
