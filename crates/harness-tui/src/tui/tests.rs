@@ -1,0 +1,1855 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use clap::Parser;
+use ratatui::layout::Rect;
+
+use crate::theme::Theme;
+use harness_core::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
+use harness_core::config::Config;
+use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
+
+use super::events::{handle_agent_event, is_complete_slash_command};
+use super::{App, CopyTarget, MouseSelection, ScrollState, TranscriptItem};
+
+pub(crate) struct MockLlmClient;
+
+#[async_trait::async_trait]
+impl harness_core::llm::LlmClient for MockLlmClient {
+    async fn chat_completion(
+        &self,
+        _messages: &[harness_core::llm::Message],
+        _tools: &[harness_core::llm::ToolDefinition],
+    ) -> anyhow::Result<harness_core::llm::ChatCompletionResponse> {
+        Ok(harness_core::llm::ChatCompletionResponse {
+            choices: vec![harness_core::llm::Choice {
+                message: harness_core::llm::Message {
+                    role: "assistant".to_string(),
+                    content: Some("ok".to_string()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                },
+            }],
+            usage: Some(harness_core::llm::Usage {
+                prompt_tokens: 10,
+                completion_tokens: 0,
+                total_tokens: 10,
+                completion_tokens_details: None,
+            }),
+        })
+    }
+}
+
+#[test]
+fn extracts_last_assistant_tool_and_full_transcript() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    assert!(app.extract_copy_text(CopyTarget::LastAssistant).is_none());
+
+    app.transcript
+        .push(TranscriptItem::User("run 2+2".to_string()));
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::ExecuteCode),
+        command: "print(4)".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "4\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: None,
+    });
+    app.transcript
+        .push(TranscriptItem::Assistant("The result is 4.".to_string()));
+
+    let (lbl, txt) = app.extract_copy_text(CopyTarget::LastAssistant).unwrap();
+    assert_eq!(lbl, "last assistant response");
+    assert_eq!(txt, "The result is 4.");
+
+    let (lbl, txt) = app.extract_copy_text(CopyTarget::LastTool).unwrap();
+    assert_eq!(lbl, "last tool output");
+    assert_eq!(txt, "4\n");
+
+    let (lbl, txt) = app.extract_copy_text(CopyTarget::All).unwrap();
+    assert_eq!(lbl, "full transcript");
+    assert!(txt.contains("You:\nrun 2+2"));
+    assert!(txt.contains("The result is 4."));
+}
+
+#[test]
+fn extracts_single_and_multiline_mouse_selection() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript_area = Rect::new(1, 2, 10, 2);
+    app.visible_cells = vec![
+        "Hello rust".chars().map(|c| c.to_string()).collect(),
+        "World 1234".chars().map(|c| c.to_string()).collect(),
+    ];
+
+    let sel_rev = MouseSelection {
+        anchor: (10, 2),
+        focus: (7, 2),
+    };
+    assert_eq!(app.extract_selection_text(sel_rev), "rust");
+
+    let sel_multi = MouseSelection {
+        anchor: (7, 2),
+        focus: (5, 3),
+    };
+    assert_eq!(app.extract_selection_text(sel_multi), "rust\nWorld");
+}
+
+#[test]
+fn manual_scroll_is_preserved_across_agent_events() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.max_scroll = 50;
+
+    app.scroll_up(3);
+    app.scroll_up(3);
+    assert_eq!(app.scroll_state, ScrollState::Manual(44));
+
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::AssistantDelta("working...".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(&mut app, AgentEvent::AssistantMessageDone, &mut active_task);
+    handle_agent_event(
+        &mut app,
+        AgentEvent::Executing {
+            kind: ToolRoute::Builtin(ToolKind::Bash),
+            command: "echo hi".to_string(),
+        },
+        &mut active_task,
+    );
+    handle_agent_event(
+        &mut app,
+        AgentEvent::ToolResult {
+            kind: ToolRoute::Builtin(ToolKind::Bash),
+            command: "echo hi".to_string(),
+            output: ToolOutput {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: "hi\n".to_string(),
+                stderr: String::new(),
+            },
+            summary: None,
+        },
+        &mut active_task,
+    );
+    handle_agent_event(
+        &mut app,
+        AgentEvent::Error("transient error".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(&mut app, AgentEvent::TurnFinished, &mut active_task);
+
+    assert_eq!(app.scroll_state, ScrollState::Manual(44));
+
+    app.scroll_down(3);
+    assert_eq!(app.scroll_state, ScrollState::Manual(47));
+    app.scroll_down(10);
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+}
+
+#[test]
+fn scroll_up_when_nothing_to_scroll_keeps_follow_bottom() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.max_scroll = 0;
+
+    app.scroll_up(3);
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+}
+
+#[test]
+fn toggling_plan_mode_from_auto_enters_plan() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    assert_eq!(app.mode, ExecutionMode::Auto);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Auto);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Auto);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Auto);
+}
+
+#[test]
+fn toggling_plan_mode_from_confirm_enters_plan_and_restores() {
+    let mode = ExecutionMode::Confirm;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Confirm);
+
+    app.toggle_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+}
+
+#[test]
+fn toggle_auto_approve_from_plan_exits_to_auto() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.enter_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Auto);
+}
+
+#[test]
+fn toggle_auto_approve_from_plan_then_confirm_exits_to_confirm() {
+    let mode = ExecutionMode::Confirm;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.enter_plan_mode();
+    assert_eq!(app.mode, ExecutionMode::Plan);
+    assert_eq!(app.pre_plan_mode, ExecutionMode::Confirm);
+
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+}
+
+#[test]
+fn extracts_last_code_block_and_strips_selection_gutters() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::Assistant(
+        "First:\n```python\nx = 1\n```\nSecond:\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```"
+            .to_string(),
+    ));
+    let (lbl, code) = app.extract_copy_text(CopyTarget::LastCodeBlock).unwrap();
+    assert_eq!(lbl, "last code block");
+    assert_eq!(code, "fn main() {\n    println!(\"hi\");\n}");
+
+    app.transcript_area = Rect::new(1, 2, 16, 2);
+    app.visible_cells = vec![
+        "  │ let a = 1;  ".chars().map(|c| c.to_string()).collect(),
+        "│ let b = 2;    ".chars().map(|c| c.to_string()).collect(),
+    ];
+    let sel = MouseSelection {
+        anchor: (1, 2),
+        focus: (16, 3),
+    };
+    assert_eq!(app.extract_selection_text(sel), "let a = 1;\nlet b = 2;");
+}
+
+#[test]
+fn readline_editing_and_paste_normalization_work_on_utf8() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.insert_str("héllo world\r\nsecond");
+    assert_eq!(app.input, "héllo world\nsecond");
+
+    app.delete_word_back();
+    assert_eq!(app.input, "héllo world\n");
+
+    app.move_word_left();
+    app.kill_to_end();
+    assert_eq!(app.input, "héllo ");
+
+    app.kill_to_start();
+    assert_eq!(app.input, "");
+    assert_eq!(app.cursor, 0);
+}
+
+#[test]
+fn compaction_and_reasoning_events_populate_transcript_and_unread_flag() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.max_scroll = 20;
+    app.scroll_up(5);
+    assert!(!app.unread_below);
+
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::ReasoningDelta("thinking step".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(
+        &mut app,
+        AgentEvent::AssistantDelta("answer".to_string()),
+        &mut active_task,
+    );
+    handle_agent_event(&mut app, AgentEvent::AssistantMessageDone, &mut active_task);
+    handle_agent_event(
+        &mut app,
+        AgentEvent::ContextCompacted {
+            before: 20,
+            after: 5,
+        },
+        &mut active_task,
+    );
+
+    assert!(app.unread_below);
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::Reasoning { text, .. } if text == "thinking step"
+    )));
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::Compacted {
+            before: 20,
+            after: 5
+        }
+    )));
+}
+
+#[test]
+fn slash_command_autocomplete_matches_prefix() {
+    let matches = super::matching_slash_commands("/co");
+    let names: Vec<&str> = matches.iter().map(|s| s.name).collect();
+    assert_eq!(names, vec!["/context", "/compact", "/copy", "/code"]);
+
+    assert!(super::matching_slash_commands("/copy code").is_empty());
+    assert!(super::matching_slash_commands("hello").is_empty());
+}
+
+#[test]
+fn complete_slash_command_detection_routes_args_aliases_and_unknown() {
+    assert!(is_complete_slash_command("/stats"));
+    assert!(is_complete_slash_command("/copy code"));
+    assert!(is_complete_slash_command("/model gpt-4o"));
+    assert!(is_complete_slash_command("/effort high"));
+    assert!(is_complete_slash_command("/skills my-skill do work"));
+    assert!(is_complete_slash_command("/exec"));
+    assert!(is_complete_slash_command("/exit"));
+    assert!(is_complete_slash_command("/unknown"));
+    assert!(!is_complete_slash_command("/"));
+    assert!(!is_complete_slash_command("/usr/bin/env"));
+}
+
+#[test]
+fn toggle_auto_approve_never_enters_yolo() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Auto);
+    app.mode = ExecutionMode::Yolo;
+    app.toggle_auto_approve();
+    assert_eq!(app.mode, ExecutionMode::Confirm);
+}
+
+#[tokio::test]
+async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::oneshot;
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    let (reply_tx, mut reply_rx) = oneshot::channel();
+    app.pending_approval = Some(super::PendingApproval {
+        kind: harness_core::tool::ToolRoute::Builtin(harness_core::tool::ToolKind::Bash),
+        command: "rm -rf /tmp/test".to_string(),
+        timeout_secs: 30,
+        warning: Some("Destructive delete".to_string()),
+        background: None,
+        reply: reply_tx,
+    });
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Confirm);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    // Enter must NOT approve a high-risk command.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.pending_approval.is_some());
+    assert!(reply_rx.try_recv().is_err());
+
+    // Ctrl+C must decline it.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.pending_approval.is_none());
+    assert_eq!(
+        reply_rx.try_recv().ok(),
+        Some(harness_core::agent::ApprovalDecision::Decline)
+    );
+}
+
+#[tokio::test]
+async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_prompt() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::AgentStatus;
+
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    cfg.max_turns = Some(2);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.input, "h\nt");
+
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.input, "h\nt\n");
+
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.input.is_empty());
+    assert!(matches!(app.status, AgentStatus::Thinking));
+    if let Some(task) = active_task.take() {
+        task.abort();
+    }
+}
+
+#[test]
+fn parses_file_paths_from_tool_headlines() {
+    let bash = ToolRoute::Builtin(ToolKind::Bash);
+    let cases: &[(&str, Option<(&str, bool)>)] = &[
+        ("cat src/main.rs", Some(("src/main.rs", false))),
+        ("head -n 20 README.md", Some(("README.md", false))),
+        ("sed -n '1,10p' Cargo.toml", Some(("Cargo.toml", false))),
+        ("nl -ba notes.txt", Some(("notes.txt", false))),
+        ("ls src", Some(("src", false))),
+        ("ls ./", Some(("./", true))),
+        ("cat .env", Some((".env", false))),
+        ("cat file.txt | head", None),
+        ("git status", None),
+        ("echo hi", None),
+        ("cargo test", None),
+        ("rg -n foo src", None),
+    ];
+    for (command, expected) in cases {
+        let parsed = crate::ui::parse_tool_path(&bash, command);
+        let got = parsed.as_ref().map(|p| (p.raw.as_str(), p.is_dir));
+        assert_eq!(got, *expected, "command: {command}");
+    }
+}
+
+#[test]
+fn expands_relative_and_home_paths_against_workdir() {
+    let workdir = std::path::Path::new("/tmp/project");
+    let rel = crate::ui::ToolPath {
+        raw: "src/main.rs".to_string(),
+        is_dir: false,
+    };
+    assert_eq!(
+        rel.expanded(workdir),
+        std::path::PathBuf::from("/tmp/project/src/main.rs")
+    );
+
+    let abs = crate::ui::ToolPath {
+        raw: "/etc/hosts".to_string(),
+        is_dir: false,
+    };
+    assert_eq!(
+        abs.expanded(workdir),
+        std::path::PathBuf::from("/etc/hosts")
+    );
+
+    let dot = crate::ui::ToolPath {
+        raw: ".".to_string(),
+        is_dir: true,
+    };
+    assert_eq!(
+        dot.expanded(workdir),
+        std::path::PathBuf::from("/tmp/project")
+    );
+}
+
+#[test]
+fn resolves_and_copies_path_for_tool_result_cell() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "cat src/main.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "fn main() {}\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: None,
+    });
+    assert!(app.resolve_cell_path(0).is_some());
+
+    app.transcript
+        .push(TranscriptItem::Assistant("no path here".to_string()));
+    assert!(app.resolve_cell_path(1).is_none());
+}
+
+#[tokio::test]
+async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_history() {
+    use super::events::{dispatch_user_prompt, handle_agent_event};
+    use super::state::PendingMcpAuth;
+    use tokio::sync::{mpsc, oneshot, Mutex};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (paste_tx, paste_rx) = oneshot::channel::<String>();
+    let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
+    app.pending_mcp_auth = Some(PendingMcpAuth {
+        server_name: "remote".to_string(),
+        paste_tx: Some(paste_tx),
+        cancel_tx: Some(cancel_tx),
+    });
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Arc::new(Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    let callback_url = "http://127.0.0.1:51234/callback?code=super_secret_code&state=st_123";
+    dispatch_user_prompt(
+        &mut app,
+        callback_url.to_string(),
+        &agent,
+        &event_tx,
+        &mut active_task,
+    );
+
+    assert!(
+        active_task.is_none(),
+        "pasted OAuth callback must not trigger an LLM turn"
+    );
+    assert!(
+        app.history.is_empty(),
+        "secret authorization code must not enter input history"
+    );
+    assert_eq!(paste_rx.await.unwrap(), callback_url);
+
+    handle_agent_event(
+        &mut app,
+        harness_core::agent::AgentEvent::McpAuthFinished {
+            name: "remote".to_string(),
+            result: Ok(3),
+        },
+        &mut active_task,
+    );
+    assert!(app.pending_mcp_auth.is_none());
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::System(s) if s.contains("Signed in to MCP server 'remote' (3 tools available)")
+    )));
+}
+
+#[tokio::test]
+async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::state::VimMode;
+    use super::VimMode as PubVimMode;
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    assert!(app.vim_mode.is_none());
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    cfg.max_turns = Some(2);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    macro_rules! send {
+        ($code:expr) => {
+            super::handle_key_event(
+                &mut app,
+                KeyEvent::new($code, KeyModifiers::NONE),
+                &agent,
+                &tx,
+                &mut active_task,
+            )
+            .await
+        };
+    }
+
+    send!(KeyCode::Char('v'));
+    assert_eq!(app.input, "v");
+    assert!(app.vim_mode.is_none());
+    app.input.clear();
+    app.cursor = 0;
+
+    app.vim_mode = Some(VimMode::Insert);
+    send!(KeyCode::Char('a'));
+    assert_eq!(app.input, "a");
+    assert_eq!(app.vim_mode, Some(PubVimMode::Insert));
+
+    send!(KeyCode::Char('b'));
+    assert_eq!(app.input, "ab");
+
+    send!(KeyCode::Esc);
+    assert_eq!(app.vim_mode, Some(VimMode::Normal));
+
+    send!(KeyCode::Char('h'));
+    assert_eq!(app.cursor, 1);
+    send!(KeyCode::Char('0'));
+    assert_eq!(app.cursor, 0);
+    send!(KeyCode::Char('$'));
+    assert_eq!(app.cursor, 2);
+    send!(KeyCode::Char('h'));
+    assert_eq!(app.cursor, 1);
+    send!(KeyCode::Char('x'));
+    assert_eq!(app.input, "a");
+    assert_eq!(app.cursor, 1);
+
+    send!(KeyCode::Char('i'));
+    assert_eq!(app.vim_mode, Some(VimMode::Insert));
+    send!(KeyCode::Char('Z'));
+    assert_eq!(app.input, "aZ");
+    assert_eq!(app.cursor, 2);
+
+    send!(KeyCode::Esc);
+    send!(KeyCode::Char('d'));
+    send!(KeyCode::Char('d'));
+    assert_eq!(app.input, "");
+
+    send!(KeyCode::Char('o'));
+    assert_eq!(app.vim_mode, Some(VimMode::Insert));
+    assert_eq!(app.input, "\n");
+    assert_eq!(app.cursor, 1);
+}
+
+#[tokio::test]
+async fn vim_normal_j_k_scroll_transcript() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::state::VimMode;
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.vim_mode = Some(VimMode::Normal);
+    app.max_scroll = 20;
+    app.transcript_viewport_height = 10;
+    app.scroll_state = ScrollState::FollowBottom;
+
+    let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    cfg.max_turns = Some(2);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    // k scrolls up from FollowBottom to Manual(19)
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('k')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    match app.scroll_state {
+        ScrollState::Manual(offset) => assert_eq!(offset, 19),
+        other => panic!("expected Manual(19), got {other:?}"),
+    }
+
+    // j scrolls back down toward bottom (FollowBottom)
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('j')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+
+    // Single g does not scroll yet; second g (gg) jumps to top (Manual(0))
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('g')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('g')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    match app.scroll_state {
+        ScrollState::Manual(offset) => assert_eq!(offset, 0),
+        other => panic!("expected Manual(0), got {other:?}"),
+    }
+
+    // G jumps back to bottom
+    super::handle_key_event(
+        &mut app,
+        key(KeyCode::Char('G')),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.scroll_state, ScrollState::FollowBottom);
+}
+
+fn run_hint_subprocess(test_name: &str) -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return String::new();
+    };
+    let Ok(output) = std::process::Command::new(exe)
+        .arg("--exact")
+        .args([test_name])
+        .env("RUST_TEST_NOCAPTURE", "1")
+        .output()
+    else {
+        return String::new();
+    };
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+#[test]
+fn resume_hint_prints_resume_command_for_active_session() {
+    let stdout = run_hint_subprocess("tui::tests::resume_hint_stdout_capture");
+    assert!(stdout.contains("Resume this session with: harness --resume"));
+}
+
+#[test]
+fn resume_hint_stdout_capture() {
+    super::print_resume_hint("1234-abcd", true);
+}
+
+#[test]
+fn resume_hint_skipped_without_conversation() {
+    let stdout = run_hint_subprocess("tui::tests::resume_hint_silent_without_conversation");
+    assert!(!stdout.contains("Resume this session with:"));
+}
+
+#[test]
+fn resume_hint_silent_without_conversation() {
+    super::print_resume_hint("1234-abcd", false);
+}
+
+#[tokio::test]
+async fn cmd_c_copies_mouse_selection() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript_area = Rect::new(0, 0, 10, 2);
+    app.visible_cells = vec![
+        "Hello rust".chars().map(|c| c.to_string()).collect(),
+        "World 1234".chars().map(|c| c.to_string()).collect(),
+    ];
+    app.selection = Some(MouseSelection {
+        anchor: (10, 0),
+        focus: (7, 0),
+    });
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+
+    let toast = app.toast_stack.last().expect("toast shown");
+    assert!(toast.message.contains("selection"));
+    assert!(app.selection.is_none());
+}
+
+#[tokio::test]
+async fn double_esc_cancels_running_turn() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+
+    let agent_for_task = Arc::clone(&agent);
+    let handle = tokio::spawn(async move {
+        drop(agent_for_task.lock().await);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let mut active_task = Some(super::events::ActiveTask::Turn { handle });
+    app.set_status(super::state::AgentStatus::Thinking);
+
+    // First Esc arms the double-press; the turn keeps running.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.last_esc_at.is_some());
+    assert!(active_task.is_some());
+    assert!(matches!(app.status, super::state::AgentStatus::Thinking));
+    assert!(app
+        .toast_stack
+        .iter()
+        .any(|t| t.message.contains("Press Esc again")));
+
+    // Second Esc within the window cancels the turn.
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.last_esc_at.is_none());
+    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+
+    // The repair task finishes the turn.
+    let mut done = false;
+    let mut finished = false;
+    for _ in 0..50 {
+        match rx.try_recv() {
+            Ok(AgentEvent::AssistantMessageDone) => done = true,
+            Ok(AgentEvent::TurnFinished) => finished = true,
+            Ok(_) => {}
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(_) => break,
+        }
+        if done && finished {
+            break;
+        }
+    }
+    assert!(done);
+    assert!(finished);
+}
+
+#[tokio::test]
+async fn stale_first_esc_does_not_cancel() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    // A turn is running, so Esc arming applies; a stale first press re-arms
+    // instead of cancelling.
+    let handle = tokio::spawn(std::future::pending::<()>());
+    let mut active_task = Some(super::events::ActiveTask::Turn { handle });
+
+    app.last_esc_at = Some(
+        std::time::Instant::now()
+            - super::events::cancel::ESC_DOUBLE_PRESS_WINDOW
+            - std::time::Duration::from_millis(50),
+    );
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.last_esc_at.is_some());
+    assert!(active_task.is_some());
+    assert!(app
+        .toast_stack
+        .iter()
+        .any(|t| t.message.contains("Press Esc again")));
+}
+
+#[tokio::test]
+async fn single_esc_while_idle_pops_queued_message_without_cancel() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = String::new();
+    app.queued_messages.push_back("queued".to_string());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let mut active_task = None;
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    // Idle Esc keeps its old behavior: pop the queued message, never cancel.
+    assert!(app.last_esc_at.is_none());
+    assert_eq!(app.input, "queued");
+    assert!(app.toast_stack.is_empty());
+}
+
+fn temp_test_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "harness_tui_{}_{}_{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        panic!("create temp dir {}", dir.display());
+    }
+    dir
+}
+
+fn write_test_file(path: &std::path::Path, contents: &str) {
+    if std::fs::write(path, contents).is_err() {
+        panic!("write test file {}", path.display());
+    }
+}
+
+fn unwrap_result<T, E: std::fmt::Debug>(result: Result<T, E>, msg: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(err) => panic!("{msg}: {err:?}"),
+    }
+}
+
+#[test]
+fn parse_code_args_covers_all_actions_and_unknown() {
+    use super::commands::code_cmds::{parse_code_args, CodeAction};
+
+    assert_eq!(parse_code_args(""), CodeAction::Status);
+    assert_eq!(parse_code_args("status"), CodeAction::Status);
+    assert_eq!(
+        parse_code_args("map src"),
+        CodeAction::Map(Some("src".to_string()))
+    );
+    assert_eq!(parse_code_args("map"), CodeAction::Map(None));
+    assert_eq!(
+        parse_code_args("outline src/main.rs"),
+        CodeAction::Outline("src/main.rs".to_string())
+    );
+    assert_eq!(
+        parse_code_args("show src/main.rs:42"),
+        CodeAction::Show("src/main.rs:42".to_string())
+    );
+    assert_eq!(
+        parse_code_args("search foo"),
+        CodeAction::Search("foo".to_string())
+    );
+    assert_eq!(
+        parse_code_args("def run"),
+        CodeAction::Def("run".to_string())
+    );
+    assert_eq!(
+        parse_code_args("refs run"),
+        CodeAction::Refs("run".to_string())
+    );
+    assert_eq!(
+        parse_code_args("impls Trait"),
+        CodeAction::Impls("Trait".to_string())
+    );
+    assert_eq!(
+        parse_code_args("check a.rs b.rs"),
+        CodeAction::Check(vec!["a.rs".to_string(), "b.rs".to_string()])
+    );
+    assert_eq!(parse_code_args("index"), CodeAction::Index(false));
+    assert_eq!(
+        parse_code_args("index --incremental"),
+        CodeAction::Index(true)
+    );
+    assert_eq!(parse_code_args("auto on"), CodeAction::Auto(true));
+    assert_eq!(parse_code_args("auto off"), CodeAction::Auto(false));
+    assert_eq!(
+        parse_code_args("bogus"),
+        CodeAction::Unknown("bogus".to_string())
+    );
+    assert_eq!(
+        parse_code_args("auto maybe"),
+        CodeAction::Unknown("auto maybe".to_string())
+    );
+    assert_eq!(
+        parse_code_args("auto"),
+        CodeAction::Unknown("auto".to_string())
+    );
+}
+
+#[test]
+fn code_status_action_reports_tree_sitter_and_scip_state() {
+    let dir = temp_test_dir("code_status");
+    write_test_file(&dir.join("main.rs"), "fn main() {}\n");
+    if std::fs::create_dir_all(dir.join(".harness")).is_err() {
+        panic!("create .harness dir");
+    }
+    write_test_file(
+        &dir.join(".harness").join("scip.json"),
+        r#"{"enabled": true, "auto_index": false}"#,
+    );
+
+    let text = unwrap_result(
+        super::commands::code_cmds::run_code_action(
+            &dir,
+            super::commands::code_cmds::CodeAction::Status,
+        ),
+        "status renders",
+    );
+    assert!(text.contains("workdir:"), "status: {text}");
+    assert!(text.contains("tree-sitter languages:"), "status: {text}");
+    assert!(text.contains("scip index: none"), "status: {text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_index_policy_disabled_never_runs() {
+    let dir = temp_test_dir("auto_idx_off");
+    let app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let mut policy = super::commands::code_cmds::AutoIndexPolicy::new(false, 0, &None, &dir);
+    assert!(!policy.needs_run(&app));
+    assert!(!policy.due());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_index_policy_due_respects_interval() {
+    let dir = temp_test_dir("auto_idx_due");
+    let mut policy = super::commands::code_cmds::AutoIndexPolicy::new(true, 3600, &None, &dir);
+    assert!(policy.due());
+    assert!(!policy.due());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auto_index_policy_detects_manifest_fingerprint_changes() {
+    use harness_core::code::scip::manifest::{IndexerManifest, Manifest, ManifestSource};
+    use std::collections::BTreeMap;
+
+    let dir = temp_test_dir("auto_idx_fp");
+    std::fs::create_dir_all(dir.join("src")).ok();
+    write_test_file(&dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n");
+    write_test_file(&dir.join("src/main.rs"), "fn main() {}\n");
+    let cache_dir = harness_core::code::scip::config::default_cache_dir(&dir)
+        .unwrap_or_else(|err| panic!("cache dir: {err}"));
+    std::fs::create_dir_all(&cache_dir).ok();
+    std::fs::write(
+        cache_dir.join("rust.scip"),
+        harness_core::code::scip::proto::write_min_index(&scip_index_with_main()),
+    )
+    .unwrap_or_else(|err| panic!("write index: {err}"));
+    let manifest_path = harness_core::code::scip::manifest::manifest_path(&cache_dir);
+
+    let app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let mut policy = super::commands::code_cmds::AutoIndexPolicy::new(true, 0, &None, &dir);
+
+    let entry = IndexerManifest {
+        sources: BTreeMap::new(),
+        index: Some("rust.scip".to_string()),
+    };
+    let mut manifest = Manifest::new();
+    manifest.indexers.insert("rust".to_string(), entry);
+    harness_core::code::scip::manifest::write_manifest(&cache_dir, &manifest);
+
+    assert!(policy.needs_run(&app), "first check sees new manifest");
+    assert!(
+        !harness_core::code::scip::indexer::cache_needs_rebuild(&app.workdir),
+        "cache should be considered fresh"
+    );
+    assert!(!policy.needs_run(&app), "unchanged manifest is not re-run");
+
+    let entry = IndexerManifest {
+        sources: BTreeMap::from([(
+            "src/main.rs".to_string(),
+            ManifestSource {
+                mtime: 1_700_000_000,
+                mtime_nanos: 0,
+                size: 4,
+                hash: "ab12".to_string(),
+            },
+        )]),
+        index: Some("rust.scip".to_string()),
+    };
+    manifest.indexers.insert("rust".to_string(), entry);
+    harness_core::code::scip::manifest::write_manifest(&cache_dir, &manifest);
+    assert!(policy.needs_run(&app), "changed manifest triggers a run");
+    assert!(!policy.needs_run(&app), "and only once");
+
+    std::fs::remove_file(&manifest_path).ok();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn scip_index_with_main() -> harness_core::code::scip::model::ScipIndex {
+    use harness_core::code::scip::model::{
+        PositionEncoding, ScipDocument, ScipIndex, ScipOccurrence, ScipRange, SymbolRoles,
+    };
+    let mut index = ScipIndex::default();
+    index.metadata.version = 1;
+    index.metadata.text_document_encoding = PositionEncoding::Utf8;
+    index.documents.push(ScipDocument {
+        relative_path: "src/main.rs".to_string(),
+        occurrences: vec![ScipOccurrence {
+            range: ScipRange {
+                start_line: 0,
+                start_col: 0,
+                end_line: 0,
+                end_col: 3,
+            },
+            symbol: "scheme h#./src/main.rs:main().".to_string(),
+            roles: SymbolRoles(SymbolRoles::DEFINITION),
+            syntax_kind: 0,
+            enclosing_range: None,
+        }],
+        symbols: vec![],
+        language: "Rust".to_string(),
+        position_encoding: PositionEncoding::Utf8,
+    });
+    index
+}
+
+#[test]
+fn code_auto_toggle_persists_preference() {
+    let dir = temp_test_dir("code_auto");
+    let store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+
+    let mut app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.prefs_store = Some(store);
+
+    super::commands::code_cmds::set_auto_index(&mut app, true);
+    let prefs = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(prefs.and_then(|p| p.scip_auto_index), Some(true));
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("enabled"))),
+        "transcript: {:?}",
+        app.transcript
+    );
+
+    super::commands::code_cmds::set_auto_index(&mut app, false);
+    let prefs = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(prefs.and_then(|p| p.scip_auto_index), Some(false));
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("disabled"))),
+        "transcript: {:?}",
+        app.transcript
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn code_index_finished_events_clear_guard_and_toast() {
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.code_indexing = true;
+
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::CodeIndexFinished {
+            result: Ok("SCIP index updated.".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(!app.code_indexing);
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("SCIP index updated"))),
+        "transcript: {:?}",
+        app.transcript
+    );
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|t| t.message.contains("SCIP index updated")));
+
+    app.code_indexing = true;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::CodeIndexFinished {
+            result: Err("indexer exploded".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(!app.code_indexing);
+    assert!(
+        app.transcript.iter().any(
+            |item| matches!(item, TranscriptItem::Error(text) if text.contains("indexer exploded"))
+        ),
+        "transcript: {:?}",
+        app.transcript
+    );
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|t| t.message.contains("failed")));
+}
+
+#[test]
+fn theme_cmd_auto_clears_saved_pref_and_selects_tinted_theme() {
+    let dir = temp_test_dir("theme_auto");
+    let store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+
+    let mut app = App::new(
+        "m".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.prefs_store = Some(store);
+
+    super::commands::misc_cmds::theme_cmd(&mut app, "ansi");
+    assert_eq!(app.theme, Theme::Ansi);
+    let saved = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(saved.and_then(|p| p.theme), Some(Theme::Ansi));
+
+    super::commands::misc_cmds::theme_cmd(&mut app, "auto");
+    assert!(
+        matches!(app.theme, Theme::Dark | Theme::Light),
+        "expected auto theme to resolve to dark or light, got {:?}",
+        app.theme
+    );
+    let cleared = app.prefs_store.as_ref().and_then(|s| s.load().ok());
+    assert_eq!(cleared.and_then(|p| p.theme), None);
+    assert!(
+        app.transcript
+            .iter()
+            .any(|item| matches!(item, TranscriptItem::System(text) if text.contains("Theme set to auto ("))),
+        "transcript: {:?}",
+        app.transcript
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn job_finished_updates_badge_without_transcript_line() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        AgentEvent::Executing {
+            kind: ToolRoute::Builtin(ToolKind::Bash),
+            command: "[background] sleep 1".to_string(),
+        },
+        &mut active_task,
+    );
+    assert_eq!(app.active_jobs, 1);
+
+    handle_agent_event(
+        &mut app,
+        AgentEvent::JobFinished {
+            id: 1,
+            exit_code: Some(0),
+            command: "sleep 1".to_string(),
+        },
+        &mut active_task,
+    );
+
+    assert_eq!(app.active_jobs, 0);
+    assert!(
+        !app.transcript.iter().any(
+            |item| matches!(item, TranscriptItem::System(text) if text.contains("finished (exit"))
+        ),
+        "job completion should not add a transcript line, got: {:?}",
+        app.transcript
+    );
+}
+
+type BangSetup = (
+    App,
+    std::sync::Arc<tokio::sync::Mutex<Agent<MockLlmClient>>>,
+    tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
+);
+
+fn bang_test_setup(mode: ExecutionMode) -> BangSetup {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let shared_mode = SharedExecutionMode::new(mode);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        shared_mode,
+    )));
+    let app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    (app, agent, tx, rx)
+}
+
+fn type_enter(app: &mut App, text: &str) {
+    for ch in text.chars() {
+        app.insert_char(ch);
+    }
+}
+
+#[tokio::test]
+async fn bang_shell_success_injects_and_persists_transcript() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!echo hello-bang");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_some());
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        ev,
+        AgentEvent::UserShellDone { success: true, .. }
+    ));
+    if let AgentEvent::UserShellDone {
+        command,
+        output,
+        success,
+        duration_ms,
+    } = ev
+    {
+        assert_eq!(command, "echo hello-bang");
+        assert!(success);
+        assert!(output.stdout.contains("hello-bang"));
+        assert!(
+            super::events::handle_user_shell_done(
+                &mut app,
+                command,
+                output,
+                success,
+                duration_ms,
+                &agent,
+                &mut active_task
+            )
+            .await
+        );
+    }
+    assert!(active_task.is_none());
+    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+    assert!(app.session_dirty);
+    assert!(app
+        .transcript
+        .iter()
+        .any(|i| matches!(i, TranscriptItem::User(s) if s == "!echo hello-bang")));
+    assert!(app.transcript.iter().any(
+        |i| matches!(i, TranscriptItem::ToolResult { command, .. } if command == "echo hello-bang")
+    ));
+    let msgs = agent.lock().await.messages().to_vec();
+    assert!(msgs
+        .last()
+        .unwrap()
+        .content
+        .as_deref()
+        .unwrap_or("")
+        .contains("$ echo hello-bang"));
+}
+
+#[tokio::test]
+async fn bang_shell_failure_transcript_only_no_injection() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!exit 3");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    if let AgentEvent::UserShellDone {
+        command,
+        output,
+        success,
+        duration_ms,
+    } = ev
+    {
+        assert!(!success);
+        assert_eq!(output.exit_code, Some(3));
+        super::events::handle_user_shell_done(
+            &mut app,
+            command,
+            output,
+            success,
+            duration_ms,
+            &agent,
+            &mut active_task,
+        )
+        .await;
+    }
+    assert!(active_task.is_none());
+    assert_eq!(agent.lock().await.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn bang_blocked_in_plan_mode_and_when_busy() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Plan);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!ls");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_none());
+    assert!(app.queued_messages.is_empty());
+    assert!(app
+        .transcript
+        .iter()
+        .any(|i| matches!(i, TranscriptItem::System(s) if s.contains("Plan Mode"))));
+
+    let (mut app2, agent2, tx2, _rx2) = bang_test_setup(ExecutionMode::Auto);
+    let handle = tokio::spawn(std::future::pending::<()>());
+    let mut active_task2 = Some(super::events::ActiveTask::Turn { handle });
+    type_enter(&mut app2, "!ls");
+    super::events::handle_key_event_for_test(
+        &mut app2,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent2,
+        &tx2,
+        &mut active_task2,
+    )
+    .await;
+    assert!(app2.queued_messages.is_empty());
+    assert!(app2.toast_stack.iter().any(|t| t.message.contains("Wait")));
+}
+
+#[tokio::test]
+async fn bang_cancel_mid_shell_aborts_without_turn_events() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+    type_enter(&mut app, "!sleep 30");
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_some());
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(active_task.is_none());
+    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+    // No UserShellDone / TurnFinished should arrive.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(agent.lock().await.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn skills_command_push_resets_history_index() {
+    use tokio::sync::{mpsc, Mutex};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "harness_skills_history_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default()
+    ));
+    let skill_dir = tmp.join(".harness").join("skills").join("demo");
+    match std::fs::create_dir_all(&skill_dir) {
+        Ok(()) => {}
+        Err(e) => panic!("create skill dir: {e}"),
+    }
+    match std::fs::write(skill_dir.join("SKILL.md"), "# Demo skill body\n") {
+        Ok(()) => {}
+        Err(e) => panic!("write SKILL.md: {e}"),
+    }
+
+    let mut app = App::new(
+        "m".to_string(),
+        tmp.to_string_lossy().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.history.push("first prompt".to_string());
+    app.history_idx = Some(0);
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Arc::new(Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    super::commands::skills_cmd_for_test(&mut app, &agent, &event_tx, &mut active_task, "demo")
+        .await;
+
+    assert!(
+        app.history.contains(&"/skills demo".to_string()),
+        "skill invocation should be pushed to history"
+    );
+    assert_eq!(
+        app.history_idx, None,
+        "pushing to history must reset the navigation index"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn form_elicitation_enter_submits_typed_json() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::{mpsc, oneshot, Mutex};
+
+    use harness_core::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (reply_tx, mut reply_rx) = oneshot::channel::<ElicitReply>();
+    app.pending_elicitation = Some(super::state::PendingElicitation {
+        server: "srv".to_string(),
+        tool: "form_tool".to_string(),
+        request: ElicitRequest {
+            kind: ElicitKind::Form,
+            message: None,
+            schema: None,
+            url: None,
+        },
+        reply: reply_tx,
+    });
+    app.input = "{\"a\":1}".to_string();
+    app.cursor = app.input.chars().count();
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Arc::new(Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &event_tx,
+        &mut active_task,
+    )
+    .await;
+
+    let reply = match reply_rx.try_recv() {
+        Ok(reply) => reply,
+        Err(err) => panic!("Enter should submit the form immediately: {err}"),
+    };
+    match reply {
+        ElicitReply::Accept(value) => assert_eq!(value, serde_json::json!({"a": 1})),
+        other => panic!("expected Accept, got {other:?}"),
+    }
+    assert!(app.pending_elicitation.is_none());
+    assert_eq!(app.input, "");
+    assert!(active_task.is_none());
+}

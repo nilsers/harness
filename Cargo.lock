@@ -518,18 +518,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness"
+name = "harness-core"
 version = "1.21.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "clap",
- "crossterm",
- "dotenvy",
  "futures-util",
  "nix",
  "proptest",
- "ratatui",
  "reqwest",
  "serde",
  "serde_json",
@@ -546,6 +543,25 @@ dependencies = [
  "tree-sitter-ruby",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "harness-tui"
+version = "1.21.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "crossterm",
+ "dotenvy",
+ "futures-util",
+ "harness-core",
+ "nix",
+ "ratatui",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

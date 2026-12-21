@@ -128,4 +128,4 @@ jobs:
         run: cargo install cargo-semver-checks --locked
 
       - name: Check semver compatibility
-        run: cargo semver-checks
+        run: cargo semver-checks --exclude harness-tui

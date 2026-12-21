@@ -1,0 +1,2174 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use ratatui::backend::TestBackend;
+use ratatui::style::{Color, Modifier};
+use ratatui::Terminal;
+use tokio::sync::oneshot;
+
+use crate::theme::{Palette, Theme};
+use crate::tui::{
+    handle_agent_event_for_test, AgentStatus, App, MouseSelection, PendingApproval, ScrollState,
+    TranscriptItem,
+};
+use harness_core::agent::ExecutionMode;
+use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
+
+use super::render;
+
+fn draw_checked(
+    terminal: &mut Terminal<TestBackend>,
+    app: &mut App,
+    palette: &Palette,
+) -> Result<(), std::io::Error> {
+    terminal.draw(|f| render(f, app, palette))?;
+    Ok(())
+}
+
+fn make_terminal(w: u16, h: u16) -> Option<Terminal<TestBackend>> {
+    Terminal::new(TestBackend::new(w, h)).ok()
+}
+
+fn buffer_to_string(terminal: &Terminal<TestBackend>) -> String {
+    let buf = terminal.backend().buffer();
+    let mut s = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            s.push_str(buf[(x, y)].symbol());
+        }
+        s.push('\n');
+    }
+    s
+}
+
+#[test]
+fn renders_idle_transcript_and_tool_output() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript
+        .push(TranscriptItem::User("echo hi".to_string()));
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::ExecuteCode),
+        command: "echo hi".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "hi\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: None,
+    });
+    app.transcript
+        .push(TranscriptItem::Assistant("Printed hi.".to_string()));
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("gpt-4o"));
+    assert!(rendered.contains("(auto)"));
+    assert!(rendered.contains("execute_code"));
+    assert!(rendered.contains('✓'));
+    assert!(rendered.contains("Printed hi."));
+}
+
+#[test]
+fn renders_yolo_mode_footer_tag() {
+    let mode = ExecutionMode::Yolo;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("(yolo)"));
+}
+
+#[test]
+fn renders_plan_mode_header_and_input() {
+    let mode = ExecutionMode::Plan;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Idle;
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("HARNESS"));
+    assert!(rendered.contains("PLAN"));
+    assert!(rendered.contains("plan>"));
+}
+
+#[test]
+fn renders_approval_modal_when_pending() {
+    let mode = ExecutionMode::Confirm;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    let (tx, _rx) = oneshot::channel();
+    app.status = AgentStatus::AwaitingApproval;
+    app.pending_approval = Some(PendingApproval {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "rm -rf /tmp/demo".to_string(),
+        timeout_secs: 30,
+        warning: Some("Destructive recursive delete (`rm -rf`) detected".to_string()),
+        background: None,
+        reply: tx,
+    });
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Approve bash?"));
+    assert!(rendered.contains("HIGH RISK"));
+    assert!(rendered.contains("rm -rf /tmp/demo"));
+    assert!(rendered.contains("Approve All"));
+}
+
+#[test]
+fn renders_mlx_badge_and_live_streaming_output() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "mlx-community/Qwen2.5-Coder-7B".to_string(),
+        "/tmp/test".to_string(),
+        true,
+        mode,
+        Theme::Ansi,
+    );
+    app.reasoning_effort = Some(harness_core::config::ReasoningEffort::High);
+    app.status = AgentStatus::Streaming;
+    app.streaming_content = "Generating code".to_string();
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(footer_line.contains("mlx-community/Qwen2.5-Coder-7B"));
+    assert!(footer_line.contains("high"));
+    assert!(!footer_line.contains("Streaming..."));
+    assert!(rendered.contains("Streaming..."));
+    assert!(rendered.contains("Generating code▌"));
+}
+
+#[test]
+fn highlights_selected_transcript_cells_and_populates_visible_cells() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::Assistant("Select me".to_string()));
+    app.selection = Some(MouseSelection {
+        anchor: (0, 0),
+        focus: (5, 0),
+    });
+
+    let backend = TestBackend::new(60, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    assert_eq!(app.extract_selection_text(app.selection.unwrap()), "Select");
+    let cell = &terminal.backend().buffer()[(1, 0)];
+    assert!(cell.modifier.contains(Modifier::REVERSED));
+    assert_eq!(cell.bg, Color::Reset);
+}
+
+#[test]
+fn auto_scroll_shows_end_of_word_wrapped_response() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+
+    let mut response = String::new();
+    for i in 0..8 {
+        response.push_str(&format!(
+            "Paragraph {i}: extraordinarily long_identifier_name_here supercalifragilistic \
+             another_very_long_word_boundary_test internationalization.\n\n"
+        ));
+    }
+    response.push_str("FINAL_TAIL_MARKER_VISIBLE");
+    app.transcript.push(TranscriptItem::Assistant(response));
+
+    let backend = TestBackend::new(40, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("FINAL_TAIL_MARKER_VISIBLE"),
+        "Expected bottom of wrapped response to be visible:\n{rendered}"
+    );
+}
+
+#[test]
+fn auto_scroll_shows_end_of_wide_unicode_wrapped_response() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+
+    let mut response = String::new();
+    for i in 0..6 {
+        response.push_str(&format!(
+            "行{i}: 日本語の長い文章と 🚀🚀🚀 絵文字と long_english_identifier_token です。\n"
+        ));
+    }
+    response.push_str("UNICODE_END_OK");
+    app.transcript.push(TranscriptItem::Assistant(response));
+
+    let backend = TestBackend::new(32, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("UNICODE_END_OK"),
+        "Expected bottom of Unicode wrapped response to be visible:\n{rendered}"
+    );
+}
+
+#[test]
+fn manual_scroll_stays_pinned_when_new_items_arrive() {
+    let mode = ExecutionMode::Auto;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::User("TOP_SENTINEL_LINE".to_string()));
+    for i in 0..20 {
+        app.transcript
+            .push(TranscriptItem::Assistant(format!("Message {i}")));
+    }
+
+    let backend = TestBackend::new(80, 14);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert!(app.max_scroll > 0);
+
+    app.scroll_state = ScrollState::Manual(0);
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("TOP_SENTINEL_LINE"));
+
+    app.transcript
+        .push(TranscriptItem::Assistant("NEW_BOTTOM_MESSAGE".to_string()));
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered_after = buffer_to_string(&terminal);
+    assert!(
+        rendered_after.contains("TOP_SENTINEL_LINE"),
+        "Expected manual scroll position to stay pinned at top:\n{rendered_after}"
+    );
+    assert!(!rendered_after.contains("NEW_BOTTOM_MESSAGE"));
+    assert_eq!(app.scroll_state, ScrollState::Manual(0));
+}
+
+#[test]
+fn uses_only_terminal_theme_colors() {
+    let mode = ExecutionMode::Confirm;
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        true,
+        mode,
+        Theme::Ansi,
+    );
+    app.transcript
+        .push(TranscriptItem::User("Check theme".to_string()));
+    app.transcript.push(TranscriptItem::Assistant(
+        "# Heading\n\nUse `inline()` and:\n```rust\nfn main() {}\n```\n> quote\n".to_string(),
+    ));
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "echo hi".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "hi\n".to_string(),
+            stderr: "warn\n".to_string(),
+        },
+        summary: None,
+        duration_ms: None,
+    });
+    app.selection = Some(MouseSelection {
+        anchor: (2, 3),
+        focus: (10, 3),
+    });
+
+    let backend = TestBackend::new(90, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let palette = Palette::ansi();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    for cell in buf.content() {
+        assert!(
+            cell.fg == palette.code_bg
+                || !matches!(
+                    cell.fg,
+                    Color::Rgb(_, _, _) | Color::Indexed(_) | Color::White | Color::Black
+                ),
+            "Unexpected hardcoded fg color: {:?}",
+            cell.fg
+        );
+        assert!(
+            cell.bg == Color::Reset
+                || palette.is_band_bg(cell.bg)
+                || cell.bg == palette.inline_code_bg,
+            "Expected default or palette band background, got: {:?}",
+            cell.bg
+        );
+    }
+}
+
+#[test]
+fn renders_typed_input_and_positions_cursor() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "hello world".to_string();
+    app.cursor = app.input.chars().count();
+
+    let backend = TestBackend::new(60, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains(" hello world"),
+        "Expected typed input to be visible in input box:\n{rendered}"
+    );
+    let cursor = terminal.get_cursor_position().unwrap();
+    assert_eq!(cursor.x, 1 + 11);
+    assert_eq!(cursor.y, 8);
+}
+
+#[test]
+fn renders_wrapped_long_input_around_cursor() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "abcdefghijklmnopqrstuvwxyz".to_string();
+    app.cursor = app.input.chars().count();
+
+    let backend = TestBackend::new(20, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains(" abcdefghijklmnopqrs") && rendered.contains("tuvwxyz"),
+        "Expected wrapped long input to stay visible:\n{rendered}"
+    );
+    let cursor = terminal.get_cursor_position().unwrap();
+    assert_eq!(cursor.x, 1 + 7);
+    assert_eq!(cursor.y, 8);
+}
+
+#[test]
+fn renders_non_ascii_input_without_clipping_or_panic() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "héllo 世界".to_string();
+    app.cursor = app.input.chars().count();
+
+    let backend = TestBackend::new(60, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains(" héllo") && rendered.contains('世') && rendered.contains('界'),
+        "Expected UTF-8 input to be visible:\n{rendered}"
+    );
+}
+
+#[test]
+fn status_is_hidden_when_idle_and_removed_from_header() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Idle;
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(!rendered.contains("Idle"));
+}
+
+#[test]
+fn renders_thinking_status_in_conversation() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Thinking;
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(!footer_line.contains("Thinking..."));
+    assert!(rendered.contains("Thinking..."));
+}
+
+#[test]
+fn renders_executing_status_in_conversation_with_utf8_preview() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Executing(
+        ToolRoute::Builtin(ToolKind::Bash),
+        "echo 'héllo 世界'\necho second_line".to_string(),
+    );
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(!footer_line.contains("bash:"));
+    assert!(
+        rendered.contains("bash: echo 'héllo")
+            && rendered.contains('世')
+            && rendered.contains('界')
+            && rendered.contains('…'),
+        "Expected executing status with UTF-8 preview in conversation:\n{rendered}"
+    );
+    assert!(!rendered.contains("second_line"));
+}
+
+#[test]
+fn renders_awaiting_approval_status_in_conversation() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::AwaitingApproval;
+
+    let backend = TestBackend::new(90, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    let footer_line = rendered.lines().last().unwrap_or("");
+    assert!(!footer_line.contains("Awaiting Approval"));
+    assert!(rendered.contains("? Awaiting Approval"));
+}
+
+#[test]
+fn collapses_and_expands_long_tool_output_and_reasoning() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript.push(TranscriptItem::Reasoning {
+        text: "Step 1\nStep 2\nStep 3".to_string(),
+        duration_ms: Some(2_300),
+    });
+    let long_stdout = (1..=20)
+        .map(|i| format!("line_{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "seq 20".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: long_stdout,
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: Some(1_500),
+    });
+
+    let backend = TestBackend::new(90, 40);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let collapsed = buffer_to_string(&terminal);
+    assert!(collapsed.contains("▸ Thought (2.3s) · 20 chars (~5 tok)"));
+    assert!(!collapsed.contains("Step 2"));
+    assert!(collapsed.contains('✓'));
+    assert!(collapsed.contains("1.5s"));
+    assert!(collapsed.contains("line_1"));
+    assert!(collapsed.contains("+19 more lines · ↕ Ctrl+O or click to expand"));
+    assert!(!collapsed.contains("line_10"));
+
+    app.expand_details = true;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let expanded = buffer_to_string(&terminal);
+    assert!(expanded.contains("▾ Thought (2.3s)"));
+    assert!(expanded.contains("Step 2"));
+    assert!(expanded.contains("line_10"));
+}
+
+#[test]
+fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.context_window = 100_000;
+    app.compact_tokens = 80_000;
+    app.total_tokens = 75_000;
+    app.queued_messages
+        .push_back("follow up prompt".to_string());
+    app.transcript.clear();
+    for i in 0..12 {
+        app.transcript
+            .push(TranscriptItem::Assistant(format!("Paragraph {i}")));
+    }
+    app.transcript.push(TranscriptItem::Compacted {
+        before: 24,
+        after: 6,
+    });
+    app.scroll_state = ScrollState::Manual(0);
+    app.unread_below = true;
+
+    let backend = TestBackend::new(90, 18);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("75%/100k"), "footer:\n{rendered}");
+    assert!(rendered.contains("QUEUED (1)"), "queue:\n{rendered}");
+    assert!(rendered.contains("follow up prompt"), "queue:\n{rendered}");
+    assert!(
+        rendered.contains("↓ New output (End)"),
+        "unread pill:\n{rendered}"
+    );
+
+    app.scroll_to_bottom();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let bottom = buffer_to_string(&terminal);
+    assert!(
+        bottom.contains("Context compacted: 24 → 6 messages"),
+        "compaction divider:\n{bottom}"
+    );
+    assert!(!bottom.contains("↓ New output"));
+}
+
+#[test]
+fn renders_slash_command_autocomplete_popover() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "/co".to_string();
+    app.cursor = 3;
+
+    let backend = TestBackend::new(90, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Commands (Tab to complete)"));
+    assert!(rendered.contains("/compact"));
+    assert!(rendered.contains("/copy"));
+}
+
+#[test]
+fn renders_explicit_multiline_input_and_positions_cursor() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "line one\nline two".to_string();
+    app.cursor = app.input.chars().count();
+
+    let backend = TestBackend::new(50, 16);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains(" line one"));
+    assert!(rendered.contains("line two"));
+    let cursor = terminal.get_cursor_position().unwrap();
+    assert_eq!(cursor.x, 1 + 8);
+    assert_eq!(cursor.y, 12);
+}
+
+#[test]
+fn transcript_cache_reuses_committed_and_streaming_renders() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::User("hello".to_string()));
+    app.transcript
+        .push(TranscriptItem::Assistant("first **response**".to_string()));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+    assert_eq!(app.transcript_cache.streaming_renders, 0);
+
+    app.input.push('x');
+    app.cursor = 1;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+
+    app.status = AgentStatus::Streaming;
+    app.streaming_content = "streaming **chunk**".to_string();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+    assert_eq!(app.transcript_cache.streaming_renders, 1);
+
+    app.spinner_tick = 1;
+    app.input.push('y');
+    app.cursor = 2;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 2);
+    assert_eq!(app.transcript_cache.streaming_renders, 1);
+
+    app.transcript
+        .push(TranscriptItem::Assistant("second response".to_string()));
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 3);
+
+    app.expand_details = true;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 6);
+
+    let mut wider = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    wider
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 9);
+
+    wider
+        .draw(|f| render(f, &mut app, &Palette::dark()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 12);
+
+    app.transcript = vec![
+        TranscriptItem::User("replaced".to_string()),
+        TranscriptItem::Assistant("fresh_one".to_string()),
+        TranscriptItem::Assistant("fresh_two".to_string()),
+    ];
+    app.streaming_content.clear();
+    app.status = AgentStatus::Idle;
+    wider
+        .draw(|f| render(f, &mut app, &Palette::dark()))
+        .unwrap();
+    assert_eq!(app.transcript_cache.items_rendered, 15);
+    let rendered = buffer_to_string(&wider);
+    assert!(rendered.contains("fresh_two"));
+    assert!(!rendered.contains("second response"));
+}
+
+#[test]
+fn skips_visible_cells_snapshot_when_selection_inactive() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::Assistant("Select me".to_string()));
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert!(!app.visible_cells.is_empty());
+    assert!(app.url_hits.is_empty());
+
+    app.selection = Some(MouseSelection {
+        anchor: (0, 0),
+        focus: (5, 0),
+    });
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert!(!app.visible_cells.is_empty());
+    assert_eq!(app.extract_selection_text(app.selection.unwrap()), "Select");
+
+    app.selection = None;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    assert!(!app.visible_cells.is_empty());
+}
+
+#[test]
+fn viewport_slicing_renders_committed_and_long_streaming_across_scroll_positions() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::User("TOP_COMMITTED".to_string()));
+    for i in 0..10 {
+        app.transcript
+            .push(TranscriptItem::Assistant(format!("Committed item {i}")));
+    }
+    app.status = AgentStatus::Streaming;
+    app.streaming_content = (0..12)
+        .map(|i| format!("Stream line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let bottom = buffer_to_string(&terminal);
+    assert!(bottom.contains("Stream line 11▌"), "bottom:\n{bottom}");
+    assert!(bottom.contains("Streaming..."), "bottom:\n{bottom}");
+
+    app.scroll_state = ScrollState::Manual(0);
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let top = buffer_to_string(&terminal);
+    assert!(top.contains("TOP_COMMITTED"), "top:\n{top}");
+    assert!(!top.contains("Stream line 11"));
+}
+
+#[test]
+fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript_timestamps.clear();
+    app.transcript
+        .push(TranscriptItem::User("Check status".to_string()));
+    app.transcript_timestamps.push(14 * 3600 + 32 * 60); // 14:32 UTC
+    app.transcript.push(TranscriptItem::Error(
+        "Connection refused to local server".to_string(),
+    ));
+    app.transcript_timestamps.push(14 * 3600 + 33 * 60);
+    app.status = AgentStatus::Streaming;
+    app.streaming_reasoning = "Checking the connection error".to_string();
+    app.streaming_content = "Here is the final answer.".to_string();
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 26)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+
+    assert!(rendered.contains("Check status") && rendered.contains("[14:32 UTC]"));
+    assert!(rendered.contains("⚠ ERROR"));
+    assert!(rendered.contains("Connection refused"));
+    assert!(rendered.contains("Try: Verify your LLM server"));
+    assert!(rendered.contains("Checking the connection error"));
+    assert!(rendered.contains("Here is the final answer.▌"));
+}
+
+#[test]
+fn renders_session_sidebar_and_context_aware_footer() {
+    use crate::tui::SessionSelection;
+    use harness_core::session::SessionSummary;
+    use std::path::PathBuf;
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Plan,
+        Theme::Ansi,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let plan_rendered = buffer_to_string(&terminal);
+    assert!(plan_rendered.contains("plan>"));
+    assert!(plan_rendered.contains("(plan)"));
+    assert!(plan_rendered.contains("/execute"));
+
+    let sessions = vec![
+        SessionSummary {
+            id: "1700000000-ab12".to_string(),
+            title: "Refactor parser".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: PathBuf::from("/tmp/test"),
+            message_count: 14,
+            total_tokens: 12_400,
+        },
+        SessionSummary {
+            id: "1700000000-cd34".to_string(),
+            title: "Fix tests".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: PathBuf::from("/tmp/test"),
+            message_count: 4,
+            total_tokens: 800,
+        },
+    ];
+    app.session_sidebar = Some(SessionSelection::new(
+        sessions,
+        "1700000000-cd34".to_string(),
+    ));
+
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let sidebar_rendered = buffer_to_string(&terminal);
+    assert!(sidebar_rendered.contains("Sessions (Ctrl+S)"));
+    assert!(sidebar_rendered.contains("#ab12"));
+    assert!(sidebar_rendered.contains("Refactor parser"));
+    assert!(sidebar_rendered.contains("14 msgs · 12k tok"));
+    assert!(sidebar_rendered.contains("Filter"));
+    assert!(sidebar_rendered.contains("Rename"));
+    assert!(sidebar_rendered.contains("Delete"));
+}
+
+#[test]
+fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
+    let mut app = App::new(
+        "gpt-4o-mini-2025".to_string(),
+        "/Users/dev/very/long/workspace/project".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.total_tokens = 80_000;
+    app.context_window = 100_000;
+    app.compact_tokens = 80_000;
+
+    let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    let footer = rendered.lines().last().unwrap_or("");
+    assert!(footer.contains("(confirm)"), "narrow footer:\n{footer}");
+    assert!(footer.contains("80%/100k"), "narrow footer:\n{footer}");
+}
+
+#[test]
+fn renders_welcome_card_when_transcript_is_empty() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Interactive Coding Agent"));
+    assert!(rendered.contains("Quick Shortcuts"));
+    assert!(rendered.contains("Message Harness…"));
+}
+
+#[test]
+fn renders_multiline_line_indicator_and_vertical_cursor_navigation() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "line one\nline two\nline three".to_string();
+    app.cursor = app.input.chars().count();
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Ln 3/3"), "rendered:\n{rendered}");
+
+    assert!(app.move_cursor_vertical(-1));
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered2 = buffer_to_string(&terminal);
+    assert!(rendered2.contains("Ln 2/3"), "rendered:\n{rendered2}");
+
+    assert!(app.move_cursor_vertical(-1));
+    assert!(!app.move_cursor_vertical(-1));
+}
+
+#[test]
+fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::Reasoning {
+        text: "first secret thought".to_string(),
+        duration_ms: Some(120),
+    });
+    app.transcript.push(TranscriptItem::Reasoning {
+        text: "second hidden thought".to_string(),
+        duration_ms: Some(240),
+    });
+    app.toggle_item_expanded(0);
+    app.show_toast("Copied selection", crate::tui::ToastLevel::Success);
+    app.status =
+        AgentStatus::Executing(ToolRoute::Builtin(ToolKind::Bash), "cargo test".to_string());
+    app.push_live_tool_chunk("running 3 tests\ntest alpha ... ok\n");
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 22)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("first secret thought"),
+        "first expanded:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("second hidden thought"),
+        "second collapsed:\n{rendered}"
+    );
+    assert!(rendered.contains("Copied selection"), "toast:\n{rendered}");
+    assert!(
+        rendered.contains("test alpha ... ok"),
+        "live tail:\n{rendered}"
+    );
+
+    app.search.active = true;
+    app.search.query = "secret".to_string();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let searched = buffer_to_string(&terminal);
+    assert!(searched.contains("FIND"), "search bar:\n{searched}");
+    assert!(searched.contains("(1/1)"), "match count:\n{searched}");
+}
+
+#[test]
+fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.system_prompt_text = (0..40)
+        .map(|i| format!("System instruction line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.show_system_prompt_modal = true;
+    app.system_prompt_scroll = 25;
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("System Prompt (Ctrl+P)"));
+    assert!(
+        rendered.contains("System instruction line 26"),
+        "scrolled:\n{rendered}"
+    );
+    assert!(rendered.contains("[Esc] Close"));
+
+    app.show_system_prompt_modal = false;
+    app.session_sidebar = Some(crate::tui::SessionSelection::new(
+        vec![harness_core::session::SessionSummary {
+            id: "1700000000-ab12".to_string(),
+            title: "Narrow test".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: std::path::PathBuf::from("/tmp/test"),
+            message_count: 2,
+            total_tokens: 500,
+        }],
+        "1700000000-other".to_string(),
+    ));
+    let mut narrow = Terminal::new(TestBackend::new(52, 16)).unwrap();
+    narrow
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let narrow_rendered = buffer_to_string(&narrow);
+    assert!(
+        narrow_rendered.contains("Resume Session"),
+        "fallback modal:\n{narrow_rendered}"
+    );
+    assert!(narrow_rendered.contains("Narrow test"));
+}
+
+#[test]
+fn renders_model_selection_modal_with_active_marker_and_filtering() {
+    let mut app = App::new(
+        "qwen3-coder".to_string(),
+        "/tmp/test".to_string(),
+        true,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let sel = crate::tui::ModelSelection::new(
+        vec![
+            "gpt-4o".to_string(),
+            "qwen3-coder".to_string(),
+            "llama-3.3-70b".to_string(),
+        ],
+        "qwen3-coder".to_string(),
+    );
+    assert_eq!(sel.selected_index, 1);
+    app.model_selection = Some(sel);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Select Model (3)"), "modal:\n{rendered}");
+    assert!(
+        rendered.contains("qwen3-coder  (active)"),
+        "active:\n{rendered}"
+    );
+    assert!(rendered.contains("llama-3.3-70b"));
+
+    if let Some(ref mut ms) = app.model_selection {
+        ms.filter.active = true;
+        ms.filter.text = "llama".to_string();
+        ms.clamp_selection();
+    }
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let filtered = buffer_to_string(&terminal);
+    assert!(
+        filtered.contains("Select Model (1)"),
+        "filtered:\n{filtered}"
+    );
+    assert!(filtered.contains("FILTER  llama"));
+    assert!(filtered.contains("llama-3.3-70b"));
+    assert!(!filtered.contains("gpt-4o"));
+}
+
+#[test]
+fn renders_effort_selection_modal_with_preselected_active_level() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.reasoning_effort = Some(harness_core::config::ReasoningEffort::Medium);
+    let sel = crate::tui::EffortSelection::new(app.reasoning_effort);
+    assert_eq!(sel.selected_index, 4); // default, none, minimal, low, medium
+    app.effort_selection = Some(sel);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Reasoning Effort"), "modal:\n{rendered}");
+    assert!(rendered.contains("medium"), "medium:\n{rendered}");
+    assert!(rendered.contains("(active)"), "active:\n{rendered}");
+    assert!(rendered.contains("Set Effort"), "footer:\n{rendered}");
+}
+
+#[test]
+fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::User(
+        "what is this project about?".to_string(),
+    ));
+    app.transcript_timestamps.push(8 * 3600 + 4 * 60); // 08:04
+
+    let palette = Palette::ansi();
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    for y in 1..4u16 {
+        for x in 0..80u16 {
+            assert_eq!(
+                buf[(x, y)].bg,
+                palette.user_bg,
+                "expected shaded user band at ({x}, {y})"
+            );
+        }
+    }
+    assert_eq!(buf[(0, 4)].bg, Color::Reset);
+}
+
+#[test]
+fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "cargo test 2>&1".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout:
+                "Compiling ring v0.17.14\ntest a ... ok\ntest result: ok. 104 passed; 0 failed\n"
+                    .to_string(),
+            stderr: String::new(),
+        },
+        summary: Some(
+            "[cargo-test] PASS: 104 passed, 0 failed, 0 ignored (1 suite(s))".to_string(),
+        ),
+        duration_ms: Some(5_000),
+    });
+
+    let backend = TestBackend::new(90, 20);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let collapsed = buffer_to_string(&terminal);
+    assert!(
+        collapsed.contains("[cargo-test] PASS: 104 passed, 0 failed, 0 ignored (1 suite(s))"),
+        "collapsed:\n{collapsed}"
+    );
+    assert!(collapsed.contains("3 raw lines"), "collapsed:\n{collapsed}");
+    assert!(
+        !collapsed.contains("Compiling ring"),
+        "collapsed should hide raw compiler noise:\n{collapsed}"
+    );
+
+    app.expand_details = true;
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let expanded = buffer_to_string(&terminal);
+    assert!(
+        expanded.contains("Compiling ring v0.17.14"),
+        "expanded:\n{expanded}"
+    );
+    assert!(
+        expanded.contains("test result: ok. 104 passed"),
+        "expanded:\n{expanded}"
+    );
+}
+
+#[test]
+fn debug_mode_badge_renders_in_status_footer_and_slash_autocomplete() {
+    assert!(crate::tui::matching_slash_commands("/de")
+        .iter()
+        .any(|c| c.name == "/debug"));
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.debug_mode = true;
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("(auto) (debug)"),
+        "expected debug mode tag in footer:\n{rendered}"
+    );
+}
+
+#[test]
+fn read_tool_command_renders_compact_shaded_band_with_line_range() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "sed -n '1,60p' src/main.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "fn main() {}\n// line 2\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: Some(120),
+    });
+
+    let palette = Palette::dark();
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let collapsed = buffer_to_string(&terminal);
+    assert!(
+        collapsed.contains("read  src/main.rs:1-60"),
+        "expected compact read headline:\n{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("fn main()"),
+        "collapsed read band should hide file body:\n{collapsed}"
+    );
+    let buf = terminal.backend().buffer();
+    assert_ne!(palette.tool_ok_bg, palette.user_bg);
+    for y in 1..5u16 {
+        for x in 0..90u16 {
+            assert_eq!(
+                buf[(x, y)].bg,
+                palette.tool_ok_bg,
+                "cell ({x}, {y}) should use tool_ok_bg"
+            );
+        }
+    }
+    assert_eq!(buf[(0, 5)].bg, Color::Reset);
+
+    app.expand_details = true;
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let expanded = buffer_to_string(&terminal);
+    assert!(
+        expanded.contains("fn main()"),
+        "expanded read band should show file body:\n{expanded}"
+    );
+}
+
+#[test]
+fn assistant_paragraphs_align_flush_left_without_leading_space() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::Assistant(
+        "The system prompt is built in src/config.rs and wraps cleanly across multiple rows without indent."
+            .to_string(),
+    ));
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    let first_line = rendered.lines().nth(1).unwrap_or("");
+    assert!(
+        first_line.starts_with("The system prompt"),
+        "expected flush-left start with no leading space, got: {first_line:?}"
+    );
+}
+
+#[test]
+fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "cd /Users/dev/workspace/harness && git diff src/theme.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "diff --git a/src/theme.rs b/src/theme.rs\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: Some(15),
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("git  diff src/theme.rs"),
+        "expected leading cd to be stripped:\n{rendered}"
+    );
+}
+
+#[test]
+fn footer_and_model_picker_reflect_model_specific_context_windows() {
+    let mut small_mlx = App::new(
+        "custom-local-model".to_string(),
+        "/tmp/test".to_string(),
+        true,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    assert_eq!(small_mlx.context_window, 32_768);
+    assert_eq!(small_mlx.compact_tokens, 26_214);
+    small_mlx.context_tokens = 16_384;
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut small_mlx, &Palette::ansi()))
+        .unwrap();
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("50%/32k"),
+        "expected 32k MLX context window gauge:\n{rendered}"
+    );
+
+    // Model picker renders context window badges for each model
+    small_mlx.model_selection = Some(crate::tui::ModelSelection::new(
+        vec![
+            "gpt-4.1".to_string(),
+            "gpt-4o".to_string(),
+            "llama-3-8b".to_string(),
+        ],
+        "gpt-4o".to_string(),
+    ));
+    terminal
+        .draw(|f| render(f, &mut small_mlx, &Palette::ansi()))
+        .unwrap();
+    let modal = buffer_to_string(&terminal);
+    assert!(modal.contains("[1.0M]"), "expected 1.0M badge:\n{modal}");
+    assert!(modal.contains("[128k]"), "expected 128k badge:\n{modal}");
+    assert!(modal.contains("[8.2k]"), "expected 8.2k badge:\n{modal}");
+}
+
+#[test]
+fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Dark,
+    );
+    app.icon_mode = crate::markdown::IconMode::Unicode;
+    app.transcript.push(TranscriptItem::Assistant(
+        "# Heading with `code`\n```rust\nlet x = 1;\n```".to_string(),
+    ));
+    app.search.active = true;
+    app.search.query = " ".to_string();
+
+    let palette = Palette::dark();
+    assert_ne!(palette.heading_bg[0], Color::Reset);
+    assert_ne!(palette.inline_code_bg, Color::Reset);
+    assert_ne!(palette.code_bg, Color::Reset);
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    // Row 1 is the H1 heading: col 0 matched search (" ") -> yellow reversed badge,
+    // inline code pill keeps inline_code_bg, trailing empty cells get heading_bg[0].
+    assert_eq!(buf[(0, 1)].fg, palette.yellow);
+    assert!(buf[(0, 1)]
+        .modifier
+        .contains(ratatui::style::Modifier::REVERSED));
+    assert_eq!(buf[(59, 1)].bg, palette.heading_bg[0]);
+    let has_inline_bg = (0..60u16).any(|x| buf[(x, 1)].bg == palette.inline_code_bg);
+    assert!(
+        has_inline_bg,
+        "inline code pill inside heading should keep inline_code_bg"
+    );
+
+    // Row 2 is the labeled rust code header: shaded with code_bg without `█` glyphs
+    assert_eq!(buf[(59, 2)].bg, palette.code_bg);
+    assert!(
+        (0..60u16).all(|x| buf[(x, 2)].symbol() != "█"),
+        "labeled code header should use code_bg spaces instead of █ glyphs"
+    );
+
+    // Row 3 is the code line: trailing cells extend full width with code_bg
+    assert_eq!(buf[(59, 3)].bg, palette.code_bg);
+
+    // Row 4 is the bottom half-block cap: `▀` cells must keep Color::Reset bg and code_bg fg
+    let Some(cap_x) = (0..60u16).find(|&x| buf[(x, 4)].symbol() == "▀") else {
+        panic!("expected ▀ half-block bottom cap on row 4");
+    };
+    assert_eq!(buf[(cap_x, 4)].fg, palette.code_bg);
+    assert_eq!(
+        buf[(cap_x, 4)].bg,
+        Color::Reset,
+        "half-block cap should not be clobbered by extend_band_backgrounds"
+    );
+}
+
+#[test]
+fn headings_extend_full_width_for_dark_and_light_even_with_block_glyphs() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let palette = crate::theme::palette_for(theme);
+        let mut app = App::new(
+            "gpt-4o".to_string(),
+            "/tmp/test".to_string(),
+            false,
+            ExecutionMode::Auto,
+            theme,
+        );
+        app.icon_mode = crate::markdown::IconMode::Nerd;
+        app.transcript.push(TranscriptItem::Assistant(
+            "# H1 █ block\n## Last 8 releases (v1.8.0 → v1.1.0)\n### H3\n#### H4\n##### H5\n###### H6"
+                .to_string(),
+        ));
+
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(64, 16)) else {
+            panic!("failed to create test terminal");
+        };
+        if let Err(err) = terminal.draw(|f| render(f, &mut app, &palette)) {
+            panic!("failed to draw terminal: {err}");
+        }
+        let buf = terminal.backend().buffer();
+        for level in 0..6u16 {
+            let y = 1 + level;
+            let expected_bg = palette.heading_bg[level as usize];
+            assert_ne!(expected_bg, Color::Reset);
+            for x in 0..64u16 {
+                assert_eq!(
+                    buf[(x, y)].bg,
+                    expected_bg,
+                    "theme={theme} heading level {} cell ({x}, {y}) missing heading_bg",
+                    level + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn transcript_cache_invalidates_committed_and_streaming_on_icon_mode_change() {
+    assert!(crate::tui::matching_slash_commands("/ic")
+        .iter()
+        .any(|c| c.name == "/icons"));
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.icon_mode = crate::markdown::IconMode::Nerd;
+    app.transcript
+        .push(TranscriptItem::Assistant("# Committed".to_string()));
+    app.streaming_content = "## Streaming".to_string();
+
+    let palette = Palette::ansi();
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let nerd_view = buffer_to_string(&terminal);
+    assert!(nerd_view.contains("󰲡 Committed"), "nerd:\n{nerd_view}");
+    assert!(nerd_view.contains("󰲣 Streaming"), "nerd:\n{nerd_view}");
+
+    app.icon_mode = crate::markdown::IconMode::Unicode;
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let uni_view = buffer_to_string(&terminal);
+    assert!(uni_view.contains("◈ Committed"), "unicode:\n{uni_view}");
+    assert!(uni_view.contains("◆ Streaming"), "unicode:\n{uni_view}");
+}
+
+#[test]
+fn skill_detail_modal_renders_markdown_with_heading_bands() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Dark,
+    );
+    app.icon_mode = crate::markdown::IconMode::Unicode;
+    let skill = harness_core::skills::SkillSpec {
+        name: "demo".to_string(),
+        description: "Demo skill".to_string(),
+        body: "# Overview\n\n> [!NOTE]\n> Rendered markdown".to_string(),
+        scope: harness_core::skills::SkillScope::Project,
+        origin: harness_core::skills::SkillOrigin::Harness,
+        resource_dirs: Vec::new(),
+        skill_md_path: std::path::PathBuf::from("/tmp/SKILL.md"),
+        base_dir: std::path::PathBuf::from("/tmp"),
+    };
+    let mut sel = crate::tui::SkillSelection::new(vec![skill]);
+    sel.view = crate::tui::SkillModalView::Detail { scroll: 0 };
+    app.skill_selection = Some(sel);
+
+    let palette = Palette::dark();
+    assert_ne!(palette.heading_bg[0], Color::Reset);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    let view = buffer_to_string(&terminal);
+    assert!(view.contains("◈ Overview"), "modal:\n{view}");
+    assert!(view.contains("ℹ Note"), "modal:\n{view}");
+
+    let buf = terminal.backend().buffer();
+    let has_heading_band =
+        (0..24u16).any(|y| (0..80u16).any(|x| buf[(x, y)].bg == palette.heading_bg[0]));
+    assert!(
+        has_heading_band,
+        "expected H1 heading band inside /skills detail modal"
+    );
+}
+
+#[test]
+fn transcript_row_map_attributes_visible_rows_to_tool_items() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript
+        .push(TranscriptItem::User("hello".to_string()));
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "cat src/main.rs".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "fn main() {}\n".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: None,
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    assert!(!app.transcript_row_map.is_empty());
+    let mut tool_rows = Vec::new();
+    for (row, entry) in app.transcript_row_map.iter().enumerate() {
+        let in_area = app
+            .transcript_item_at(0, app.transcript_area.y + row as u16)
+            .is_some();
+        if in_area && matches!(entry, Some((1, _))) {
+            tool_rows.push(row);
+        }
+    }
+    assert!(!tool_rows.is_empty(), "expected tool rows in map");
+    let row = tool_rows[0] as u16;
+    assert!(app
+        .transcript_item_at(0, app.transcript_area.y + row)
+        .is_some());
+    assert!(app.resolve_cell_path(1).is_some());
+}
+
+#[test]
+fn renders_mention_autocomplete_popup() {
+    let mode = ExecutionMode::Auto;
+    let dir = std::env::temp_dir().join(format!("harness-ui-mention-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        dir.to_string_lossy().to_string(),
+        false,
+        mode,
+        Theme::Ansi,
+    );
+    app.input = "@src/ma".to_string();
+    app.cursor = app.input.chars().count();
+    app.mention_cache = Some(("src/ma".to_string(), vec![dir.join("src").join("main.rs")]));
+    app.mention_selected = 0;
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Files (Tab to complete)"));
+    assert!(rendered.contains("src/main.rs"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn records_url_hits_for_rendered_transcript_rows() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript.push(TranscriptItem::Assistant(
+        "read https://example.com/docs please".to_string(),
+    ));
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    assert_eq!(app.url_hits.len(), 1);
+    let hit = &app.url_hits[0];
+    assert_eq!(hit.url, "https://example.com/docs");
+
+    let area = app.transcript_area;
+    let hit_col = area.x + hit.start as u16 + 5;
+    assert!(app.open_url_at(hit_col, area.y + hit.row as u16));
+    assert!(!app.open_url_at(area.x, area.y));
+}
+
+#[test]
+fn markdown_link_shows_url_and_records_hit() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.transcript.clear();
+    app.transcript.push(TranscriptItem::Assistant(
+        "docs [here](https://example.com/guide) now".to_string(),
+    ));
+
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut app, &Palette::ansi()))
+        .unwrap();
+
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("https://example.com/guide"));
+    assert_eq!(app.url_hits.len(), 1);
+    assert_eq!(app.url_hits[0].url, "https://example.com/guide");
+}
+
+#[test]
+fn renders_help_overlay_with_keybindings() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.show_help_modal = true;
+
+    let mut terminal = make_terminal(90, 30);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("Keybindings (?)"));
+    assert!(rendered.contains("Ctrl+F"));
+    assert!(rendered.contains("Search transcript"));
+    assert!(rendered.contains("[? Esc q] Close"));
+    assert!(app.has_blocking_modal());
+}
+
+#[test]
+fn stacks_multiple_toasts_bottom_up() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.show_toast("first", crate::tui::ToastLevel::Info);
+    app.show_toast("second", crate::tui::ToastLevel::Success);
+
+    assert_eq!(app.toast_stack.len(), 2);
+    assert!(app.toast.is_some());
+    assert_eq!(
+        app.toast.as_ref().map(|t| t.message.as_str()),
+        Some("second")
+    );
+
+    let mut terminal = make_terminal(90, 16);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("first"), "older toast:\n{rendered}");
+    assert!(rendered.contains("second"), "newer toast:\n{rendered}");
+}
+
+#[test]
+fn input_meta_shows_char_and_token_estimate() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "x".repeat(40);
+    app.cursor = app.input.chars().count();
+
+    let mut terminal = make_terminal(90, 14);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("40 chars"), "input meta:\n{rendered}");
+    assert!(rendered.contains("~10 tok"), "token estimate:\n{rendered}");
+}
+
+#[test]
+fn highlights_fenced_code_in_input() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "```\nfn main() {}\n```".to_string();
+    app.cursor = app.input.chars().count();
+
+    let mut terminal = make_terminal(90, 14);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("fn main() {}"));
+}
+
+#[test]
+fn streaming_status_shows_token_rate() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::Streaming;
+    app.status_started_at = Some(std::time::Instant::now());
+    app.stream_started_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+    app.stream_start_tokens = 0;
+    app.completion_tokens = 200;
+
+    let mut terminal = make_terminal(90, 14);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+
+    let rendered = buffer_to_string(terminal);
+    assert!(rendered.contains("tok/s"), "stream rate:\n{rendered}");
+}
+
+#[test]
+fn narrow_terminal_shrinks_sidebar() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.session_sidebar = Some(crate::tui::SessionSelection::new(
+        vec![harness_core::session::SessionSummary {
+            id: "1700000000-ab12".to_string(),
+            title: "Wide sidebar test".to_string(),
+            updated_at: 1700000000,
+            model: "gpt-4o".to_string(),
+            workdir: std::path::PathBuf::from("/tmp/test"),
+            message_count: 2,
+            total_tokens: 500,
+        }],
+        "1700000000-current".to_string(),
+    ));
+
+    let mut terminal = make_terminal(100, 20);
+    let Some(ref mut terminal) = terminal else {
+        return;
+    };
+    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+    let wide = buffer_to_string(terminal);
+    assert!(wide.contains("Wide sidebar test"), "wide sidebar:\n{wide}");
+
+    let narrow_width = app.transcript_area.width;
+    assert!(
+        narrow_width <= 100 - 28,
+        "sidebar should be 28 wide on narrow terminals: {}",
+        app.transcript_area.width
+    );
+
+    let mut wide = match Terminal::new(TestBackend::new(130, 20)) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    if draw_checked(&mut wide, &mut app, &Palette::ansi()).is_err() {
+        return;
+    }
+    assert_eq!(
+        app.transcript_area.width,
+        130 - 36,
+        "sidebar should be 36 wide on wide terminals"
+    );
+}
+
+#[test]
+fn truncate_preview_uses_display_width_for_wide_chars() {
+    let full = "日本語のテキストです".repeat(6);
+    let preview = crate::ui::format::truncate_preview_for_test(&full, 10);
+    let width = ratatui::text::Span::raw(&preview).width();
+    assert!(width <= 10, "preview width {width} exceeds 10: {preview}");
+    assert!(preview.ends_with('…'));
+}
+
+#[test]
+fn renders_code_index_finished_toast_cleanly() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        harness_core::agent::ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.code_indexing = true;
+
+    let mut active_task = None;
+    handle_agent_event_for_test(
+        &mut app,
+        harness_core::agent::AgentEvent::CodeIndexFinished {
+            result: Ok("SCIP index updated.".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(!app.code_indexing);
+
+    let mut terminal = match make_terminal(90, 22) {
+        Some(terminal) => terminal,
+        None => panic!("terminal"),
+    };
+    if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+        panic!("draw");
+    }
+    let rendered = buffer_to_string(&terminal);
+    assert!(
+        rendered.contains("SCIP index updated"),
+        "toast not rendered:\n{rendered}"
+    );
+}
+
+fn approval_app() -> App {
+    let (tx, _rx) = oneshot::channel();
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.status = AgentStatus::AwaitingApproval;
+    app.pending_approval = Some(PendingApproval {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "echo hi".to_string(),
+        timeout_secs: 30,
+        warning: None,
+        background: None,
+        reply: tx,
+    });
+    app
+}
+
+#[test]
+fn renders_overlays_at_extreme_terminal_sizes_without_panic() {
+    let sizes = [
+        (1u16, 1u16),
+        (3, 1),
+        (5, 1),
+        (10, 2),
+        (1, 2),
+        (2, 2),
+        (80, 1),
+        (1, 40),
+    ];
+    for (w, h) in sizes {
+        let mut app = approval_app();
+        let mut terminal = match make_terminal(w, h) {
+            Some(terminal) => terminal,
+            None => panic!("terminal {w}x{h}"),
+        };
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw approval {w}x{h}");
+        }
+
+        let mut app = App::new(
+            "gpt-4o".to_string(),
+            "/tmp/test".to_string(),
+            false,
+            ExecutionMode::Auto,
+            Theme::Ansi,
+        );
+        app.show_help_modal = true;
+        let mut terminal = match make_terminal(w, h) {
+            Some(terminal) => terminal,
+            None => panic!("terminal {w}x{h}"),
+        };
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw help {w}x{h}");
+        }
+    }
+}
+
+#[test]
+fn renders_transcript_scrollbar_with_scrolled_history() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    for i in 0..80 {
+        app.transcript
+            .push(TranscriptItem::User(format!("line {i}")));
+    }
+    app.scroll_state = ScrollState::Manual(5);
+
+    let mut terminal = match make_terminal(40, 12) {
+        Some(terminal) => terminal,
+        None => panic!("terminal"),
+    };
+    if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+        panic!("draw");
+    }
+    let buf = terminal.backend().buffer();
+    let mut has_scrollbar = false;
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            if sym == "█" || sym == "▀" || sym == "▄" {
+                has_scrollbar = true;
+            }
+        }
+    }
+    assert!(has_scrollbar, "scrollbar missing when scrolled");
+}
+
+#[test]
+fn renders_transcript_scrollbar_at_extreme_terminal_sizes_without_panic() {
+    let sizes = [(1u16, 1u16), (3, 1), (10, 2), (80, 1), (1, 40)];
+    for (w, h) in sizes {
+        let mut app = App::new(
+            "gpt-4o".to_string(),
+            "/tmp/test".to_string(),
+            false,
+            ExecutionMode::Auto,
+            Theme::Ansi,
+        );
+        for i in 0..80 {
+            app.transcript
+                .push(TranscriptItem::User(format!("line {i}")));
+        }
+        app.scroll_state = ScrollState::Manual(5);
+        let mut terminal = match make_terminal(w, h) {
+            Some(terminal) => terminal,
+            None => panic!("terminal {w}x{h}"),
+        };
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw {w}x{h}");
+        }
+    }
+}

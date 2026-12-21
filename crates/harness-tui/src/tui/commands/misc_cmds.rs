@@ -1,0 +1,643 @@
+//! Misc slash commands: help, debug, icons, auto-approve, jobs, quit.
+
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::markdown::IconMode;
+use harness_core::agent::AgentEvent;
+use harness_core::debug_log;
+use harness_core::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
+use harness_core::session::TranscriptItem;
+
+use super::super::state::{App, PendingMcpAuth, ToastLevel};
+use super::SLASH_COMMANDS;
+
+pub(super) fn help_cmd(app: &mut App) {
+    let mut lines = vec!["Commands:".to_string()];
+    for spec in SLASH_COMMANDS {
+        let usage = if spec.args.is_empty() {
+            spec.name.to_string()
+        } else {
+            format!("{} {}", spec.name, spec.args)
+        };
+        lines.push(format!("  {usage:<24} — {}", spec.description));
+    }
+    lines.push(
+        "Shortcuts: Ctrl+J/Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y / Cmd+C copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
+            .to_string(),
+    );
+    app.push_transcript(TranscriptItem::System(lines.join("\n")));
+    app.scroll_to_bottom();
+}
+pub(super) async fn mcp_cmd(
+    app: &mut App,
+    rest: &str,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+) {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("list") {
+        let reports = app.mcp_reports().await;
+        if reports.is_empty() {
+            app.push_transcript(TranscriptItem::System(
+                "No MCP servers configured. Add entries to ~/.harness/mcp.json or .harness/mcp.json."
+                    .to_string(),
+            ));
+            app.scroll_to_bottom();
+            return;
+        }
+        let mut lines = vec!["MCP servers:".to_string()];
+        let mut sign_in_count = 0usize;
+        let mut awaiting_trust = false;
+        for report in &reports {
+            if report.awaiting_trust {
+                awaiting_trust = true;
+            }
+            if report.needs_sign_in {
+                sign_in_count += 1;
+            }
+            let mut flags = Vec::new();
+            if report.requires_approval {
+                flags.push("requires-approval");
+            }
+            if report.read_only {
+                flags.push("read-only");
+            }
+            if report.awaiting_trust {
+                flags.push("awaiting-trust");
+            }
+            let flag_suffix = if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", flags.join(", "))
+            };
+            lines.push(format!(
+                "  {} — {}{flag_suffix}",
+                report.name, report.status
+            ));
+            for tool in &report.tools {
+                lines.push(format!("    {tool}"));
+            }
+        }
+        if sign_in_count > 0 {
+            lines.push(
+                "  Tip: use `/mcp login <name>` (or `harness mcp login <name>`) to sign in."
+                    .to_string(),
+            );
+        }
+        if awaiting_trust {
+            lines.push(
+                "  Tip: use `/mcp trust <name>` to allow a project-scope server to launch."
+                    .to_string(),
+            );
+        }
+        if let Some(ref pending) = app.pending_mcp_auth {
+            lines.push(format!(
+                "  Active sign-in: '{}' (paste redirect URL, `/mcp callback <url>`, or `/mcp cancel`)",
+                pending.server_name
+            ));
+        }
+        app.push_transcript(TranscriptItem::System(lines.join("\n")));
+        app.scroll_to_bottom();
+        return;
+    }
+
+    let (sub, sub_rest) = trimmed
+        .split_once(char::is_whitespace)
+        .unwrap_or((trimmed, ""));
+    let sub_lower = sub.to_ascii_lowercase();
+    let sub_arg = sub_rest.trim();
+
+    match sub_lower.as_str() {
+        "login" => {
+            let Some(ref mgr) = app.mcp.clone() else {
+                app.push_transcript(TranscriptItem::Error(
+                    "MCP manager is not initialized.".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            };
+            let mut open_browser = true;
+            let mut name_opt: Option<&str> = None;
+            for tok in sub_arg.split_whitespace() {
+                if tok == "--no-browser" {
+                    open_browser = false;
+                } else if name_opt.is_none() {
+                    name_opt = Some(tok);
+                }
+            }
+            let Some(server_name) = name_opt.filter(|s| !s.is_empty()) else {
+                app.push_transcript(TranscriptItem::Error(
+                    "Usage: /mcp login <server-name> [--no-browser]".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            };
+            if let Some(ref pending) = app.pending_mcp_auth {
+                app.push_transcript(TranscriptItem::Error(format!(
+                    "Already signing in to '{}'. Complete it or run `/mcp cancel` first.",
+                    pending.server_name
+                )));
+                app.scroll_to_bottom();
+                return;
+            }
+
+            let name_owned = server_name.to_string();
+            let (paste_tx, paste_rx) = oneshot::channel::<String>();
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+            let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
+
+            app.pending_mcp_auth = Some(PendingMcpAuth {
+                server_name: name_owned.clone(),
+                paste_tx: Some(paste_tx),
+                cancel_tx: Some(cancel_tx),
+            });
+            app.push_transcript(TranscriptItem::System(format!(
+                "Signing in to '{name_owned}'… open your browser (or paste the redirect URL here; `/mcp cancel` to abort)."
+            )));
+            app.scroll_to_bottom();
+
+            let progress_event_tx = event_tx.clone();
+            tokio::spawn(async move {
+                while let Some(msg) = progress_rx.recv().await {
+                    let _ = progress_event_tx.send(AgentEvent::Message(msg));
+                }
+            });
+
+            let mgr_clone = Arc::clone(mgr);
+            let done_tx = event_tx.clone();
+            tokio::spawn(async move {
+                let res = mgr_clone
+                    .login_server(
+                        &name_owned,
+                        open_browser,
+                        DEFAULT_CALLBACK_TIMEOUT,
+                        Some(progress_tx),
+                        Some(paste_rx),
+                        Some(cancel_rx),
+                    )
+                    .await
+                    .map_err(|e| format!("{e:#}"));
+                let _ = done_tx.send(AgentEvent::McpAuthFinished {
+                    name: name_owned,
+                    result: res,
+                });
+            });
+        }
+        "logout" => {
+            if sub_arg.is_empty() {
+                app.push_transcript(TranscriptItem::Error(
+                    "Usage: /mcp logout <server-name>".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            }
+            let Some(ref mgr) = app.mcp.clone() else {
+                app.push_transcript(TranscriptItem::Error(
+                    "MCP manager is not initialized.".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            };
+            match mgr.logout_server(sub_arg).await {
+                Ok(true) => {
+                    let msg = format!("Signed out of MCP server '{sub_arg}'.");
+                    app.push_transcript(TranscriptItem::System(msg.clone()));
+                    app.show_toast(msg, ToastLevel::Info);
+                }
+                Ok(false) => {
+                    let msg = format!("No stored OAuth credentials for MCP server '{sub_arg}'.");
+                    app.push_transcript(TranscriptItem::System(msg.clone()));
+                    app.show_toast(msg, ToastLevel::Info);
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+                }
+            }
+            app.scroll_to_bottom();
+        }
+        "trust" => {
+            if sub_arg.is_empty() {
+                app.push_transcript(TranscriptItem::Error(
+                    "Usage: /mcp trust <server-name>".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            }
+            let Some(ref mgr) = app.mcp.clone() else {
+                app.push_transcript(TranscriptItem::Error(
+                    "MCP manager is not initialized.".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            };
+            match mgr.trust_server(sub_arg).await {
+                Ok(tool_count) => {
+                    let msg =
+                        format!("Trusted MCP server '{sub_arg}' ({tool_count} tools available).");
+                    app.push_transcript(TranscriptItem::System(msg.clone()));
+                    app.show_toast(msg, ToastLevel::Info);
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+                }
+            }
+            app.scroll_to_bottom();
+        }
+        "untrust" => {
+            if sub_arg.is_empty() {
+                app.push_transcript(TranscriptItem::Error(
+                    "Usage: /mcp untrust <server-name>".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            }
+            let Some(ref mgr) = app.mcp.clone() else {
+                app.push_transcript(TranscriptItem::Error(
+                    "MCP manager is not initialized.".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            };
+            match mgr.untrust_server(sub_arg).await {
+                Ok(true) => {
+                    let msg = format!(
+                        "Removed trust for MCP server '{sub_arg}' — it will not launch automatically until trusted again."
+                    );
+                    app.push_transcript(TranscriptItem::System(msg.clone()));
+                    app.show_toast(msg, ToastLevel::Info);
+                }
+                Ok(false) => {
+                    let msg = format!("No stored trust record for MCP server '{sub_arg}'.");
+                    app.push_transcript(TranscriptItem::System(msg.clone()));
+                    app.show_toast(msg, ToastLevel::Info);
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+                }
+            }
+            app.scroll_to_bottom();
+        }
+        "callback" => {
+            if sub_arg.is_empty() {
+                app.push_transcript(TranscriptItem::Error(
+                    "Usage: /mcp callback <redirect-url>".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            }
+            let (server_name, tx_opt) = match app.pending_mcp_auth.as_mut() {
+                Some(pending) => (pending.server_name.clone(), pending.paste_tx.take()),
+                None => {
+                    app.push_transcript(TranscriptItem::Error(
+                        "No MCP OAuth sign-in is currently waiting for a callback.".to_string(),
+                    ));
+                    app.scroll_to_bottom();
+                    return;
+                }
+            };
+            if let Some(tx) = tx_opt {
+                let _ = tx.send(sub_arg.to_string());
+                app.push_transcript(TranscriptItem::System(format!(
+                    "Submitted OAuth callback URL for '{server_name}'…"
+                )));
+            } else {
+                app.push_transcript(TranscriptItem::Error(
+                    "Callback URL was already submitted for the active sign-in.".to_string(),
+                ));
+            }
+            app.scroll_to_bottom();
+        }
+        "cancel" => {
+            if let Some(mut pending) = app.pending_mcp_auth.take() {
+                if let Some(tx) = pending.cancel_tx.take() {
+                    let _ = tx.send(());
+                }
+                app.push_transcript(TranscriptItem::System(format!(
+                    "Cancelling OAuth sign-in for '{}'…",
+                    pending.server_name
+                )));
+            } else {
+                app.push_transcript(TranscriptItem::System(
+                    "No active MCP OAuth sign-in to cancel.".to_string(),
+                ));
+            }
+            app.scroll_to_bottom();
+        }
+        _ => {
+            app.push_transcript(TranscriptItem::Error(
+                "Usage: /mcp [list | login <name> [--no-browser] | logout <name> | trust <name> | untrust <name> | callback <url> | cancel]"
+                    .to_string(),
+            ));
+            app.scroll_to_bottom();
+        }
+    }
+}
+
+pub(super) fn debug_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim();
+    if arg.eq_ignore_ascii_case("status") {
+        let msg = if let Some(path) = debug_log::log_path() {
+            format!("Debug mode ON — logging to {}", path.display())
+        } else {
+            "Debug mode OFF (default log directory: ~/.harness/logs/). Use `/debug on` or `/debug <path>`."
+                .to_string()
+        };
+        app.push_transcript(TranscriptItem::System(msg));
+        app.scroll_to_bottom();
+        return;
+    }
+    let enable_target: Option<Option<std::path::PathBuf>> = if arg.is_empty() {
+        if app.debug_mode {
+            None
+        } else {
+            Some(None)
+        }
+    } else if arg.eq_ignore_ascii_case("on") {
+        Some(None)
+    } else if arg.eq_ignore_ascii_case("off") {
+        None
+    } else {
+        let expanded = if let Some(stripped) = arg.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(stripped))
+                .unwrap_or_else(|| std::path::PathBuf::from(arg))
+        } else {
+            std::path::PathBuf::from(arg)
+        };
+        Some(Some(expanded))
+    };
+
+    match enable_target {
+        Some(custom_path) => match debug_log::enable(custom_path) {
+            Ok(path) => {
+                app.debug_mode = true;
+                debug_log::log(
+                    "debug",
+                    &format!(
+                        "Debug mode enabled via /debug (model={} mode={:?} workdir={})",
+                        app.model,
+                        app.mode,
+                        app.workdir.display()
+                    ),
+                );
+                if !app.system_prompt_text.is_empty() {
+                    debug_log::log_block(
+                        "debug.system_prompt",
+                        "active system prompt",
+                        &app.system_prompt_text,
+                    );
+                }
+                let msg = format!("Debug mode ON — logging to {}", path.display());
+                app.push_transcript(TranscriptItem::System(msg.clone()));
+                app.scroll_to_bottom();
+                app.show_toast(msg, ToastLevel::Info);
+            }
+            Err(err) => {
+                app.push_transcript(TranscriptItem::Error(format!(
+                    "Failed to enable debug mode: {err:#}"
+                )));
+                app.scroll_to_bottom();
+            }
+        },
+        None => {
+            if app.debug_mode {
+                let prev_path = debug_log::log_path();
+                debug_log::disable();
+                app.debug_mode = false;
+                let msg = match prev_path {
+                    Some(p) => format!("Debug mode OFF (last log: {}).", p.display()),
+                    None => "Debug mode OFF.".to_string(),
+                };
+                app.push_transcript(TranscriptItem::System(msg));
+                app.scroll_to_bottom();
+                app.show_toast("Debug mode OFF", ToastLevel::Info);
+            } else {
+                app.push_transcript(TranscriptItem::System(
+                    "Debug mode is OFF (logs are stored in ~/.harness/logs/). Use `/debug on` to enable."
+                        .to_string(),
+                ));
+                app.scroll_to_bottom();
+                app.show_toast("Debug mode is already OFF", ToastLevel::Info);
+            }
+        }
+    }
+}
+pub(super) fn vim_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim();
+    let enabled = match arg {
+        "" | "on" | "true" => true,
+        "off" | "false" => false,
+        other => {
+            app.push_transcript(TranscriptItem::Error(format!(
+                "Unknown argument '{other}' (use `/vim on` or `/vim off`)."
+            )));
+            app.scroll_to_bottom();
+            return;
+        }
+    };
+    app.vim_mode = if enabled {
+        Some(crate::tui::state::VimMode::Insert)
+    } else {
+        None
+    };
+    if let Some(ref store) = app.prefs_store {
+        let mut prefs = store.load().unwrap_or_default();
+        prefs.vim_mode = Some(enabled);
+        let _ = store.save(&prefs);
+    }
+    let msg = if enabled {
+        "Vim mode ON (Esc for normal mode, /vim off to disable)".to_string()
+    } else {
+        "Vim mode OFF".to_string()
+    };
+    app.push_transcript(TranscriptItem::System(msg.clone()));
+    app.scroll_to_bottom();
+    app.show_toast(msg, ToastLevel::Info);
+}
+
+pub(super) fn icons_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim();
+    if arg.is_empty() {
+        app.push_transcript(TranscriptItem::System(format!(
+            "Current icon mode: {} (use `/icons nerd` or `/icons unicode` to switch).",
+            app.icon_mode
+        )));
+        app.scroll_to_bottom();
+    } else {
+        match arg.parse::<IconMode>() {
+            Ok(mode) => {
+                app.icon_mode = mode;
+                if let Some(ref store) = app.prefs_store {
+                    let mut prefs = store.load().unwrap_or_default();
+                    prefs.icon_mode = Some(mode);
+                    let _ = store.save(&prefs);
+                }
+                let msg = format!("Icon mode set to {mode}.");
+                app.push_transcript(TranscriptItem::System(msg.clone()));
+                app.scroll_to_bottom();
+                app.show_toast(msg, ToastLevel::Info);
+            }
+            Err(err) => {
+                app.push_transcript(TranscriptItem::Error(err));
+                app.scroll_to_bottom();
+            }
+        }
+    }
+}
+
+pub(crate) fn theme_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim();
+    if arg.is_empty() {
+        app.push_transcript(TranscriptItem::System(format!(
+            "Current theme: {} (use `/theme auto`, `/theme dark`, `/theme light`, or `/theme ansi` to switch).",
+            app.theme
+        )));
+        app.scroll_to_bottom();
+    } else if arg.eq_ignore_ascii_case("auto") {
+        let theme = crate::theme::resolve_auto_theme();
+        app.theme = theme;
+        if let Some(ref store) = app.prefs_store {
+            let mut prefs = store.load().unwrap_or_default();
+            prefs.theme = None;
+            let _ = store.save(&prefs);
+        }
+        let msg = format!("Theme set to auto ({theme}).");
+        app.push_transcript(TranscriptItem::System(msg.clone()));
+        app.scroll_to_bottom();
+        app.show_toast(msg, ToastLevel::Info);
+    } else {
+        match arg.parse::<crate::theme::Theme>() {
+            Ok(theme) => {
+                app.theme = theme;
+                if let Some(ref store) = app.prefs_store {
+                    let mut prefs = store.load().unwrap_or_default();
+                    prefs.theme = Some(theme);
+                    let _ = store.save(&prefs);
+                }
+                let msg = format!("Theme set to {theme}.");
+                app.push_transcript(TranscriptItem::System(msg.clone()));
+                app.scroll_to_bottom();
+                app.show_toast(msg, ToastLevel::Info);
+            }
+            Err(err) => {
+                app.push_transcript(TranscriptItem::Error(err));
+                app.scroll_to_bottom();
+            }
+        }
+    }
+}
+pub(super) fn auto_cmd(app: &mut App) {
+    app.toggle_auto_approve();
+}
+pub(super) fn yolo_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim().to_ascii_lowercase();
+    let enable = match arg.as_str() {
+        "" | "on" | "1" | "true" => true,
+        "off" | "0" | "false" => false,
+        _ => {
+            app.push_transcript(TranscriptItem::Error(format!(
+                "Unknown /yolo argument '{arg}'. Use `/yolo [on|off]`."
+            )));
+            app.scroll_to_bottom();
+            return;
+        }
+    };
+    if enable {
+        app.mode = harness_core::agent::ExecutionMode::Yolo;
+        app.shared_mode.set(app.mode);
+        let msg = "Mode: YOLO (no guardrails — all commands execute automatically)";
+        app.push_transcript(TranscriptItem::System(msg.to_string()));
+        app.scroll_to_bottom();
+        app.show_toast(msg, ToastLevel::Warning);
+    } else {
+        app.mode = harness_core::agent::ExecutionMode::Auto;
+        app.shared_mode.set(app.mode);
+        let msg = "Mode: AUTO (guardrails active — high-risk commands prompt)";
+        app.push_transcript(TranscriptItem::System(msg.to_string()));
+        app.scroll_to_bottom();
+        app.show_toast(msg, ToastLevel::Info);
+    }
+}
+pub(super) async fn jobs_cmd(app: &mut App, rest: &str) {
+    use harness_core::tool::jobs;
+    let arg = rest.trim();
+    let result = if arg.is_empty() || arg == "list" {
+        let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
+        let mut jobs = jobs::list_jobs_in(&dir);
+        jobs.retain(|j| {
+            if j.state.is_running() {
+                let settled = jobs::refresh_job_meta_settled(&dir, j.clone());
+                settled.state == j.state
+            } else {
+                true
+            }
+        });
+        let list = jobs::format_list(&jobs);
+        if list.is_empty() {
+            "No background jobs.".to_string()
+        } else {
+            list
+        }
+    } else if let Some(id) = arg
+        .strip_prefix("log ")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
+        let out = jobs::read_job_log_in(&dir, id, 4096).await;
+        if out.is_empty() {
+            format!("job {id} has no log output yet.")
+        } else {
+            out
+        }
+    } else if let Some(id) = arg
+        .strip_prefix("kill ")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
+        match jobs::kill_job_in(&dir, id).await {
+            Ok(()) => format!("job {id} killed."),
+            Err(err) => format!("Error: {err}"),
+        }
+    } else {
+        "Usage: /jobs [list | kill <id>]".to_string()
+    };
+    app.push_transcript(TranscriptItem::System(result));
+    app.scroll_to_bottom();
+}
+pub(super) fn quit_cmd(app: &mut App) {
+    app.should_quit = true;
+}
+
+pub(super) fn notify_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim().to_ascii_lowercase();
+    let mode = match arg.as_str() {
+        "" | "bell" => harness_core::prefs::NotifyMode::Bell,
+        "system" => harness_core::prefs::NotifyMode::System,
+        "off" => harness_core::prefs::NotifyMode::Off,
+        other => {
+            app.push_transcript(TranscriptItem::Error(format!(
+                "Unknown argument '{other}' (use /notify bell, /notify system, or /notify off)."
+            )));
+            app.scroll_to_bottom();
+            return;
+        }
+    };
+    app.notify_mode = mode;
+    if let Some(ref store) = app.prefs_store {
+        let mut prefs = store.load().unwrap_or_default();
+        prefs.notify = Some(mode);
+        let _ = store.save(&prefs);
+    }
+    let msg = match mode {
+        harness_core::prefs::NotifyMode::Bell => {
+            "Turn notifications: terminal bell after turns longer than 30 s".to_string()
+        }
+        harness_core::prefs::NotifyMode::System => {
+            "Turn notifications: system notification after turns longer than 30 s".to_string()
+        }
+        harness_core::prefs::NotifyMode::Off => "Turn notifications: off".to_string(),
+    };
+    app.push_transcript(TranscriptItem::System(msg.clone()));
+    app.scroll_to_bottom();
+    app.show_toast(msg, ToastLevel::Info);
+}

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The crate is split into a workspace: `harness-core` (frontend-free agent runtime: LLM clients, tools, sessions, headless drivers) and `harness-tui` (ratatui frontend plus the `harness` binary), so other frontends can link the core; `scripts/check-rules.sh` now enforces the boundary on `crates/harness-core` and semver-checks excludes the new unpublished `harness-tui` [TODOHASH] (tests green, `./scripts/check.sh` all stages passed)
+
 ### Added
 
 - Failed SCIP indexer runs save the indexer's full stdout/stderr to a sibling error log (`rust.scip.error.log` beside `rust.scip`, or beside the `--out` path); the report text and `--json` (`errorLog`) point at it, and a fresh success removes a stale log [4bcb0ed] (tests green, `failing_mock_cleans_tmp_and_keeps_cached_index`, `builtin_mock_indexer_writes_valid_cache_index_atomically`)

@@ -10,7 +10,7 @@ Before you finish a change, run this command:
 ./scripts/check.sh
 ```
 
-The crate has a library target (`src/lib.rs`) and a binary target (`src/main.rs`).
+The workspace has two crates: `crates/harness-core` (frontend-free agent runtime, library) and `crates/harness-tui` (ratatui frontend, library plus the `harness` binary at `crates/harness-tui/src/main.rs`).
 
 ## Release
 
@@ -32,8 +32,8 @@ Use `./scripts/release.sh <version> --local-macos`.
 
 `scripts/check-rules.sh` checks these rules automatically:
 
-- Modules outside the UI layer (`tui`, `ui`, `markdown`, `theme`, `osc`, `herdr`, `main`, `headless`, `browser`) must not use `ratatui` or `crossterm`.
-- Modules outside the UI layer must not print to stdout or stderr.
+- `crates/harness-core` must not use `ratatui` or `crossterm`. The TUI layer (`crates/harness-tui`) owns the terminal stack.
+- `crates/harness-core` must not print to stdout or stderr, except the `headless` module and `lib.rs`.
 - Do not use `#[allow(dead_code)]`. Remove dead code instead. There are no exceptions.
 
 ## Working Rules
