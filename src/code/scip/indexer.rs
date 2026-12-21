@@ -240,6 +240,8 @@ pub struct IndexerRunOutcome {
     pub output: Option<PathBuf>,
     /// Error or diagnostic message when the run failed.
     pub message: Option<String>,
+    /// File with the indexer's full stdout/stderr when the run failed.
+    pub error_log: Option<PathBuf>,
 }
 
 /// Aggregate report of one `run_indexers` invocation.
@@ -369,6 +371,20 @@ fn rel_to_cache_dir(target: &Path, cache_dir: &Path) -> Option<String> {
     }
 }
 
+/// Write the indexer's full combined output next to `target` as `<target>.error.log`.
+/// Diagnostics must never mask the indexer error, so failures are ignored.
+fn save_error_log(target: &Path, text: &str) -> Option<PathBuf> {
+    let path = target.with_extension(format!(
+        "{}.error.log",
+        target
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("scip")
+    ));
+    std::fs::write(&path, text).ok()?;
+    Some(path)
+}
+
 /// One indexer invocation and the manifest bookkeeping it requires.
 struct RunContext<'a> {
     workdir: &'a Path,
@@ -394,6 +410,7 @@ async fn run_one(
                 status: IndexerStatus::Failed,
                 output: None,
                 message: Some(format!("{err:#}")),
+                error_log: None,
             };
         }
     };
@@ -409,9 +426,10 @@ async fn run_one(
         _ => ctx.workdir.to_path_buf(),
     };
     let result = run_indexer_command(command, &args, &run_cwd, ctx.opts.timeout_secs).await;
-    let (exit_code, _text) = match result {
+    let (exit_code, text) = match result {
         Ok(pair) => pair,
         Err(err) => {
+            let error_log = save_error_log(&target, &format!("{err:#}"));
             let _ = std::fs::remove_file(&tmp);
             return IndexerRunOutcome {
                 name: name.to_string(),
@@ -419,10 +437,12 @@ async fn run_one(
                 status: IndexerStatus::Failed,
                 output: None,
                 message: Some(format!("{err:#}")),
+                error_log,
             };
         }
     };
     if exit_code != Some(0) {
+        let error_log = save_error_log(&target, &text);
         let _ = std::fs::remove_file(&tmp);
         return IndexerRunOutcome {
             name: name.to_string(),
@@ -433,6 +453,7 @@ async fn run_one(
                 Some(code) => format!("indexer `{command}` exited with status {code}"),
                 None => format!("indexer `{command}` was terminated by a signal"),
             }),
+            error_log,
         };
     }
     let bytes = match std::fs::read(&tmp) {
@@ -448,6 +469,7 @@ async fn run_one(
                     "indexer produced no readable output at {}: {err}",
                     tmp.display()
                 )),
+                error_log: None,
             };
         }
     };
@@ -459,6 +481,7 @@ async fn run_one(
             status: IndexerStatus::Failed,
             output: None,
             message: Some(format!("indexer output is not a valid SCIP index: {err}")),
+            error_log: None,
         };
     }
     if let Err(err) = std::fs::rename(&tmp, &target) {
@@ -469,8 +492,13 @@ async fn run_one(
             status: IndexerStatus::Failed,
             output: None,
             message: Some(format!("failed to move index into place: {err}")),
+            error_log: None,
         };
     }
+    let _ = std::fs::remove_file(target.with_extension(format!(
+        "{}.error.log",
+        target.extension().and_then(|ext| ext.to_str()).unwrap_or("scip")
+    )));
     refresh_manifest(ctx.workdir, name, &target, ctx.cache_dir, ctx.manifest);
     IndexerRunOutcome {
         name: name.to_string(),
@@ -478,6 +506,7 @@ async fn run_one(
         status: IndexerStatus::Indexed,
         output: Some(target),
         message: None,
+        error_log: None,
     }
 }
 
@@ -518,6 +547,7 @@ fn skipped_fresh(name: &str) -> IndexerRunOutcome {
         status: IndexerStatus::SkippedFresh,
         output: None,
         message: None,
+        error_log: None,
     }
 }
 

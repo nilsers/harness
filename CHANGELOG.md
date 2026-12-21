@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Failed SCIP indexer runs save the indexer's full stdout/stderr to a sibling error log (`rust.scip.error.log` beside `rust.scip`, or beside the `--out` path); the report text and `--json` (`errorLog`) point at it, and a fresh success removes a stale log [6371c16] (tests green, `failing_mock_cleans_tmp_and_keeps_cached_index`, `builtin_mock_indexer_writes_valid_cache_index_atomically`)
+
 ## [1.20.1] – 2026-12-21
 
 ### Fixed

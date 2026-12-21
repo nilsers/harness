@@ -2397,6 +2397,23 @@ exit CODE\n"
                     Err(_) => panic!("cached bytes did not decode"),
                 }
                 assert!(tmp_files(&cache_dir).is_empty());
+                assert!(!cache_dir.join("rust.scip.error.log").exists());
+                std::fs::write(cache_dir.join("rust.scip.error.log"), "stale").ok();
+                let rerun = run(
+                    dir.path(),
+                    IndexRunOptions {
+                        indexer: None,
+                        timeout_secs: 30,
+                        strategy: Strategy::FullOnly,
+                        out: None,
+                    },
+                );
+                assert!(rerun.any_success(), "report: {:?}", rerun.outcomes);
+                assert!(rerun.outcomes[0].error_log.is_none());
+                assert!(
+                    !cache_dir.join("rust.scip.error.log").exists(),
+                    "success did not remove the stale error log"
+                );
                 let report_text = crate::code::format::format_index_run_report(&report);
                 assert!(report_text.contains("rust indexed"));
             },
@@ -2599,11 +2616,50 @@ exit CODE\n"
                 let message = report.outcomes[0].message.as_deref().unwrap_or("");
                 assert!(message.contains("status 3"), "message: {message}");
                 assert!(tmp_files(&cache_dir).is_empty());
+                let error_log = match report.outcomes[0].error_log.as_deref() {
+                    Some(path) => path,
+                    None => panic!("failed run has no error log"),
+                };
+                assert_eq!(error_log, cache_dir.join("rust.scip.error.log"));
+                let log_text = match std::fs::read_to_string(error_log) {
+                    Ok(text) => text,
+                    Err(err) => panic!("error log unreadable: {err}"),
+                };
+                assert!(log_text.contains("mock stdout"), "log: {log_text}");
+                assert!(
+                    log_text.contains("mock: dest="),
+                    "stderr missing from log: {log_text}"
+                );
                 let bytes = match std::fs::read(&cached_path) {
                     Ok(bytes) => bytes,
                     Err(_) => panic!("cached index vanished"),
                 };
                 assert_eq!(bytes, preserved, "cached index was clobbered");
+                let report_text = crate::code::format::format_index_run_report(&report);
+                assert!(
+                    report_text.contains(&format!("full output saved to {}", error_log.display())),
+                    "text: {report_text}"
+                );
+
+                let stale_log = cache_dir.join("rust.scip.error.log");
+                std::fs::write(&stale_log, "stale").ok();
+                let retry = run(
+                    dir.path(),
+                    IndexRunOptions {
+                        indexer: None,
+                        timeout_secs: 30,
+                        strategy: Strategy::FullOnly,
+                        out: None,
+                    },
+                );
+                assert!(!retry.any_success());
+                assert!(retry.outcomes[0].error_log.is_some());
+                let rerun_text = std::fs::read_to_string(&stale_log)
+                    .unwrap_or_else(|_| "unreadable".to_string());
+                assert!(
+                    rerun_text.contains("mock stdout"),
+                    "stale error log survived a failing rerun: {rerun_text}"
+                );
             },
         );
     }

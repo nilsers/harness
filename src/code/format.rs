@@ -371,6 +371,14 @@ pub fn format_index_run_report(report: &super::scip::indexer::IndexRunReport) ->
                     .as_deref()
                     .unwrap_or("indexer failed without a message");
                 let _ = writeln!(out, "{} failed: {}\n", outcome.name, message);
+                if let Some(log) = &outcome.error_log {
+                    let _ = writeln!(
+                        out,
+                        "{}: full output saved to {}\n",
+                        outcome.name,
+                        log.display()
+                    );
+                }
             }
         }
     }
