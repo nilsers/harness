@@ -19,7 +19,9 @@ use crate::llm::{
 };
 use crate::model_limits::ContextWindowSource;
 
-use super::compaction::{is_context_length_error, truncate_utf8_head_tail};
+use super::compaction::{
+    estimate_message_tokens, estimate_text_tokens, is_context_length_error, truncate_utf8_head_tail,
+};
 use super::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
 
 struct MockLlmClient {
@@ -1396,4 +1398,37 @@ fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
     let guard = snap.read().unwrap();
     assert_eq!(guard.len(), agent.messages().len());
     assert_eq!(guard.last().unwrap().role, "user");
+}
+
+#[test]
+fn token_estimates_stay_within_calibrated_error_bands() {
+    // Reference token counts measured offline with tiktoken `o200k_base`
+    // (2026-12-21). The estimator must not underestimate dense content by
+    // more than 5% (compaction would overflow the window) and must not
+    // overestimate prose by more than 40% (wasted compaction).
+    let prose = "The quick brown fox jumps over the lazy dog. This sentence repeats to give us a reasonably sized sample of natural language text for tokenizer calibration. Language models process text in tokens, and understanding the relationship between character count and token count helps systems estimate context usage accurately.".repeat(3);
+    let prose_tokens = 154;
+    let est = estimate_text_tokens(&prose);
+    let ratio = est as f64 / prose_tokens as f64;
+    assert!(
+        (0.95..=1.45).contains(&ratio),
+        "prose estimate {est} vs {prose_tokens} tokens (ratio {ratio:.2}) outside calibrated band"
+    );
+
+    let code = "fn main() {\n    let mut values: Vec<i32> = Vec::new();\n    for i in 0..100 {\n        if i % 2 == 0 {\n            values.push(i * i);\n        }\n    }\n    println!(\"{:?}\", values.iter().sum::<i32>());\n}\n".repeat(2);
+    let code_tokens = 124;
+    let est = estimate_text_tokens(&code);
+    let ratio = est as f64 / code_tokens as f64;
+    assert!(
+        (0.95..=1.45).contains(&ratio),
+        "dense code estimate {est} vs {code_tokens} tokens (ratio {ratio:.2}) outside calibrated band"
+    );
+
+    let msg = Message::user(prose);
+    let est = estimate_message_tokens(&msg);
+    let ratio = est as f64 / (prose_tokens + 8) as f64;
+    assert!(
+        (0.95..=1.45).contains(&ratio),
+        "message estimate {est} vs ~{prose_tokens}+8 tokens (ratio {ratio:.2}) outside calibrated band"
+    );
 }

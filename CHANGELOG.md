@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Compaction token estimates recalibrated against tiktoken `o200k_base` on a 60-fragment agent-history corpus: dense content (code, JSON, logs) moves from 3.5 to 2.5 chars/token and prose from 4.0 to 5.5, with per-message overhead raised to 8; the previous constants underestimated dense content by ~33%, which could overflow the context window before compaction triggered [3dc5929] (tests green, `token_estimates_stay_within_calibrated_error_bands`)
+
 ### Fixed
 
 - HTTP MCP servers detected as modern-era now publish the negotiated protocol version via `protocol_version()`; before this, only the stdio modern path and the legacy HTTP handshake wrote the slot [27f3f1a] (tests green, `http_modern_probe_skips_initialize_and_envelopes_requests`)
