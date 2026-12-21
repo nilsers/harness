@@ -6,7 +6,7 @@ use harness_core::agent::{Agent, ExecutionMode, SharedExecutionMode};
 use harness_core::components::{runner::run_component, ComponentRegistry};
 use harness_core::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
 use harness_core::herdr::HerdrResumeDefaults;
-use harness_core::llm::{ModelEntry, OpenAiClient};
+use harness_core::llm::{LlmClient, ModelEntry, OpenAiClient};
 use harness_core::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
 use harness_core::prefs::PrefsStore;
 use harness_core::session::{format_relative_age, SessionStore};
@@ -323,6 +323,12 @@ async fn main() -> Result<()> {
         model.clone(),
         reasoning_effort,
     ));
+    if !saved_prefs.reasoning_efforts_by_model.is_empty() {
+        client.seed_reasoning_effort_prefs(saved_prefs.reasoning_efforts_by_model.clone());
+    }
+    if let Some(effort) = config.reasoning_effort {
+        client.set_reasoning_effort(Some(effort));
+    }
     if !discovered_entries.is_empty() {
         client.seed_reported_context_windows(&discovered_entries);
     }
@@ -360,11 +366,12 @@ async fn main() -> Result<()> {
         harness_core::debug_log::log(
             "startup",
             &format!(
-                "resolved model={model} context_window={} ({}) compact_tokens={} max_output_bytes={} reasoning_effort={reasoning_effort:?} mode={:?} resumed_session={}",
+                "resolved model={model} context_window={} ({}) compact_tokens={} max_output_bytes={} reasoning_effort={:?} mode={:?} resumed_session={}",
                 resolved_budgets.context_window,
                 resolved_budgets.source,
                 resolved_budgets.compact_tokens,
                 resolved_budgets.max_output_bytes,
+                agent.reasoning_effort(),
                 agent.execution_mode(),
                 initial_session.as_ref().map(|s| s.id.as_str()).unwrap_or("none")
             ),

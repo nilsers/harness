@@ -30,7 +30,7 @@ pub(super) async fn handle_picker_keys<C: LlmClient + 'static>(
             }
             agent.lock().await.set_reasoning_effort(chosen_effort);
             app.reasoning_effort = chosen_effort;
-            app.persist_effort_pref(chosen_effort);
+            app.persist_effort_pref(&app.model, chosen_effort);
             let label = chosen_effort.map(|e| e.as_str()).unwrap_or("default");
             app.show_toast(format!("Reasoning effort: {label}"), ToastLevel::Success);
         }
@@ -43,7 +43,9 @@ pub(super) async fn handle_picker_keys<C: LlmClient + 'static>(
                 app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return true;
             }
-            let outcome = agent.lock().await.set_model(chosen_model.clone());
+            let mut agent = agent.lock().await;
+            let outcome = agent.set_model(chosen_model.clone());
+            app.reasoning_effort = agent.reasoning_effort();
             apply_model_switch_to_app(app, &chosen_model, outcome);
         }
         return true;

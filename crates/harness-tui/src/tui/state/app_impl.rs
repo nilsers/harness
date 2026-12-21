@@ -434,12 +434,12 @@ impl App {
         let _ = store.save(&prefs);
     }
 
-    pub(crate) fn persist_effort_pref(&self, effort: Option<ReasoningEffort>) {
+    pub(crate) fn persist_effort_pref(&self, model: &str, effort: Option<ReasoningEffort>) {
         let Some(ref store) = self.prefs_store else {
             return;
         };
         let mut prefs = store.load().unwrap_or_default();
-        prefs.reasoning_effort = effort;
+        prefs.set_reasoning_effort(model, effort);
         let _ = store.save(&prefs);
     }
 

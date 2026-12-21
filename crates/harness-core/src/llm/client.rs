@@ -26,7 +26,9 @@ pub struct OpenAiClient {
     base_url: String,
     api_key: Option<String>,
     model: RwLock<String>,
-    reasoning_effort: RwLock<Option<ReasoningEffort>>,
+    initial_model: String,
+    initial_reasoning_effort: Option<ReasoningEffort>,
+    reasoning_efforts_by_model: RwLock<BTreeMap<String, Option<ReasoningEffort>>>,
     model_context_windows: RwLock<BTreeMap<String, u64>>,
 }
 
@@ -46,10 +48,20 @@ impl OpenAiClient {
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
+            initial_model: model.clone(),
             model: RwLock::new(model),
-            reasoning_effort: RwLock::new(reasoning_effort),
+            initial_reasoning_effort: reasoning_effort,
+            reasoning_efforts_by_model: RwLock::new(BTreeMap::new()),
             model_context_windows: RwLock::new(BTreeMap::new()),
         }
+    }
+
+    pub fn seed_reasoning_effort_prefs(&self, entries: BTreeMap<String, Option<ReasoningEffort>>) {
+        let mut guard = self
+            .reasoning_efforts_by_model
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.extend(entries);
     }
 
     pub fn seed_reported_context_windows(&self, entries: &[ModelEntry]) {
@@ -166,17 +178,29 @@ impl LlmClient for OpenAiClient {
     }
 
     fn reasoning_effort(&self) -> Option<ReasoningEffort> {
-        *self
-            .reasoning_effort
+        let model = self.current_model();
+        self.reasoning_efforts_by_model
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .get(model.trim())
+            .copied()
+            .unwrap_or_else(|| {
+                (model.trim() == self.initial_model.trim())
+                    .then_some(self.initial_reasoning_effort)
+                    .flatten()
+            })
     }
 
     fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
-        *self
-            .reasoning_effort
+        let model = self.current_model();
+        let key = model.trim();
+        if key.is_empty() {
+            return;
+        }
+        self.reasoning_efforts_by_model
             .write()
-            .unwrap_or_else(|e| e.into_inner()) = effort;
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_string(), effort);
     }
 
     fn set_model(&self, model: String) {

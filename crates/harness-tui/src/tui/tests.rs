@@ -1561,6 +1561,83 @@ fn type_enter(app: &mut App, text: &str) {
 }
 
 #[tokio::test]
+async fn effort_selection_survives_model_switches_and_persists_per_model() {
+    let dir = temp_test_dir("effort_models");
+    let store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.prefs_store = Some(store.clone());
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(harness_core::llm::OpenAiClient::new(
+        "https://api.openai.com/v1".to_string(),
+        None,
+        "gpt-4o".to_string(),
+        None,
+    ));
+    let cfg = Config::parse_from(["harness", "--no-stream", "--model", "gpt-4o"]);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        SharedExecutionMode::new(ExecutionMode::Auto),
+    )));
+    let mut active_task = None;
+
+    super::commands::handle_slash_command(&mut app, "/effort high", &agent, &tx, &mut active_task)
+        .await;
+    assert_eq!(
+        app.reasoning_effort,
+        Some(harness_core::config::ReasoningEffort::High)
+    );
+    let prefs = store
+        .load()
+        .unwrap_or_else(|err| panic!("failed to load prefs: {err}"));
+    assert_eq!(
+        prefs.reasoning_effort_pref_for("gpt-4o"),
+        Some(Some(harness_core::config::ReasoningEffort::High))
+    );
+
+    super::commands::handle_slash_command(&mut app, "/model gpt-5", &agent, &tx, &mut active_task)
+        .await;
+    assert_eq!(app.model, "gpt-5");
+    assert_eq!(app.reasoning_effort, None);
+    assert_eq!(agent.lock().await.reasoning_effort(), None);
+
+    super::commands::handle_slash_command(&mut app, "/effort low", &agent, &tx, &mut active_task)
+        .await;
+    assert_eq!(
+        app.reasoning_effort,
+        Some(harness_core::config::ReasoningEffort::Low)
+    );
+
+    super::commands::handle_slash_command(&mut app, "/model gpt-4o", &agent, &tx, &mut active_task)
+        .await;
+    assert_eq!(
+        app.reasoning_effort,
+        Some(harness_core::config::ReasoningEffort::High)
+    );
+
+    let prefs = store
+        .load()
+        .unwrap_or_else(|err| panic!("failed to load prefs: {err}"));
+    assert_eq!(
+        prefs.reasoning_effort_pref_for("gpt-4o"),
+        Some(Some(harness_core::config::ReasoningEffort::High))
+    );
+    assert_eq!(
+        prefs.reasoning_effort_pref_for("gpt-5"),
+        Some(Some(harness_core::config::ReasoningEffort::Low))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn bang_shell_success_injects_and_persists_transcript() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);

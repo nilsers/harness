@@ -25,6 +25,8 @@ pub struct UserPrefs {
     #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasoning_efforts_by_model: BTreeMap<String, Option<ReasoningEffort>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub context_windows_by_model: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_mode: Option<IconMode>,
@@ -48,6 +50,19 @@ impl UserPrefs {
     pub fn set_model(&mut self, base_url: &str, model: String) {
         let key = normalize_base_url(base_url).to_string();
         self.models_by_base_url.insert(key, model);
+    }
+
+    pub fn reasoning_effort_pref_for(&self, model: &str) -> Option<Option<ReasoningEffort>> {
+        self.reasoning_efforts_by_model.get(model.trim()).copied()
+    }
+
+    pub fn set_reasoning_effort(&mut self, model: &str, effort: Option<ReasoningEffort>) {
+        let key = model.trim();
+        if key.is_empty() {
+            return;
+        }
+        self.reasoning_efforts_by_model
+            .insert(key.to_string(), effort);
     }
 
     #[cfg(test)]
@@ -136,6 +151,8 @@ mod tests {
         prefs.set_model("http://localhost:8000/v1/", "qwen3-coder".to_string());
         prefs.set_model("https://api.openai.com/v1", "gpt-4o".to_string());
         prefs.reasoning_effort = Some(ReasoningEffort::High);
+        prefs.set_reasoning_effort("qwen3-coder", Some(ReasoningEffort::Low));
+        prefs.set_reasoning_effort("gpt-4o", Some(ReasoningEffort::High));
         store.save(&prefs).unwrap();
 
         let loaded = store.load().unwrap();
@@ -148,13 +165,31 @@ mod tests {
             Some("gpt-4o")
         );
         assert_eq!(loaded.reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(
+            loaded.reasoning_effort_pref_for("qwen3-coder"),
+            Some(Some(ReasoningEffort::Low))
+        );
+        assert_eq!(
+            loaded.reasoning_effort_pref_for("gpt-4o"),
+            Some(Some(ReasoningEffort::High))
+        );
 
         let mut updated = loaded;
         updated.reasoning_effort = None;
+        updated.set_reasoning_effort("qwen3-coder", None);
+        updated.set_reasoning_effort("gpt-4o", Some(ReasoningEffort::None));
         updated.set_context_window("qwen3-coder", Some(65_536));
         store.save(&updated).unwrap();
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded.reasoning_effort, None);
+        assert_eq!(
+            reloaded.reasoning_effort_pref_for("qwen3-coder"),
+            Some(None)
+        );
+        assert_eq!(
+            reloaded.reasoning_effort_pref_for("gpt-4o"),
+            Some(Some(ReasoningEffort::None))
+        );
         assert_eq!(
             reloaded.model_for("http://localhost:8000/v1"),
             Some("qwen3-coder")

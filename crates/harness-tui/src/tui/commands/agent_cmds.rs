@@ -187,7 +187,9 @@ pub(super) async fn model_cmd<C: LlmClient + 'static>(
     }
     let target = rest.trim();
     if !target.is_empty() {
-        let outcome = agent.lock().await.set_model(target.to_string());
+        let mut agent = agent.lock().await;
+        let outcome = agent.set_model(target.to_string());
+        app.reasoning_effort = agent.reasoning_effort();
         apply_model_switch_to_app(app, target, outcome);
         return;
     }
@@ -312,7 +314,7 @@ pub(super) async fn effort_cmd<C: LlmClient + 'static>(
         Ok(effort) => {
             agent.lock().await.set_reasoning_effort(effort);
             app.reasoning_effort = effort;
-            app.persist_effort_pref(effort);
+            app.persist_effort_pref(&app.model, effort);
             let label = effort.map(|e| e.as_str()).unwrap_or("default");
             app.show_toast(format!("Reasoning effort: {label}"), ToastLevel::Success);
         }

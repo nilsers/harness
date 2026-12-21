@@ -62,6 +62,62 @@ fn serializes_reasoning_effort_when_set_and_updates_dynamically() {
 }
 
 #[test]
+fn reasoning_effort_follows_the_active_model() {
+    let client = OpenAiClient::new(
+        "http://localhost:8000/v1".to_string(),
+        None,
+        "qwen".to_string(),
+        Some(ReasoningEffort::Medium),
+    );
+    client.set_reasoning_effort(Some(ReasoningEffort::High));
+    client.set_model("gpt-5".to_string());
+    assert_eq!(client.reasoning_effort(), None);
+
+    client.set_reasoning_effort(Some(ReasoningEffort::Low));
+    client.set_model("qwen".to_string());
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::High));
+    client.set_model("gpt-5".to_string());
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::Low));
+
+    client.set_reasoning_effort(None);
+    assert_eq!(client.reasoning_effort(), None);
+    client.set_model("gpt-5".to_string());
+    assert_eq!(client.reasoning_effort(), None);
+    client.set_model("qwen".to_string());
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::High));
+
+    client.set_model("other".to_string());
+    client.set_reasoning_effort(Some(ReasoningEffort::Minimal));
+    client.set_model("qwen".to_string());
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::High));
+    client.set_model("other".to_string());
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::Minimal));
+}
+
+#[test]
+fn seeds_reasoning_effort_preferences_by_model() {
+    let client = OpenAiClient::new(
+        "http://localhost:8000/v1".to_string(),
+        None,
+        "qwen".to_string(),
+        None,
+    );
+    let prefs = std::collections::BTreeMap::from([
+        ("qwen".to_string(), Some(ReasoningEffort::Minimal)),
+        ("gpt-5".to_string(), Some(ReasoningEffort::High)),
+        ("default-model".to_string(), None),
+    ]);
+    client.seed_reasoning_effort_prefs(prefs);
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::Minimal));
+    client.set_model("gpt-5".to_string());
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::High));
+    client.set_model("unknown".to_string());
+    assert_eq!(client.reasoning_effort(), None);
+    client.set_model("default-model".to_string());
+    assert_eq!(client.reasoning_effort(), None);
+}
+
+#[test]
 fn deserializes_text_and_tool_call_responses() {
     let raw_tool = r#"{
         "choices": [{
