@@ -1432,3 +1432,137 @@ fn token_estimates_stay_within_calibrated_error_bands() {
         "message estimate {est} vs ~{prose_tokens}+8 tokens (ratio {ratio:.2}) outside calibrated band"
     );
 }
+
+#[tokio::test]
+async fn bad_request_400_drops_poisoned_tail_and_recovers() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        Err(anyhow!(
+            "API error (400 Bad Request): INVALID_ARGUMENT: Request contains an invalid argument."
+        )),
+        text_response("Recovered after dropping the poisoned turn.", 100),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    run_turn(&mut agent, "prompt that triggers a 400", &tx).await;
+    let events = drain_events(&mut rx);
+
+    let errors: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::Error(_)))
+        .collect();
+    assert_eq!(errors.len(), 1, "exactly one Error event, got {events:?}");
+    let err_text = format!("{:?}", errors[0]);
+    assert!(
+        err_text.contains("Dropped the last"),
+        "expected drop hint, got {err_text}"
+    );
+
+    assert!(
+        agent
+            .messages
+            .iter()
+            .all(|m| matches!(m.role.as_str(), "system" | "user")),
+        "poisoned tail removed: {:?}",
+        agent.messages
+    );
+
+    run_turn(&mut agent, "next prompt after recovery", &tx).await;
+    let events = drain_events(&mut rx);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AssistantMessage(t) if t.contains("Recovered"))),
+        "second turn succeeds: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
+    let deep: String = {
+        let mut s = String::new();
+        for _ in 0..40 {
+            s.push_str("{\"a\":");
+        }
+        s.push('1');
+        for _ in 0..40 {
+            s.push('}');
+        }
+        s
+    };
+    let client = Arc::new(MockLlmClient::new(vec![text_response(
+        "ok with reframed history",
+        100,
+    )]));
+
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+    // Simulate a session restored from disk with a deep-JSON tool result
+    // whose assistant round is already complete.
+    agent.messages.push(Message::user("old prompt"));
+    agent.messages.push(Message {
+        role: "assistant".to_string(),
+        content: None,
+        tool_calls: Some(vec![ToolCall {
+            id: "call_deep".to_string(),
+            kind: "function".to_string(),
+            function: FunctionCall {
+                name: "mcp_tool".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }]),
+        tool_call_id: None,
+    });
+    agent.messages.push(Message::tool("call_deep", &deep));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "next prompt", &tx).await;
+    let events = drain_events(&mut rx);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::AssistantMessage(t) if t.contains("reframed"))),
+        "turn completes: {events:?}"
+    );
+    let sent = client.seen_requests().last().cloned();
+    let tool_msg = sent
+        .iter()
+        .flatten()
+        .find(|m| m.role == "tool")
+        .and_then(|m| m.content.as_deref())
+        .map(String::from);
+    let Some(content) = tool_msg else {
+        panic!("no reframed tool message in request");
+    };
+    assert!(
+        !content.starts_with('{'),
+        "tool content no longer parsed as raw JSON"
+    );
+    assert_eq!(
+        envelope_output(&content),
+        deep,
+        "envelope carries the original tool output"
+    );
+}
+
+fn envelope_output(text: &str) -> String {
+    let marker = "Envelope to keep provider payloads safe:\n";
+    let idx = match text.find(marker) {
+        Some(i) => i,
+        None => panic!("no envelope marker in {text:?}"),
+    };
+    let value: serde_json::Value = match serde_json::from_str(&text[idx + marker.len()..]) {
+        Ok(v) => v,
+        Err(e) => panic!("envelope is not valid JSON: {e}"),
+    };
+    match value.get("output").and_then(|v| v.as_str()) {
+        Some(s) => s.to_string(),
+        None => panic!("envelope has no output string"),
+    }
+}

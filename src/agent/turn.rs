@@ -23,6 +23,7 @@ use super::compaction::{
 };
 use super::loop_detector::{LoopAction, LoopDetector};
 use super::mode::ApprovalDecision;
+use super::pairing::reframe_deep_tool_json;
 use super::tools::{execute_tool_call, notify_finished_jobs, push_tool_message};
 use super::{Agent, AgentEvent, ExecutionMode};
 
@@ -89,6 +90,7 @@ pub async fn run_turn_inner<C: LlmClient>(
     }
     let user_msg = Message::user(user_input);
     let user_msg_tokens = estimate_message_tokens(&user_msg);
+    reframe_deep_tool_json(&mut agent.messages);
     agent.messages.push(user_msg);
     if agent.context_tokens == 0 {
         agent.context_tokens = estimate_messages_tokens(&agent.messages) + tool_tokens;
@@ -317,6 +319,21 @@ pub(super) async fn run_llm_round<C: LlmClient>(
                     continue;
                 }
                 let reason = format!("{err:#}");
+                let _ = events.send(AgentEvent::AssistantMessageDone);
+                let _ = events.send(AgentEvent::Error(reason.clone()));
+                return Err(TurnOutcome::Aborted(reason));
+            }
+            Err(err) if Agent::<C>::is_bad_request_error(&err) => {
+                // A 400 means the provider rejects this history, not the turn.
+                // Drop the trailing tool round (and the user message that
+                // opened it) so the next prompt resends a shorter history,
+                // and reframe any deep JSON still present as a backstop.
+                let dropped = agent.drop_tail_after_last_user_message();
+                reframe_deep_tool_json(&mut agent.messages);
+                agent.recount_context_tokens();
+                let reason = format!(
+                    "{err:#}\n\nDropped the last {dropped} history message(s) so the next prompt can proceed. Rephrase or retry the request."
+                );
                 let _ = events.send(AgentEvent::AssistantMessageDone);
                 let _ = events.send(AgentEvent::Error(reason.clone()));
                 return Err(TurnOutcome::Aborted(reason));
@@ -951,7 +968,7 @@ pub async fn run_turn<C: LlmClient>(
         agent.compact_conversation(events).await;
     }
     let max_turns = NonZeroUsize::new(agent.max_turns.unwrap_or(DEFAULT_MAX_TURNS));
-    if let TurnOutcome::Aborted(reason) = run_turn_inner(
+    let _ = run_turn_inner(
         agent,
         user_input,
         max_turns,
@@ -959,9 +976,6 @@ pub async fn run_turn<C: LlmClient>(
         CompactionMode::MidTurnInteractive { user_input },
         events,
     )
-    .await
-    {
-        let _ = events.send(AgentEvent::Error(reason));
-    }
+    .await;
     let _ = events.send(AgentEvent::TurnFinished);
 }

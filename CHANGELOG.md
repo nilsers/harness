@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Tool results whose JSON nests deeper than 32 levels are reframed into a string envelope before the next LLM request. Some providers (Google via LiteLLM) expand tool-message JSON into protobuf `Struct`s, where deep nesting trips their recursion limit and fails every request with `400 INVALID_ARGUMENT`, permanently bricking the session [a160eed] (tests green, `reframes_only_deep_json`, `reframe_is_idempotent`, `deep_tool_json_in_restored_history_is_reframed_on_next_turn`)
+- A provider `400` response now drops the trailing tool round and the user message that opened it, so the next prompt resends a shorter history instead of wedging the session; the error message names the dropped count [a160eed] (tests green, `bad_request_400_drops_poisoned_tail_and_recovers`)
+- Aborted turns log the error once instead of twice; `run_turn_inner` emits the `Error` event and `run_turn` no longer re-sends it [a160eed] (tests green, `bad_request_400_drops_poisoned_tail_and_recovers`)
+
 ## [1.20.0] – 2026-12-21
 
 ### Added

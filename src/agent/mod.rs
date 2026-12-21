@@ -241,6 +241,34 @@ impl<C: LlmClient> Agent<C> {
         self.context_tokens
     }
 
+    /// True when the provider rejected the request with a 400. A 400 means
+    /// the history itself is invalid for this provider, so retrying the
+    /// identical request (including after compaction) always fails again and
+    /// would wedge the session.
+    pub(super) fn is_bad_request_error(err: &anyhow::Error) -> bool {
+        let text = format!("{err:#}");
+        text.contains("API error (400") || text.contains("status: 400")
+    }
+
+    /// Drop history after the last user message so a history the provider
+    /// rejects (HTTP 400) cannot wedge the session. Returns the number of
+    /// messages removed.
+    pub(super) fn drop_tail_after_last_user_message(&mut self) -> usize {
+        let cut = self
+            .messages
+            .iter()
+            .rposition(|m| m.role == "user")
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let removed = self.messages.len().saturating_sub(cut);
+        self.messages.truncate(cut);
+        debug_log::log(
+            "agent.repair",
+            &format!("dropped {removed} message(s) after last user message (provider 400)"),
+        );
+        removed
+    }
+
     pub fn budgets_for_model(&self, model: &str) -> ModelBudgets {
         resolve_model_budgets(BudgetInputs {
             model,

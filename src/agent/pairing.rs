@@ -6,13 +6,45 @@ use crate::llm::Message;
 impl<C: crate::llm::LlmClient> super::Agent<C> {
     pub fn repair_dangling_tool_calls(&mut self) {
         repair_tool_pairing(&mut self.messages);
+        self.recount_context_tokens();
     }
+
+    pub(crate) fn recount_context_tokens(&mut self) {
+        self.context_tokens = super::compaction::estimate_messages_tokens(&self.messages);
+    }
+}
+
+/// Maximum JSON nesting depth this crate is willing to send in a tool result.
+/// Some providers (Google via LiteLLM) expand tool-message JSON into protobuf
+/// `Struct`s, where each JSON level costs several protobuf levels; deep
+/// nesting trips their recursion limit and fails the whole session with a
+/// permanent `400 INVALID_ARGUMENT`.
+pub(super) const MAX_TOOL_JSON_DEPTH: usize = 32;
+
+/// Maximum `{`/`[` nesting in `text`, counting every opener regardless of
+/// later closers, so unbalanced output (e.g. text around a JSON blob) still
+/// measures the JSON depth. Returns `None` when the text has no brackets.
+pub(super) fn json_depth(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut max = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '{' | '[' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            '}' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    (max > 0).then_some(max)
 }
 
 /// Replace orphaned `tool` messages (no matching `tool_call`) and append
 /// placeholder responses for `tool_call`s that never got one, keeping the
 /// history valid for OpenAI-compatible APIs.
 pub(super) fn repair_tool_pairing(messages: &mut Vec<Message>) {
+    reframe_deep_tool_json(messages);
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for msg in messages.iter() {
         if msg.role == "assistant" {
@@ -88,11 +120,59 @@ pub(super) fn repair_tool_pairing(messages: &mut Vec<Message>) {
     *messages = kept;
 }
 
+const REFRAME_PREFIX: &str = "Tool output was valid JSON nested deeper than ";
+
+/// Reframe tool results whose JSON nesting is deep enough to break providers
+/// that expand tool-message JSON into protobuf `Struct`s (see
+/// `MAX_TOOL_JSON_DEPTH`). Wrapping in an envelope string keeps the text
+/// byte-identical; only the framing changes. Already-reframed messages are
+/// unwrapped first, so the pass is idempotent.
+pub(super) fn reframe_deep_tool_json(messages: &mut [Message]) {
+    for msg in messages.iter_mut() {
+        if msg.role != "tool" {
+            continue;
+        }
+        let mut content = msg.content.take().unwrap_or_default();
+        let raw = unwrap_reframed_envelope(&content).unwrap_or(content.clone());
+        if json_depth(&raw).is_none_or(|d| d <= MAX_TOOL_JSON_DEPTH) {
+            msg.content = Some(raw);
+            continue;
+        }
+        debug_log::log(
+            "agent.repair",
+            &format!(
+                "reframed deep tool json id={:?} depth>{} bytes={}",
+                msg.tool_call_id,
+                MAX_TOOL_JSON_DEPTH,
+                raw.len()
+            ),
+        );
+        content = format!(
+            "{REFRAME_PREFIX}{MAX_TOOL_JSON_DEPTH} levels.\nEnvelope to keep provider payloads safe:\n{}",
+            serde_json::json!({"output": raw})
+        );
+        msg.content = Some(content);
+    }
+}
+
+/// If `text` carries the reframe envelope, return the original tool output.
+fn unwrap_reframed_envelope(text: &str) -> Option<String> {
+    let idx = text.find(REFRAME_PREFIX)?;
+    let envelope = text[idx + REFRAME_PREFIX.len()..]
+        .rsplit_once("\nEnvelope to keep provider payloads safe:\n")
+        .map(|(_, tail)| tail)?;
+    let value: serde_json::Value = serde_json::from_str(envelope).ok()?;
+    value
+        .get("output")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+}
+
 #[cfg(test)]
 mod pairing_tests {
     use super::*;
 
-    fn tool_call(id: &str) -> crate::llm::ToolCall {
+    pub(super) fn tool_call(id: &str) -> crate::llm::ToolCall {
         crate::llm::ToolCall {
             id: id.to_string(),
             kind: "function".to_string(),
@@ -103,7 +183,7 @@ mod pairing_tests {
         }
     }
 
-    fn assistant_with_calls(calls: Vec<crate::llm::ToolCall>) -> Message {
+    pub(super) fn assistant_with_calls(calls: Vec<crate::llm::ToolCall>) -> Message {
         Message {
             role: "assistant".to_string(),
             content: None,
@@ -124,7 +204,9 @@ mod pairing_tests {
     fn inserts_placeholder_for_missing_response() {
         let mut msgs = vec![
             Message::user("hi"),
-            assistant_with_calls(vec![tool_call("call_1")]),
+            super::pairing_tests::assistant_with_calls(vec![super::pairing_tests::tool_call(
+                "call_1",
+            )]),
         ];
         repair_tool_pairing(&mut msgs);
         assert_eq!(msgs.len(), 3);
@@ -136,7 +218,9 @@ mod pairing_tests {
     fn keeps_paired_history_untouched() {
         let mut msgs = vec![
             Message::user("hi"),
-            assistant_with_calls(vec![tool_call("call_1")]),
+            super::pairing_tests::assistant_with_calls(vec![super::pairing_tests::tool_call(
+                "call_1",
+            )]),
             Message::tool("call_1", "done"),
             Message {
                 role: "assistant".to_string(),
@@ -152,5 +236,97 @@ mod pairing_tests {
             assert_eq!(a.role, b.role);
             assert_eq!(a.content, b.content);
         }
+    }
+}
+
+#[cfg(test)]
+mod deep_json_tests {
+    use super::*;
+
+    fn nested_json(levels: usize) -> String {
+        let mut s = String::new();
+        for _ in 0..levels {
+            s.push('{');
+            s.push('"');
+            s.push('a');
+            s.push('"');
+            s.push(':');
+        }
+        s.push('1');
+        for _ in 0..levels {
+            s.push('}');
+        }
+        s
+    }
+
+    #[test]
+    fn depth_counts_nesting() {
+        assert_eq!(json_depth("plain text"), None);
+        assert_eq!(json_depth("[broken"), Some(1));
+        assert_eq!(json_depth(&nested_json(3)), Some(3));
+        assert_eq!(json_depth(&nested_json(36)), Some(36));
+    }
+
+    fn envelope_output(text: &str) -> String {
+        let marker = "Envelope to keep provider payloads safe:\n";
+        let idx = match text.find(marker) {
+            Some(i) => i,
+            None => panic!("no envelope marker"),
+        };
+        let value: serde_json::Value = match serde_json::from_str(&text[idx + marker.len()..]) {
+            Ok(v) => v,
+            Err(e) => panic!("envelope is not valid JSON: {e}"),
+        };
+        match value.get("output").and_then(|v| v.as_str()) {
+            Some(s) => s.to_string(),
+            None => panic!("envelope has no output string"),
+        }
+    }
+
+    fn content_of(msg: &Message) -> String {
+        match msg.content.as_deref() {
+            Some(s) => s.to_string(),
+            None => panic!("message has no content"),
+        }
+    }
+
+    #[test]
+    fn reframes_only_deep_json() {
+        let mut msgs = vec![
+            Message::user("hi"),
+            Message::tool("shallow", nested_json(10)),
+            Message::tool("deep", nested_json(36)),
+            Message::tool("text", "just output"),
+        ];
+        reframe_deep_tool_json(msgs.as_mut_slice());
+        assert_eq!(msgs[1].content.as_deref(), Some(&nested_json(10)[..]));
+        let deep = msgs[2].content.clone();
+        let deep = deep.as_deref().map(str::to_owned);
+        assert_eq!(deep.map(|d| envelope_output(&d)), Some(nested_json(36)));
+        assert_eq!(msgs[3].content.as_deref(), Some("just output"));
+    }
+
+    #[test]
+    fn reframe_is_idempotent() {
+        let mut msgs = vec![Message::tool("c1", nested_json(40))];
+        reframe_deep_tool_json(msgs.as_mut_slice());
+        let once = content_of(&msgs[0]);
+        reframe_deep_tool_json(msgs.as_mut_slice());
+        assert_eq!(content_of(&msgs[0]), once);
+        assert_eq!(envelope_output(&once), nested_json(40));
+    }
+
+    #[test]
+    fn repair_reframes_deep_json_and_keeps_pairing() {
+        let mut msgs = vec![
+            Message::user("hi"),
+            super::pairing_tests::assistant_with_calls(vec![super::pairing_tests::tool_call(
+                "call_1",
+            )]),
+            Message::tool("call_1", nested_json(40)),
+        ];
+        repair_tool_pairing(&mut msgs);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(envelope_output(&content_of(&msgs[2])), nested_json(40));
     }
 }
