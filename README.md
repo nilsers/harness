@@ -1,15 +1,15 @@
 # harness
 
-An interactive TUI (and headless `--goal`) AI coding agent written in Rust, equipped with two complementary tools—`bash` (files & processes) and `execute_code` (persistent stateful Python 3 REPL)—and an OpenAI-compatible streaming client (including local MLX/oMLX servers).
+An interactive TUI (and headless `--goal`) AI coding agent written in Rust, equipped with `bash` (files & processes), `execute_code` (persistent stateful Python 3 REPL), and `skill` (model-driven skill loading), plus an OpenAI-compatible streaming client (including local MLX/oMLX servers).
 
 ## Features
 
-- **Two-tool design**: `bash` for shell/file operations and `execute_code` for a persistent, stateful Python 3 REPL.
+- **Built-in tools**: `bash` for shell/file operations, `execute_code` for a persistent, stateful Python 3 REPL, and `skill` for loading advertised skills by exact ID.
 - **OpenAI-compatible & local MLX**: Streams from OpenAI-compatible endpoints or local MLX/oMLX servers (`--mlx`).
 - **Interactive TUI & headless mode**: Full `ratatui` terminal UI with markdown rendering, OSC 8 clickable links, sessions, themes, and headless `--goal` execution.
 - **Safety & Plan Mode**: High-risk command detection, read-only Plan Mode allowlist, sensitive env-var scrubbing, and bounded tool timeouts/output.
 - **Extensible components**: Project-local `.harness/components.json` and `.harness/bin/` commands with output filtering (`harness run`).
-- **Per-user and per-project skills**: Discover `<skill-dir>/SKILL.md` files with YAML frontmatter from `~/.harness/skills/`, `~/.agents/skills/`, `.harness/skills/`, and `.agents/skills/`. Invoke via `/skills` with an interactive modal picker, `/` filtering, `v`/`Space` detail preview, and `<skill>` XML injection into agent turns (zero system-prompt overhead).
+- **Per-user and per-project skills**: Discover `<skill-dir>/SKILL.md` files with YAML frontmatter from `~/.harness/skills/`, `~/.agents/skills/`, `.harness/skills/`, and `.agents/skills/`. Invoke via `/skills` with an interactive modal picker, `/` filtering, `v`/`Space` detail preview, and `<skill>` XML injection into agent turns. Eligible skills appear as ID/description metadata and load through the `skill` tool; set `disable-model-invocation: true` to keep a skill available only through explicit `/skills` invocation.
 - **MCP (Model Context Protocol) servers**: Connect local `stdio` and remote Streamable `HTTP` MCP servers from `~/.harness/mcp.json` and `.harness/mcp.json`, including OAuth 2.1 PKCE sign-in (`/mcp login <name>`, `harness mcp login <name>`) with `0600` credential storage in `~/.harness/mcp-auth.json`.
 - **Code intelligence**: Bundled zero-install Tree-sitter grammars (Rust, TypeScript, TSX, JavaScript, Python, Go, C, C++, Java, C#, Ruby, Bash) for outlines, symbol slices, repo maps, and syntax checks, with optional SCIP indexing for compiler-accurate `def`, `refs`, and `impls` queries.
 

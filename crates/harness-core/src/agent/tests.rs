@@ -3,7 +3,9 @@
 use super::goal::run_goal;
 use super::turn::run_turn;
 use std::collections::VecDeque;
+use std::fs;
 use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Result};
@@ -77,9 +79,10 @@ fn text_response(content: &str, total_tokens: u64) -> Result<ChatCompletionRespo
     })
 }
 
-fn bash_tool_response(
+fn tool_response(
     call_id: &str,
-    command: &str,
+    tool_name: &str,
+    arguments: serde_json::Value,
     total_tokens: u64,
 ) -> Result<ChatCompletionResponse> {
     Ok(ChatCompletionResponse {
@@ -91,8 +94,8 @@ fn bash_tool_response(
                     id: call_id.to_string(),
                     kind: "function".to_string(),
                     function: FunctionCall {
-                        name: "bash".to_string(),
-                        arguments: serde_json::json!({ "command": command }).to_string(),
+                        name: tool_name.to_string(),
+                        arguments: arguments.to_string(),
                     },
                 }]),
                 tool_call_id: None,
@@ -105,6 +108,62 @@ fn bash_tool_response(
             completion_tokens_details: None,
         }),
     })
+}
+
+fn bash_tool_response(
+    call_id: &str,
+    command: &str,
+    total_tokens: u64,
+) -> Result<ChatCompletionResponse> {
+    tool_response(
+        call_id,
+        "bash",
+        serde_json::json!({ "command": command }),
+        total_tokens,
+    )
+}
+
+fn skill_tool_response(
+    call_id: &str,
+    skill_id: &str,
+    total_tokens: u64,
+) -> Result<ChatCompletionResponse> {
+    tool_response(
+        call_id,
+        "skill",
+        serde_json::json!({ "skill_id": skill_id }),
+        total_tokens,
+    )
+}
+
+fn skill_test_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "harness_skill_tool_{label}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    assert!(fs::create_dir_all(dir.join(".harness/skills")).is_ok());
+    dir
+}
+
+fn write_skill(workdir: &Path, skill_id: &str, description: &str, body: &str, disabled: bool) {
+    let skill_dir = workdir.join(".harness/skills").join(skill_id);
+    assert!(fs::create_dir_all(&skill_dir).is_ok());
+    let disabled_line = if disabled {
+        "disable-model-invocation: true\n"
+    } else {
+        ""
+    };
+    assert!(fs::write(
+        skill_dir.join("SKILL.md"),
+        format!(
+            "---\nname: {skill_id}\ndescription: {description}\n{disabled_line}---\n\n{body}\n"
+        ),
+    )
+    .is_ok());
 }
 
 fn test_config() -> Config {
@@ -121,6 +180,142 @@ fn drain_events(rx: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent>
         out.push(ev);
     }
     out
+}
+
+#[tokio::test]
+async fn skill_tool_loads_advertised_skill_in_plan_mode() {
+    let dir = skill_test_dir("load");
+    write_skill(
+        &dir,
+        "docs",
+        "Use for documentation work",
+        "Read docs before editing.",
+        false,
+    );
+    write_skill(
+        &dir,
+        "manual",
+        "Manual only",
+        "Do not load automatically.",
+        true,
+    );
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        skill_tool_response("call_skill", "docs", 300),
+        text_response("Loaded the documentation skill.", 100),
+    ]));
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    let mode = SharedExecutionMode::new(ExecutionMode::Plan);
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+    let system = client.seen_requests();
+    assert!(system.is_empty());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Load the docs skill", &tx).await;
+    let events = drain_events(&mut rx);
+
+    let result = events.iter().find_map(|event| match event {
+        AgentEvent::ToolResult {
+            kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::Skill),
+            output,
+            ..
+        } => Some(output.clone()),
+        _ => None,
+    });
+    let Some(result) = result else {
+        panic!("expected skill tool result");
+    };
+    assert_eq!(
+        result.exit_code,
+        Some(0),
+        "stdout={} stderr={}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(result.stdout.contains("<skill name=\"docs\""));
+    assert!(result.stdout.contains("Read docs before editing."));
+    assert!(!result.stdout.contains("Do not load automatically."));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::RequestApproval { .. } | AgentEvent::ToolBlockedInPlanMode { .. }
+    )));
+
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 2);
+    let prompt = requests[0][0].content.as_deref().unwrap_or("");
+    assert!(prompt.contains("ID: docs"));
+    assert!(prompt.contains("Use for documentation work"));
+    assert!(!prompt.contains("ID: manual"));
+    assert!(!prompt.contains("Read docs before editing."));
+    let Some(tool_message) = requests.get(1).and_then(|messages| {
+        messages
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("call_skill"))
+    }) else {
+        panic!("skill result sent to model");
+    };
+    assert!(tool_message
+        .content
+        .as_deref()
+        .unwrap_or("")
+        .contains("Plan Mode (read-only):"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
+    let dir = skill_test_dir("reject");
+    write_skill(&dir, "Docs", "Documentation", "Read the docs.", false);
+    write_skill(&dir, "manual", "Manual only", "Manual body.", true);
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        skill_tool_response("call_disabled", "manual", 300),
+        skill_tool_response("call_unknown", "missing", 300),
+        skill_tool_response("call_case", "Docs", 300),
+        text_response("Rejected all invalid skill IDs.", 100),
+    ]));
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mut agent = Agent::new(client, &cfg, mode);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Try invalid skill IDs", &tx).await;
+    let events = drain_events(&mut rx);
+    let errors: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolResult { kind, output, .. }
+                if matches!(
+                    kind,
+                    crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::Skill)
+                ) && output.exit_code == Some(1) =>
+            {
+                Some(output.stderr.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 3);
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.contains("unknown, disabled, or not advertised")),
+        "errors={errors:?}"
+    );
+    assert!(agent
+        .messages()
+        .iter()
+        .filter(|message| message.role == "tool")
+        .all(|message| message
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("unknown, disabled, or not advertised")));
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

@@ -212,11 +212,40 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                 .execute(payload, timeout, max_output_bytes)
                 .await
         }
+        ToolKind::Skill => {
+            let output = match agent.skills.get_for_model(payload) {
+                Some(skill) => ToolOutput {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    stdout: truncate_output(
+                        &skill.format_invocation_prompt(None),
+                        max_output_bytes,
+                    ),
+                    stderr: String::new(),
+                },
+                None => ToolOutput {
+                    exit_code: Some(1),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: format!(
+                        "Error: skill '{payload}' is unknown, disabled, or not advertised. Use an exact ID from the available-skills list."
+                    ),
+                },
+            };
+            Ok(output)
+        }
     };
     match output {
         Ok(tool_output) => {
             let failed = tool_output.timed_out || tool_output.exit_code != Some(0);
-            let (formatted, summary) = if has_filter {
+            let (formatted, summary) = if kind == ToolKind::Skill {
+                let text = if failed {
+                    tool_output.stderr.clone()
+                } else {
+                    tool_output.stdout.clone()
+                };
+                (text, None)
+            } else if has_filter {
                 let filtered = agent
                     .components
                     .filter_command_output(payload, &tool_output, max_output_bytes, &agent.workdir)

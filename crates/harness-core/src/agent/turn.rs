@@ -15,7 +15,7 @@ use crate::hooks::HookEvent;
 use crate::llm::{LlmClient, Message, StreamChunk};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
-use crate::tool::{jobs, BashArgs, ExecuteCodeArgs, ToolKind, ToolRoute};
+use crate::tool::{jobs, BashArgs, ExecuteCodeArgs, SkillArgs, ToolKind, ToolRoute};
 
 use super::compaction::{
     estimate_message_tokens, estimate_messages_tokens, estimate_tools_tokens,
@@ -618,6 +618,9 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                     .map(|a| (a.code, a.timeout_secs, false, None))
                     .map_err(|e| format!("Failed to parse execute_code arguments: {e}"))
             }
+            ToolKind::Skill => serde_json::from_str::<SkillArgs>(&call.function.arguments)
+                .map(|a| (a.skill_id, None, false, None))
+                .map_err(|e| format!("Failed to parse skill arguments: {e}")),
         };
 
         let (payload, timeout_opt, background, job_timeout_opt) = match parsed {

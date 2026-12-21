@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Skill frontmatter supports `disable-model-invocation: true`; disabled skills stay available through explicit `/skills` but are omitted from model metadata and cannot be loaded through the new `skill` tool. Eligible skills load by exact ID through `skill`, with read-only Plan Mode access [4d0996b] (tests green, `skill_tool_loads_advertised_skill_in_plan_mode`, `skill_tool_rejects_disabled_unknown_and_non_exact_ids`, `model_prompt_filters_disabled_and_lookup_requires_exact_id`, `./scripts/check.sh` all stages passed)
 - Failed SCIP indexer runs save the indexer's full stdout/stderr to a sibling error log (`rust.scip.error.log` beside `rust.scip`, or beside the `--out` path); the report text and `--json` (`errorLog`) point at it, and a fresh success removes a stale log [4bcb0ed] (tests green, `failing_mock_cleans_tmp_and_keeps_cached_index`, `builtin_mock_indexer_writes_valid_cache_index_atomically`)
 
 ## [1.20.1] – 2026-12-21

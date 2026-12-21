@@ -51,6 +51,7 @@ pub(in crate::ui) fn render_approval_modal(
     let action_desc = match kind {
         ToolRoute::Builtin(ToolKind::Bash) => "execute a bash command",
         ToolRoute::Builtin(ToolKind::ExecuteCode) => "execute Python code",
+        ToolRoute::Builtin(ToolKind::Skill) => "load a skill",
         ToolRoute::Mcp { .. } => "call an MCP tool",
     };
     let mut lines = Vec::new();
@@ -84,6 +85,7 @@ pub(in crate::ui) fn render_approval_modal(
         let prefix = match kind {
             ToolRoute::Builtin(ToolKind::Bash) => "  $ ",
             ToolRoute::Builtin(ToolKind::ExecuteCode) => "  ",
+            ToolRoute::Builtin(ToolKind::Skill) => "  ",
             ToolRoute::Mcp { .. } => "  ",
         };
         lines.push(Line::from(Span::styled(

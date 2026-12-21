@@ -51,6 +51,7 @@ pub struct SkillSpec {
     pub scope: SkillScope,
     pub origin: SkillOrigin,
     pub resource_dirs: Vec<String>,
+    pub disable_model_invocation: bool,
 }
 
 impl SkillSpec {
@@ -137,11 +138,38 @@ impl SkillRegistry {
             .find(|s| s.name.to_lowercase() == lower)
     }
 
+    pub fn get_for_model(&self, skill_id: &str) -> Option<&SkillSpec> {
+        self.skills
+            .get(skill_id)
+            .filter(|skill| skill.name == skill_id && is_model_invokable(skill))
+    }
+
+    pub fn model_prompt(&self) -> String {
+        let skills: Vec<String> = self
+            .skills
+            .values()
+            .filter(|skill| is_model_invokable(skill))
+            .map(|skill| format!("- ID: {} — {}", skill.name, skill.description))
+            .collect();
+        if skills.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\n\n## Available skills\nUse the `skill` tool with an exact ID to load a skill. \
+             Only load a skill when its description matches the task.\n{}",
+            skills.join("\n")
+        )
+    }
+
     pub fn into_vec(self) -> Vec<SkillSpec> {
         let mut list: Vec<SkillSpec> = self.skills.into_values().collect();
         list.sort_by(|a, b| a.scope.cmp(&b.scope).then_with(|| a.name.cmp(&b.name)));
         list
     }
+}
+
+fn is_model_invokable(skill: &SkillSpec) -> bool {
+    !skill.disable_model_invocation && !skill.description.trim().is_empty()
 }
 
 fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
@@ -231,21 +259,22 @@ fn discover_skills_in_dir(
             })
             .collect();
 
-        let (name, description, body) = parse_skill_markdown(&content, file_name.as_str());
+        let (frontmatter, body) = parse_skill_markdown(&content, file_name.as_str());
 
-        if name.is_empty() {
+        if frontmatter.name.is_empty() {
             continue;
         }
 
         let spec = SkillSpec {
-            name,
-            description,
+            name: frontmatter.name,
+            description: frontmatter.description,
             body,
             skill_md_path,
             base_dir: base_dir.to_path_buf(),
             scope,
             origin,
             resource_dirs,
+            disable_model_invocation: frontmatter.disable_model_invocation,
         };
 
         skills.insert(spec.name.clone(), spec);

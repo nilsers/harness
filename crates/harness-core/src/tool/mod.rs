@@ -47,6 +47,7 @@ pub(crate) fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
 
 pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";
+pub const SKILL_TOOL_NAME: &str = "skill";
 pub const MAX_TIMEOUT_SECS: u64 = 300;
 pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 
@@ -78,6 +79,7 @@ pub fn next_spill_log_path(label: &str) -> Option<PathBuf> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolKind {
     Bash,
+    Skill,
     #[default]
     ExecuteCode,
 }
@@ -187,6 +189,7 @@ impl ToolKind {
     pub fn name(self) -> &'static str {
         match self {
             ToolKind::Bash => BASH_TOOL_NAME,
+            ToolKind::Skill => SKILL_TOOL_NAME,
             ToolKind::ExecuteCode => PYTHON_TOOL_NAME,
         }
     }
@@ -194,6 +197,7 @@ impl ToolKind {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             BASH_TOOL_NAME => Some(ToolKind::Bash),
+            SKILL_TOOL_NAME => Some(ToolKind::Skill),
             PYTHON_TOOL_NAME => Some(ToolKind::ExecuteCode),
             _ => None,
         }
@@ -218,6 +222,11 @@ pub struct ExecuteCodeArgs {
     pub code: String,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SkillArgs {
+    pub skill_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,7 +273,11 @@ impl ToolOutput {
 }
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    vec![bash_tool_definition(), execute_code_tool_definition()]
+    vec![
+        bash_tool_definition(),
+        execute_code_tool_definition(),
+        skill_tool_definition(),
+    ]
 }
 
 pub fn bash_tool_definition() -> ToolDefinition {
@@ -332,6 +345,30 @@ pub fn execute_code_tool_definition() -> ToolDefinition {
                     }
                 },
                 "required": ["code"]
+            }),
+        },
+    }
+}
+
+pub fn skill_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        kind: "function".to_string(),
+        function: FunctionDefinition {
+            name: SKILL_TOOL_NAME.to_string(),
+            description: "Load a skill by its exact ID from the available-skills list. \
+                          Returns the skill instructions and resource paths. Use when a task \
+                          matches a skill description. Skills marked disable-model-invocation \
+                          are not advertised; use the explicit /skills command for those."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "skill_id": {
+                        "type": "string",
+                        "description": "The exact skill ID from the available-skills list."
+                    }
+                },
+                "required": ["skill_id"]
             }),
         },
     }

@@ -90,13 +90,15 @@ fn truncates_large_output_preserving_head_and_tail() {
 }
 
 #[test]
-fn tool_definitions_expose_bash_and_execute_code() {
+fn tool_definitions_expose_bash_execute_code_and_skill() {
     let defs = tool_definitions();
-    assert_eq!(defs.len(), 2);
+    assert_eq!(defs.len(), 3);
     assert_eq!(defs[0].function.name, "bash");
     assert_eq!(defs[0].function.parameters["required"][0], "command");
     assert_eq!(defs[1].function.name, "execute_code");
     assert_eq!(defs[1].function.parameters["required"][0], "code");
+    assert_eq!(defs[2].function.name, "skill");
+    assert_eq!(defs[2].function.parameters["required"][0], "skill_id");
 }
 
 #[tokio::test]

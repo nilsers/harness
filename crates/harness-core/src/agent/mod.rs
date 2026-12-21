@@ -25,6 +25,7 @@ use crate::model_limits::{
     parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ModelBudgets,
     MIN_CONTEXT_WINDOW,
 };
+use crate::skills::SkillRegistry;
 use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolRoute};
 use compaction::{estimate_tools_tokens, CompactionMode};
 use progress::ProgressTracker;
@@ -63,6 +64,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) snapshot: Arc<RwLock<Arc<Vec<Message>>>>,
     pub(super) last_summary: Option<String>,
     pub(super) jobs: JobRegistry,
+    pub(super) skills: SkillRegistry,
     pub(super) mcp: Arc<McpManager>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
     pub(super) warned_tool_schema_budget: bool,
@@ -78,10 +80,17 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub fn new(client: Arc<C>, config: &Config, mode: SharedExecutionMode) -> Self {
-        let system_prompt =
-            append_progress_section(config.resolved_system_prompt(), config.progress_updates);
-        let messages = vec![Message::system(system_prompt.clone())];
         let workdir = config.resolved_workdir();
+        let skills = SkillRegistry::load(&workdir);
+        let system_prompt = append_progress_section(
+            format!(
+                "{}{}",
+                config.resolved_system_prompt(),
+                skills.model_prompt()
+            ),
+            config.progress_updates,
+        );
+        let messages = vec![Message::system(system_prompt.clone())];
         let workdir = workdir.canonicalize().unwrap_or(workdir);
         let components = ComponentRegistry::load(&workdir);
         let model = client
@@ -132,6 +141,7 @@ impl<C: LlmClient> Agent<C> {
             snapshot: Arc::new(RwLock::new(Arc::new(Vec::new()))),
             last_summary: None,
             jobs: JobRegistry::new(),
+            skills,
             mcp: Arc::new(McpManager::empty()),
             current_tool_definitions: tool_definitions(),
             warned_tool_schema_budget: false,

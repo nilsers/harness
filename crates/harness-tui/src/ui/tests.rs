@@ -1663,6 +1663,7 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
         resource_dirs: Vec::new(),
         skill_md_path: std::path::PathBuf::from("/tmp/SKILL.md"),
         base_dir: std::path::PathBuf::from("/tmp"),
+        disable_model_invocation: false,
     };
     let mut sel = crate::tui::SkillSelection::new(vec![skill]);
     sel.view = crate::tui::SkillModalView::Detail { scroll: 0 };

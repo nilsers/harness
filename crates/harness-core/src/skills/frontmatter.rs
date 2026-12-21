@@ -1,5 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+/// Parsed YAML frontmatter from a SKILL.md file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SkillFrontmatter {
+    pub name: String,
+    pub description: String,
+    pub disable_model_invocation: bool,
+}
+
 /// Pure-Rust, UTF-8-safe YAML frontmatter parser for SKILL.md files.
 ///
 /// Handles `name:` and `description:` as plain unquoted strings, single-quoted
@@ -8,18 +16,22 @@
 /// multi-line continuations. Ignores unknown keys and nested maps/lists.
 /// Parse YAML frontmatter from a SKILL.md document.
 ///
-/// Returns `(name, description, body)` where:
-/// - `name` is the frontmatter `name` field (normalized, falls back to folder name)
-/// - `description` is the frontmatter `description` field or first meaningful body line
-/// - `body` is the markdown content after the closing `---`
-pub fn parse_skill_markdown(content: &str, folder_name: &str) -> (String, String, String) {
+/// Returns the parsed frontmatter and the markdown content after the closing `---`.
+pub fn parse_skill_markdown(content: &str, folder_name: &str) -> (SkillFrontmatter, String) {
     let content = content.trim_start_matches('\u{feff}');
 
     if !content.starts_with("---") {
         let trimmed = content.trim();
         let fallback_name = normalize_name(folder_name);
         let desc = first_body_description(trimmed);
-        return (fallback_name, desc, trimmed.to_string());
+        return (
+            SkillFrontmatter {
+                name: fallback_name,
+                description: desc,
+                disable_model_invocation: false,
+            },
+            trimmed.to_string(),
+        );
     }
 
     let rest = &content[3..];
@@ -27,33 +39,37 @@ pub fn parse_skill_markdown(content: &str, folder_name: &str) -> (String, String
         let trimmed = content.trim();
         let fallback_name = normalize_name(folder_name);
         let desc = first_body_description(trimmed);
-        return (fallback_name, desc, trimmed.to_string());
+        return (
+            SkillFrontmatter {
+                name: fallback_name,
+                description: desc,
+                disable_model_invocation: false,
+            },
+            trimmed.to_string(),
+        );
     };
 
     let fm_block = &rest[..end_idx];
     let body = rest[end_idx + 4..].trim().to_string();
 
-    let mut name = String::new();
-    let mut description = String::new();
+    let mut frontmatter = SkillFrontmatter::default();
 
-    parse_frontmatter_block(fm_block, &mut name, &mut description);
+    parse_frontmatter_block(fm_block, &mut frontmatter);
 
-    let name = if name.is_empty() {
-        normalize_name(folder_name)
+    if frontmatter.name.is_empty() {
+        frontmatter.name = normalize_name(folder_name);
     } else {
-        normalize_name(&name)
-    };
+        frontmatter.name = normalize_name(&frontmatter.name);
+    }
 
-    let description = if description.is_empty() {
-        first_body_description(&body)
-    } else {
-        description
-    };
+    if frontmatter.description.is_empty() {
+        frontmatter.description = first_body_description(&body);
+    }
 
-    (name, description, body)
+    (frontmatter, body)
 }
 
-fn parse_frontmatter_block(block: &str, name: &mut String, description: &mut String) {
+fn parse_frontmatter_block(block: &str, frontmatter: &mut SkillFrontmatter) {
     let lines = block.lines();
     let mut current_key: Option<String> = None;
     let mut current_value: String = String::new();
@@ -61,15 +77,16 @@ fn parse_frontmatter_block(block: &str, name: &mut String, description: &mut Str
     let mut block_scalar_content = String::new();
     let mut block_scalar_strip_newline = false;
 
-    let flush_value =
-        |key: &str, value: &mut String, name: &mut String, description: &mut String| {
-            let value = value.trim();
-            if key.eq_ignore_ascii_case("name") && name.is_empty() {
-                *name = value.to_string();
-            } else if key.eq_ignore_ascii_case("description") && description.is_empty() {
-                *description = value.to_string();
-            }
-        };
+    let flush_value = |key: &str, value: &mut String, frontmatter: &mut SkillFrontmatter| {
+        let value = value.trim();
+        if key.eq_ignore_ascii_case("name") && frontmatter.name.is_empty() {
+            frontmatter.name = value.to_string();
+        } else if key.eq_ignore_ascii_case("description") && frontmatter.description.is_empty() {
+            frontmatter.description = value.to_string();
+        } else if key.eq_ignore_ascii_case("disable-model-invocation") {
+            frontmatter.disable_model_invocation = value.eq_ignore_ascii_case("true");
+        }
+    };
 
     for line in lines {
         if in_block_scalar {
@@ -93,8 +110,7 @@ fn parse_frontmatter_block(block: &str, name: &mut String, description: &mut Str
             flush_value(
                 current_key.as_deref().unwrap_or(""),
                 &mut block_scalar_content,
-                name,
-                description,
+                frontmatter,
             );
             current_key = None;
             current_value.clear();
@@ -115,7 +131,7 @@ fn parse_frontmatter_block(block: &str, name: &mut String, description: &mut Str
 
             if line.starts_with(|c: char| !c.is_whitespace()) {
                 if let Some(ref key) = current_key {
-                    flush_value(key, &mut current_value, name, description);
+                    flush_value(key, &mut current_value, frontmatter);
                 }
                 current_value.clear();
 
@@ -153,7 +169,7 @@ fn parse_frontmatter_block(block: &str, name: &mut String, description: &mut Str
     }
 
     if let Some(ref key) = current_key {
-        flush_value(key, &mut current_value, name, description);
+        flush_value(key, &mut current_value, frontmatter);
     }
 }
 
@@ -237,10 +253,11 @@ mod tests {
 
     #[test]
     fn no_frontmatter_returns_folder_name() {
-        let (name, desc, body) = parse_skill_markdown("Just markdown content", "my-skill");
-        assert_eq!(name, "my-skill");
+        let (frontmatter, body) = parse_skill_markdown("Just markdown content", "my-skill");
+        assert_eq!(frontmatter.name, "my-skill");
         assert_eq!(body, "Just markdown content");
-        assert_eq!(desc, "Just markdown content");
+        assert_eq!(frontmatter.description, "Just markdown content");
+        assert!(!frontmatter.disable_model_invocation);
     }
 
     #[test]
@@ -254,9 +271,9 @@ description: Does cool things
 
 This is the body.
 "#;
-        let (name, desc, body) = parse_skill_markdown(input, "fallback");
-        assert_eq!(name, "my-cool-skill");
-        assert_eq!(desc, "Does cool things");
+        let (frontmatter, body) = parse_skill_markdown(input, "fallback");
+        assert_eq!(frontmatter.name, "my-cool-skill");
+        assert_eq!(frontmatter.description, "Does cool things");
         assert!(body.contains("This is the body."));
     }
 
@@ -269,9 +286,9 @@ description: "A skill with \"quotes\" inside"
 
 Body here.
 "#;
-        let (name, desc, _) = parse_skill_markdown(input, "fallback");
-        assert_eq!(name, "quoted-skill");
-        assert_eq!(desc, "A skill with \"quotes\" inside");
+        let (frontmatter, _) = parse_skill_markdown(input, "fallback");
+        assert_eq!(frontmatter.name, "quoted-skill");
+        assert_eq!(frontmatter.description, "A skill with \"quotes\" inside");
     }
 
     #[test]
@@ -283,9 +300,9 @@ description: 'A skill with ''single'' quotes'
 
 Body.
 "#;
-        let (name, desc, _) = parse_skill_markdown(input, "fallback");
-        assert_eq!(name, "single-quoted");
-        assert_eq!(desc, "A skill with 'single' quotes");
+        let (frontmatter, _) = parse_skill_markdown(input, "fallback");
+        assert_eq!(frontmatter.name, "single-quoted");
+        assert_eq!(frontmatter.description, "A skill with 'single' quotes");
     }
 
     #[test]
@@ -296,9 +313,12 @@ name: No Desc Skill
 
 This is the first real line of the body.
 "#;
-        let (name, desc, _) = parse_skill_markdown(input, "fallback");
-        assert_eq!(name, "no-desc-skill");
-        assert_eq!(desc, "This is the first real line of the body.");
+        let (frontmatter, _) = parse_skill_markdown(input, "fallback");
+        assert_eq!(frontmatter.name, "no-desc-skill");
+        assert_eq!(
+            frontmatter.description,
+            "This is the first real line of the body."
+        );
     }
 
     #[test]
@@ -313,16 +333,16 @@ name: Skip Headings
 
 Actual description line.
 "#;
-        let (_, desc, _) = parse_skill_markdown(input, "fallback");
-        assert_eq!(desc, "Actual description line.");
+        let (frontmatter, _) = parse_skill_markdown(input, "fallback");
+        assert_eq!(frontmatter.description, "Actual description line.");
     }
 
     #[test]
     fn handles_utf8_bom() {
         let input = "\u{feff}---\nname: BOM Skill\ndescription: Has BOM\n---\n\nBody.";
-        let (name, desc, _) = parse_skill_markdown(input, "fallback");
-        assert_eq!(name, "bom-skill");
-        assert_eq!(desc, "Has BOM");
+        let (frontmatter, _) = parse_skill_markdown(input, "fallback");
+        assert_eq!(frontmatter.name, "bom-skill");
+        assert_eq!(frontmatter.description, "Has BOM");
     }
 
     #[test]
@@ -333,12 +353,30 @@ description: "Short"
 ---
 
 "#;
-        let (_, desc, _body) = parse_skill_markdown(input, "fallback");
-        assert_eq!(desc, "Short");
+        let (frontmatter, _) = parse_skill_markdown(input, "fallback");
+        assert_eq!(frontmatter.description, "Short");
         let multi_byte = "Hello \u{00e9}\u{00e9}\u{00e9} world";
         let truncated = truncate_to_char_boundary(multi_byte, 10);
         assert!(truncated.len() <= 10);
         assert!(truncated.is_char_boundary(truncated.len()));
+    }
+
+    #[test]
+    fn parses_disable_model_invocation() {
+        let input = r#"---
+name: Manual Skill
+description: Run only when requested
+disable-model-invocation: true
+---
+
+Body.
+"#;
+        let (frontmatter, _) = parse_skill_markdown(input, "fallback");
+        assert!(frontmatter.disable_model_invocation);
+
+        let input = input.replace("true", "false");
+        let (frontmatter, _) = parse_skill_markdown(&input, "fallback");
+        assert!(!frontmatter.disable_model_invocation);
     }
 
     #[test]

@@ -345,3 +345,15 @@ fn keeps_analyzable_python_shell_calls_safe() {
         );
     }
 }
+
+#[test]
+fn allows_skill_loading_in_plan_mode() {
+    assert_eq!(
+        classify_command_risk(ToolKind::Skill, r#"{"skill_id":"docs"}"#, wd()),
+        CommandRisk::Safe
+    );
+    assert_eq!(
+        classify_plan_mode_command(ToolKind::Skill, r#"{"skill_id":"docs"}"#),
+        PlanModeDecision::AllowReadOnly
+    );
+}
