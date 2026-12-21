@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The crate is split into a workspace: `harness-core` (frontend-free agent runtime: LLM clients, tools, sessions, headless drivers) and `harness-tui` (ratatui frontend plus the `harness` binary), so other frontends can link the core; `scripts/check-rules.sh` now enforces the boundary on `crates/harness-core` and semver-checks excludes the new unpublished `harness-tui` [TODOHASH] (tests green, `./scripts/check.sh` all stages passed)
+- The crate is split into a workspace: `harness-core` (frontend-free agent runtime: LLM clients, tools, sessions, headless drivers) and `harness-tui` (ratatui frontend plus the `harness` binary), so other frontends can link the core; `scripts/check-rules.sh` now enforces the boundary on `crates/harness-core` and semver-checks excludes the new unpublished `harness-tui` [4ac655f] (tests green, `./scripts/check.sh` all stages passed)
 
 ### Added
 
