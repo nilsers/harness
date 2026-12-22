@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "harness-code"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "harness-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "harness-tui"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
