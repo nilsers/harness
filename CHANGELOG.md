@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Add `McpManager::inventory()` and `McpManager::reconnect_server()`, tracking secret-redacted transport metadata, config source, protocol version, tools with original names and descriptions, resources, prompts, stderr tail, and disabled or `HARNESS_MCP`-filtered servers [#59f7722] (`mcp::inventory::tests`, `mcp::config::tests::load_with_skipped_reports_disabled_and_env_filtered_entries`, `mcp::tests::inventory_exposes_redacted_transport_tools_and_skipped_servers`)
+- Add `harness mcp list [<server>] [--tools] [--json]`, CLI `awaiting-trust` and skipped-server visibility, and CLI-specific login/trust hints [#59f7722] (`config::tests::parses_mcp_list_flags_and_server_filter`, `headless::cli::tests::mcp_list_subcommand_handles_json_and_missing_server`)
+- Open an interactive `/mcp` modal in the TUI with `/` filtering, scrollable server/tool/resource/prompt/stderr inspection, and `l`/`t`/`r`/`R` actions for login/logout, trust/untrust, reconnect, and refresh; add `/mcp inspect <name>` and `/mcp reconnect <name>` [#59f7722] (`ui::tests::renders_mcp_selection_modal_list_and_detail`, `tui::tests::mcp_slash_commands_open_modal_navigate_filter_and_list`)
+
+### Changed
+
+- Compact default `/mcp list` and `harness mcp list` output to a single summary header plus per-server status, transport, source, and counts, and colorize MCP status badges in TUI transcript rendering [#59f7722] (`ui::tests::renders_colorized_mcp_list_transcript_item`, `./scripts/check.sh` all stages passed)
+
 ## [2.0.0] – 2026-12-22
 
 ### Changed
