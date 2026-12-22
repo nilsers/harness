@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Anchor conversation token accounting to API `Usage` (with explicit fallback when omitted), spill inline tool outputs over `4 KiB` to disk at return time, apply zero-LLM observation masking at compaction boundaries, freeze the `messages[0]` system prompt prefix across turns, and move progress nudges and Plan Mode reminders to trailing ephemeral context [#5ed4559] (`agent::tests::usage_anchor_survives_turn_start_repair_and_falls_back_when_usage_omitted`, `agent::tests::inline_tool_output_offloads_oversized_result_at_return_time`, `agent::tests::boundary_observation_masking_skips_llm_summarization`, `agent::tests::ephemeral_progress_nudge_rides_outbound_request_without_mutating_messages`, `agent::tests::plan_mode_keeps_system_prompt_prefix_immutable`, `evals/tasks/run.py --mock-server`, `evals/tasks/run.py --runs 3`)
+- Serve `h.code.*`, `h.mcp.*`, `h.skills.*`, and `h.tasks.*` inside `execute_code` over a `0600` Unix socket IPC server, omit MCP tool JSON schemas from default LLM requests unless `--eager-mcp` is set, and add opt-in `--consolidate-tools` schema folding [#5ed4559] (`agent::tests::python_ipc_bridge_handles_code_and_lazy_mcp_discovery`, `agent::tests::mcp_schemas_omitted_unless_eager_mcp_enabled`, `agent::tests::consolidate_tools_folds_tasks_and_skill_schemas_from_tools_list`, `evals/scip/run.py`)
+- Store session history as an append-only `SessionLog` domain log with an incremental `OpenAiProjectionCache`, automatic read-only upgrade for legacy session JSON files, and provider-boundary payload sanitization in `llm::sanitize` [#5ed4559] (`domain_log::tests`, `session::tests::legacy_session_file_upgrades_to_domain_log_and_projects_transcript`, `agent::tests::deep_tool_json_in_restored_history_is_reframed_on_next_turn`)
+- Split code intelligence into the standalone `crates/harness-code` workspace crate, move `upgrade` from `harness-core` into `crates/harness-tui`, and remove `ui -> crate::tui` imports (`UI_TUI_BUDGET=0`) [#5ed4559] (`harness-code` tests, `check-rules.sh`, `cargo clippy --all-targets -- -D warnings`, `./scripts/check.sh`)
+
+### Breaking Changes
+
+- Replace `SharedExecutionMode`, `Agent::messages_snapshot`, and `Agent::repair_dangling_tool_calls` with `ExecutionMode` watch channels, `AgentActor`, `AgentHandle`, and cooperative `CancelToken` cancellation across core and TUI; move `harness_core::code` into `harness-code` (re-exported as `harness_core::code`) and move `harness_core::upgrade` into `harness_tui::upgrade` [#5ed4559] (`agent::tests::cooperative_cancellation_closes_in_flight_tool_calls_without_dangling`, `tui::tests::double_esc_cancels_running_turn`, `tui::tests`, `ui::tests`, `./scripts/check.sh`)
+
 ## [1.28.0] – 2026-12-22
 
 ### Added
