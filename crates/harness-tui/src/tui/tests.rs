@@ -1587,6 +1587,7 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
         prefs.reasoning_effort_pref_for("gpt-5"),
         Some(Some(harness_core::config::ReasoningEffort::Low))
     );
+    assert_eq!(prefs.model.as_deref(), Some("gpt-4o"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

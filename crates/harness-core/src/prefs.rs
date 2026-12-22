@@ -20,6 +20,8 @@ pub enum NotifyMode {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub models_by_base_url: BTreeMap<String, String>,
     #[serde(default)]
@@ -53,6 +55,14 @@ impl UserPrefs {
     pub fn set_model(&mut self, base_url: &str, model: String) {
         let key = normalize_base_url(base_url).to_string();
         self.models_by_base_url.insert(key, model);
+    }
+
+    pub fn set_current_model(&mut self, model: &str) {
+        let key = model.trim();
+        if key.is_empty() {
+            return;
+        }
+        self.model = Some(key.to_string());
     }
 
     pub fn reasoning_effort_pref_for(&self, model: &str) -> Option<Option<ReasoningEffort>> {
@@ -151,6 +161,7 @@ mod tests {
         assert_eq!(initial, UserPrefs::default());
 
         let mut prefs = initial;
+        prefs.set_current_model("qwen3-coder");
         prefs.set_model("http://localhost:8000/v1/", "qwen3-coder".to_string());
         prefs.set_model("https://api.openai.com/v1", "gpt-4o".to_string());
         prefs.reasoning_effort = Some(ReasoningEffort::High);
@@ -184,6 +195,7 @@ mod tests {
         updated.set_context_window("qwen3-coder", Some(65_536));
         store.save(&updated).unwrap();
         let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.model.as_deref(), Some("qwen3-coder"));
         assert_eq!(reloaded.reasoning_effort, None);
         assert_eq!(
             reloaded.reasoning_effort_pref_for("qwen3-coder"),

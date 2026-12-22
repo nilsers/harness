@@ -467,6 +467,7 @@ impl App {
             return;
         };
         let mut prefs = store.load().unwrap_or_default();
+        prefs.set_current_model(model);
         if !self.base_url.is_empty() {
             prefs.set_model(&self.base_url, model.to_string());
         }

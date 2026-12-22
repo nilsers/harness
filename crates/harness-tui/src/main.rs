@@ -293,7 +293,11 @@ async fn main() -> Result<()> {
     let mut discovered_entries: Vec<ModelEntry> = Vec::new();
     let model = match config.explicit_model() {
         Some(m) => m,
-        None => match saved_prefs.model_for(&base_url) {
+        None => match saved_prefs
+            .model
+            .as_deref()
+            .or_else(|| saved_prefs.model_for(&base_url))
+        {
             Some(saved) => saved.to_string(),
             None if config.mlx => {
                 let (first, entries) =
