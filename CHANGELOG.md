@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Multimodal image support across LLM requests, MCP tool results, `execute_code` (`h.attach_image`), CLI `--image`, and TUI (`Ctrl+V` clipboard/Finder paste, `/image` and `/paste`, composer attachment chip bar, and transcript badges), backed by content-addressed storage (`~/.harness/attachments/`), `2000×2000` / `4.5 MiB` resizing with coordinate-scale hints, tile-based vision token estimation, compaction image stripping, debug-log base64 redaction, and actionable vision-unsupported model errors [#78833b0] (tests green, `image::tests`, `llm::tests::multimodal_message_serializes_parts_without_empty_text_and_redacts_debug_log`, `agent::tests::run_turn_with_images_hydrates_attachments_and_compaction_strips_images`, `agent::tests::python_attach_image_batches_image_into_trailing_user_message`, `agent::tests::vision_unsupported_error_strips_images_and_surfaces_actionable_message`, `ui::tests::renders_attachment_chip_bar_and_multimodal_transcript_badges`, `tui::tests::image_slash_commands_backspace_and_dropped_paste_work`, `./scripts/check.sh` all stages passed)
+
 ## [1.27.0] – 2026-12-22
 
 ### Added
