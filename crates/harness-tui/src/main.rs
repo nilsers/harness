@@ -389,6 +389,26 @@ async fn main() -> Result<()> {
         agent.set_cumulative_tokens(session.usage.total_tokens);
     }
 
+    let mut initial_images = Vec::new();
+    if !config.images.is_empty() {
+        let store = harness_core::image::AttachmentStore::global()?;
+        for path in &config.images {
+            match store.ingest_file(path, &workdir) {
+                Ok(att) => initial_images.push(att),
+                Err(err) => {
+                    if config.goal.is_some() {
+                        eprintln!("Failed to load --image '{}': {err:#}", path.display());
+                        std::process::exit(2);
+                    }
+                    startup_warnings.push(format!(
+                        "Failed to load --image '{}': {err:#}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+
     if let Some(objective) = config.goal.clone() {
         for w in &startup_warnings {
             eprintln!("[warning] {w}");
@@ -401,6 +421,7 @@ async fn main() -> Result<()> {
             agent,
             harness_core::headless::HeadlessGoalConfig {
                 objective: &objective,
+                initial_images,
                 verify_code: config.verify.as_deref(),
                 max_iterations: config.max_goal_iterations_limit(),
                 compact_tokens: goal_compact_tokens,
@@ -461,6 +482,7 @@ async fn main() -> Result<()> {
             scip_auto_index: config.scip_auto,
             scip_auto_interval: config.scip_auto_interval,
             tasks_enabled,
+            initial_images,
         },
     )
     .await?;

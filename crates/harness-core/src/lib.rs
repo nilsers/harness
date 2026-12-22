@@ -13,6 +13,7 @@ pub mod headless;
 pub mod herdr;
 pub mod hooks;
 pub mod icons;
+pub mod image;
 pub mod llm;
 pub mod mcp;
 pub mod model_limits;

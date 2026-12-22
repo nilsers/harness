@@ -9,9 +9,9 @@ use harness_core::agent::{Agent, AgentEvent};
 use harness_core::llm::LlmClient;
 
 use super::super::clipboard::CopyTarget;
-use super::super::state::{AgentStatus, App, ScrollState, ToastLevel, VimMode};
+use super::super::state::{AgentStatus, App, QueuedPrompt, ScrollState, ToastLevel, VimMode};
 use super::modals::latest_collapsible_item;
-use super::{dispatch_user_prompt, dispatch_user_shell, refresh_mention};
+use super::{attach_from_clipboard, dispatch_user_prompt, dispatch_user_shell, refresh_mention};
 use harness_core::session::TranscriptItem;
 
 pub(super) async fn handle_main_key<C: LlmClient + 'static>(
@@ -27,14 +27,25 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
         }
         KeyCode::Enter => {
             let input = std::mem::take(&mut app.input);
+            let images = std::mem::take(&mut app.pending_images);
             app.history_draft = None;
-            if input.trim().is_empty() {
+            if input.trim().is_empty() && images.is_empty() {
                 app.cursor = 0;
                 return;
             }
             app.cursor = 0;
             app.slash_selected = 0;
             if let Some(rest) = input.trim().strip_prefix('!') {
+                if !images.is_empty() {
+                    app.pending_images = images;
+                    app.show_toast(
+                        "Images cannot be attached to !shell commands",
+                        ToastLevel::Warning,
+                    );
+                    app.input = input;
+                    app.cursor = app.input.chars().count();
+                    return;
+                }
                 let command = rest.trim().to_string();
                 if command.is_empty() {
                     return;
@@ -57,10 +68,13 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
                 return;
             }
             if active_task.is_some() || !matches!(app.status, AgentStatus::Idle) {
-                app.queued_messages.push_back(input);
+                app.queued_messages.push_back(QueuedPrompt {
+                    text: input,
+                    images,
+                });
                 return;
             }
-            dispatch_user_prompt(app, input, agent, event_tx, active_task);
+            dispatch_user_prompt(app, input, images, agent, event_tx, active_task);
         }
         KeyCode::Esc if app.vim_mode == Some(VimMode::Insert) => {
             app.vim_mode = Some(VimMode::Normal);
@@ -69,8 +83,9 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
             app.last_esc_at = None;
             if app.input.is_empty() {
                 if let Some(queued) = app.queued_messages.pop_back() {
-                    app.cursor = queued.chars().count();
-                    app.input = queued;
+                    app.cursor = queued.text.chars().count();
+                    app.input = queued.text;
+                    app.pending_images = queued.images;
                 }
             }
         }
@@ -137,6 +152,9 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
                 app.copy_output(CopyTarget::All);
             }
         }
+        KeyCode::Char('v') if key.modifiers == KeyModifiers::CONTROL => {
+            attach_from_clipboard(app);
+        }
         KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
             app.delete_word_back();
         }
@@ -159,7 +177,13 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
             app.insert_char(c);
         }
         KeyCode::Backspace => {
-            app.backspace();
+            if app.input.is_empty() && !app.pending_images.is_empty() {
+                if let Some(removed) = app.pending_images.pop() {
+                    app.show_toast(format!("Removed {}", removed.label), ToastLevel::Info);
+                }
+            } else {
+                app.backspace();
+            }
         }
         KeyCode::Delete => {
             app.delete_char();

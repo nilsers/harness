@@ -12,8 +12,8 @@ use crate::debug_log;
 
 use super::sse::SseAccumulator;
 use super::types::{
-    ChatCompletionRequest, ChatCompletionResponse, Message, ModelEntry, ModelsResponse,
-    StreamChunk, StreamOptions, ToolDefinition,
+    ChatCompletionRequest, ChatCompletionResponse, ContentPart, Message, MessageContent,
+    ModelEntry, ModelsResponse, StreamChunk, StreamOptions, ToolDefinition,
 };
 use super::LlmClient;
 
@@ -243,7 +243,7 @@ impl LlmClient for OpenAiClient {
 
         let started = Instant::now();
         if debug_log::is_enabled() {
-            let json_body = serde_json::to_string_pretty(&payload).unwrap_or_default();
+            let json_body = redact_request_json_for_debug(&payload);
             debug_log::log_block(
                 "llm.request",
                 &format!(
@@ -303,7 +303,7 @@ impl LlmClient for OpenAiClient {
 
         let started = Instant::now();
         if debug_log::is_enabled() {
-            let json_body = serde_json::to_string_pretty(&payload).unwrap_or_default();
+            let json_body = redact_request_json_for_debug(&payload);
             debug_log::log_block(
                 "llm.request",
                 &format!(
@@ -356,13 +356,10 @@ impl LlmClient for OpenAiClient {
             );
             let parsed: ChatCompletionResponse = serde_json::from_str(&body)
                 .with_context(|| format!("Failed to parse ChatCompletionResponse: {body}"))?;
-            if let Some(text) = parsed
-                .choices
-                .first()
-                .and_then(|c| c.message.content.as_ref())
-            {
+            if let Some(choice) = parsed.choices.first() {
+                let text = choice.message.text_lossy();
                 if !text.is_empty() {
-                    let _ = chunks.send(StreamChunk::TextDelta(text.clone()));
+                    let _ = chunks.send(StreamChunk::TextDelta(text.into_owned()));
                 }
             }
             return Ok(parsed);
@@ -419,4 +416,39 @@ impl LlmClient for OpenAiClient {
         }
         Ok(assembled)
     }
+}
+
+pub(crate) fn redact_request_json_for_debug(payload: &ChatCompletionRequest<'_>) -> String {
+    if !payload.messages.iter().any(Message::has_images) {
+        return serde_json::to_string_pretty(payload).unwrap_or_default();
+    }
+    let redacted_messages: Vec<Message> = payload
+        .messages
+        .iter()
+        .map(|msg| {
+            let mut cloned = msg.clone();
+            if let Some(MessageContent::Parts(parts)) = &mut cloned.content {
+                for part in parts {
+                    if let ContentPart::ImageUrl { image_url } = part {
+                        if let Some((prefix, b64)) = image_url.url.split_once(";base64,") {
+                            if prefix.starts_with("data:image/") {
+                                image_url.url =
+                                    format!("{prefix};base64,<redacted {} chars>", b64.len());
+                            }
+                        }
+                    }
+                }
+            }
+            cloned
+        })
+        .collect();
+    let redacted = ChatCompletionRequest {
+        model: payload.model.clone(),
+        messages: &redacted_messages,
+        tools: payload.tools,
+        stream: payload.stream,
+        stream_options: payload.stream_options.clone(),
+        reasoning_effort: payload.reasoning_effort,
+    };
+    serde_json::to_string_pretty(&redacted).unwrap_or_default()
 }

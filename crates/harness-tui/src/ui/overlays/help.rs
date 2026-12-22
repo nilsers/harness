@@ -37,6 +37,7 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "Run a local shell command; output is injected into context",
             ),
             ("Ctrl+J / Shift+Enter", "Insert newline in input"),
+            ("Ctrl+V", "Paste image or Finder file from clipboard"),
             ("/", "Browse slash commands (Tab completes)"),
             (
                 "@",

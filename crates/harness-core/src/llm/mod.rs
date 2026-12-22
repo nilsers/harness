@@ -16,9 +16,9 @@ pub use client::OpenAiClient;
 #[cfg(test)]
 pub use sse::SseAccumulator;
 pub use types::{
-    ChatCompletionRequest, ChatCompletionResponse, Choice, CompletionTokensDetails, FunctionCall,
-    FunctionDefinition, Message, ModelEntry, ModelsResponse, StreamChunk, ToolCall, ToolDefinition,
-    Usage,
+    ChatCompletionRequest, ChatCompletionResponse, Choice, CompletionTokensDetails, ContentPart,
+    FunctionCall, FunctionDefinition, ImageDetail, ImageUrl, Message, MessageContent, ModelEntry,
+    ModelsResponse, StreamChunk, ToolCall, ToolDefinition, Usage,
 };
 
 #[async_trait]
@@ -56,13 +56,10 @@ pub trait LlmClient: Send + Sync {
         chunks: mpsc::UnboundedSender<StreamChunk>,
     ) -> Result<ChatCompletionResponse> {
         let resp = self.chat_completion(messages, tools).await?;
-        if let Some(text) = resp
-            .choices
-            .first()
-            .and_then(|c| c.message.content.as_ref())
-        {
+        if let Some(choice) = resp.choices.first() {
+            let text = choice.message.text_lossy();
             if !text.is_empty() {
-                let _ = chunks.send(StreamChunk::TextDelta(text.clone()));
+                let _ = chunks.send(StreamChunk::TextDelta(text.into_owned()));
             }
         }
         Ok(resp)

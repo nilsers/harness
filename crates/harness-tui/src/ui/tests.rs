@@ -6,7 +6,7 @@ use ratatui::Terminal;
 use tokio::sync::oneshot;
 
 use crate::theme::{Palette, Theme};
-use crate::tui::state::ActiveGoal;
+use crate::tui::state::{ActiveGoal, QueuedPrompt};
 use crate::tui::{
     handle_agent_event_for_test, AgentStatus, App, ModelSelection, MouseSelection, PendingApproval,
     ScrollState, TranscriptItem, VimMode,
@@ -187,6 +187,7 @@ fn renders_idle_transcript_and_tool_output() {
         },
         summary: None,
         duration_ms: None,
+        images: Vec::new(),
     });
     app.transcript
         .push(TranscriptItem::Assistant("Printed hi.".to_string()));
@@ -483,6 +484,7 @@ fn uses_only_terminal_theme_colors() {
         },
         summary: None,
         duration_ms: None,
+        images: Vec::new(),
     });
     app.selection = Some(MouseSelection {
         anchor: (2, 3),
@@ -725,6 +727,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
         },
         summary: None,
         duration_ms: Some(1_500),
+        images: Vec::new(),
     });
 
     let backend = TestBackend::new(90, 40);
@@ -764,7 +767,7 @@ fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
     app.compact_tokens = 80_000;
     app.total_tokens = 75_000;
     app.queued_messages
-        .push_back("follow up prompt".to_string());
+        .push_back(QueuedPrompt::text("follow up prompt"));
     app.transcript.clear();
     for i in 0..12 {
         app.transcript
@@ -1418,6 +1421,7 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
             "[cargo-test] PASS: 104 passed, 0 failed, 0 ignored (1 suite(s))".to_string(),
         ),
         duration_ms: Some(5_000),
+        images: Vec::new(),
     });
 
     let backend = TestBackend::new(90, 20);
@@ -1480,6 +1484,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
         },
         summary: None,
         duration_ms: Some(120),
+        images: Vec::new(),
     });
 
     let palette = Palette::dark();
@@ -1563,6 +1568,7 @@ fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
         },
         summary: None,
         duration_ms: Some(15),
+        images: Vec::new(),
     });
 
     let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
@@ -1815,6 +1821,7 @@ fn transcript_row_map_attributes_visible_rows_to_tool_items() {
         },
         summary: None,
         duration_ms: None,
+        images: Vec::new(),
     });
 
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
@@ -2378,4 +2385,59 @@ fn tasks_bar_truncates_narrow_utf8_titles_without_panic() {
         let rendered = draw_to_string(&mut term, &mut app, &Palette::ansi());
         assert!(rendered.contains("TASKS 0/1"));
     }
+}
+
+#[test]
+fn renders_attachment_chip_bar_and_multimodal_transcript_badges() {
+    use harness_core::image::{ImageAttachment, ImageFormat};
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let img = ImageAttachment {
+        id: "deadbeef".to_string(),
+        format: ImageFormat::Png,
+        width: Some(1280),
+        height: Some(800),
+        byte_len: 145_408,
+        label: "shot.png".to_string(),
+        resize_note: None,
+    };
+    app.pending_images.push(img.clone());
+    app.transcript.push(TranscriptItem::UserWithImages {
+        text: "Check this layout".to_string(),
+        images: vec![img.clone()],
+    });
+    app.transcript.push(TranscriptItem::ToolResult {
+        kind: ToolRoute::Mcp {
+            wire_name: "mcp_pw_shot".to_string(),
+            server: "pw".to_string(),
+            tool: "shot".to_string(),
+        },
+        command: "{}".to_string(),
+        output: ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "(see attached image)".to_string(),
+            stderr: String::new(),
+        },
+        summary: None,
+        duration_ms: None,
+        images: vec![img],
+    });
+
+    let mut term = match make_terminal(90, 20) {
+        Some(t) => t,
+        None => panic!("terminal"),
+    };
+    let rendered = draw_to_string(&mut term, &mut app, &Palette::ansi());
+    assert!(rendered.contains("IMAGES"));
+    assert!(rendered.contains("shot.png (1280×800 · 142 KiB)"));
+    assert!(rendered.contains("Check this layout"));
+    assert!(rendered.contains("[image 1] shot.png"));
+    assert!(rendered.contains("[image] shot.png"));
 }

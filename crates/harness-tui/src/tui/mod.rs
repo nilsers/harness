@@ -47,7 +47,7 @@ use harness_core::tasks::TaskStore;
 
 use events::{
     dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event,
-    maybe_generate_session_title, ActiveTask,
+    maybe_generate_session_title, try_attach_dropped_image_paste, ActiveTask,
 };
 
 #[cfg(test)]
@@ -88,6 +88,7 @@ pub struct TuiOptions {
     /// Periodic freshness re-check interval in seconds; 0 disables.
     pub scip_auto_interval: u64,
     pub tasks_enabled: bool,
+    pub initial_images: Vec<harness_core::image::ImageAttachment>,
 }
 
 struct TerminalGuard {
@@ -206,6 +207,9 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
     }
     if let Some(first) = opts.startup_warnings.first() {
         app.show_toast(first.clone(), ToastLevel::Warning);
+    }
+    for img in opts.initial_images {
+        let _ = app.attach_image(img);
     }
 
     let agent = Arc::new(Mutex::new(agent));
@@ -336,7 +340,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                             if app.search.active {
                                 app.search.query.push_str(&single);
                                 app.search.current_match = 0;
-                            } else {
+                            } else if !try_attach_dropped_image_paste(&mut app, &text) {
                                 app.insert_str(&text);
                             }
                             needs_redraw = true;
@@ -424,7 +428,8 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                         if let Some(next_prompt) = app.queued_messages.pop_front() {
                             dispatch_user_prompt(
                                 &mut app,
-                                next_prompt,
+                                next_prompt.text,
+                                next_prompt.images,
                                 &agent,
                                 &event_tx,
                                 &mut active_task,

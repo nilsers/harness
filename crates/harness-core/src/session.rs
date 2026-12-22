@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::image::ImageAttachment;
 use crate::llm::{Message, Usage};
 use crate::tool::{ToolOutput, ToolRoute};
 
@@ -15,6 +16,10 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TranscriptItem {
     User(String),
+    UserWithImages {
+        text: String,
+        images: Vec<ImageAttachment>,
+    },
     Assistant(String),
     Reasoning {
         text: String,
@@ -30,6 +35,8 @@ pub enum TranscriptItem {
         summary: Option<String>,
         #[serde(default)]
         duration_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageAttachment>,
     },
     ToolDeclined {
         #[serde(default)]
@@ -121,6 +128,25 @@ impl Session {
             if !trimmed.is_empty() {
                 let mut title: String = trimmed.chars().take(60).collect();
                 if trimmed.chars().count() > 60 {
+                    title.push('…');
+                }
+                self.title = title;
+                self.title_source = TitleSource::Prompt;
+            }
+        }
+    }
+
+    pub fn set_title_from_prompt_or_images_if_default(
+        &mut self,
+        prompt: &str,
+        images: &[ImageAttachment],
+    ) {
+        self.set_title_from_prompt_if_default(prompt);
+        if self.title == Self::DEFAULT_TITLE {
+            if let Some(first) = images.first() {
+                let label = format!("[Image] {}", first.label);
+                let mut title: String = label.chars().take(60).collect();
+                if label.chars().count() > 60 {
                     title.push('…');
                 }
                 self.title = title;

@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::goal::GoalOutcome;
 use crate::llm::{
     ChatCompletionResponse, Choice, CompletionTokensDetails, FunctionCall, LlmClient, Message,
-    ToolCall, ToolDefinition, Usage,
+    MessageContent, ToolCall, ToolDefinition, Usage,
 };
 use crate::model_limits::ContextWindowSource;
 
@@ -63,12 +63,7 @@ impl LlmClient for MockLlmClient {
 fn text_response(content: &str, total_tokens: u64) -> Result<ChatCompletionResponse> {
     Ok(ChatCompletionResponse {
         choices: vec![Choice {
-            message: Message {
-                role: "assistant".to_string(),
-                content: Some(content.to_string()),
-                tool_calls: None,
-                tool_call_id: None,
-            },
+            message: Message::assistant(content),
         }],
         usage: Some(Usage {
             prompt_tokens: total_tokens.saturating_sub(10),
@@ -243,7 +238,7 @@ async fn skill_tool_loads_advertised_skill_in_plan_mode() {
 
     let requests = client.seen_requests();
     assert_eq!(requests.len(), 2);
-    let prompt = requests[0][0].content.as_deref().unwrap_or("");
+    let prompt = requests[0][0].text().unwrap_or("");
     assert!(prompt.contains("ID: docs"));
     assert!(prompt.contains("Use for documentation work"));
     assert!(!prompt.contains("ID: manual"));
@@ -256,8 +251,7 @@ async fn skill_tool_loads_advertised_skill_in_plan_mode() {
         panic!("skill result sent to model");
     };
     assert!(tool_message
-        .content
-        .as_deref()
+        .text()
         .unwrap_or("")
         .contains("Plan Mode (read-only):"));
 
@@ -307,8 +301,7 @@ async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
         .iter()
         .filter(|message| message.role == "tool")
         .all(|message| message
-            .content
-            .as_deref()
+            .text()
             .unwrap_or("")
             .contains("unknown, disabled, or not advertised")));
 
@@ -353,7 +346,7 @@ async fn mid_turn_proactive_compaction_resumes_work() {
     let seen = client.seen_requests();
     assert_eq!(seen.len(), 3);
     assert_eq!(seen[2][0].role, "system");
-    let resume_prompt = seen[2][1].content.as_deref().unwrap_or("");
+    let resume_prompt = seen[2][1].text().unwrap_or("");
     assert!(resume_prompt.contains("Do multi-step work"));
     assert!(resume_prompt.contains("Completed step 1"));
     assert!(
@@ -576,7 +569,7 @@ async fn goal_mode_mid_turn_compaction_preserves_objective_and_completes() {
 
     let seen = client.seen_requests();
     assert_eq!(seen.len(), 3);
-    let resumed_prompt = seen[2][1].content.as_deref().unwrap_or("");
+    let resumed_prompt = seen[2][1].text().unwrap_or("");
     assert!(resumed_prompt.contains("Build widget"));
     assert!(resumed_prompt.contains("Progress Checkpoint"));
 }
@@ -884,12 +877,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
         },
         Message::tool("call_2", "done"),
         Message::tool("call_9", "orphan"),
-        Message {
-            role: "assistant".to_string(),
-            content: Some("all done".to_string()),
-            tool_calls: None,
-            tool_call_id: None,
-        },
+        Message::assistant("all done"),
     ]);
 
     let tool_msgs: Vec<_> = agent
@@ -905,7 +893,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
     assert!(tool_msgs
         .iter()
         .any(|m| m.tool_call_id.as_deref() == Some("call_1")
-            && m.content.as_deref().unwrap().contains("cancelled")));
+            && m.text().unwrap().contains("cancelled")));
     assert!(tool_msgs
         .iter()
         .any(|m| m.tool_call_id.as_deref() == Some("call_2")));
@@ -977,12 +965,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
             tool_call_id: None,
         },
         Message::tool("old_call", &big),
-        Message {
-            role: "assistant".to_string(),
-            content: Some("Earlier progress note.".to_string()),
-            tool_calls: None,
-            tool_call_id: None,
-        },
+        Message::assistant("Earlier progress note."),
         Message::user("Continue"),
     ]);
     agent.recompute_context_tokens();
@@ -991,7 +974,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
         .messages()
         .iter()
         .find(|m| m.tool_call_id.as_deref() == Some("old_call"))
-        .and_then(|m| m.content.as_deref())
+        .and_then(Message::text)
         .map(|c| c.len())
         .unwrap_or(0);
     assert!(
@@ -1023,12 +1006,11 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
         .iter()
         .find(|m| {
             m.role == "tool"
-                && m.content
-                    .as_deref()
+                && m.text()
                     .is_some_and(|c| c.contains("aged tool output offloaded"))
         })
         .expect("aged tool message offloaded");
-    let content = aged.content.as_deref().unwrap();
+    let content = aged.text().unwrap();
     assert!(content.contains("aged tool output offloaded"));
     assert!(content.contains("harness-logs"));
     assert!(content.len() < 1_500);
@@ -1090,7 +1072,7 @@ async fn rolling_summary_survives_repeated_compactions() {
         .iter()
         .skip(1)
         .find(|m| m.role == "user")
-        .and_then(|m| m.content.as_deref())
+        .and_then(Message::text)
         .unwrap_or_default();
     assert!(
         prior.contains("Summary one: built the widget."),
@@ -1103,11 +1085,8 @@ async fn rolling_summary_survives_repeated_compactions() {
 
     let seen_before = client.seen_requests();
     let summary_req = seen_before.iter().find(|req| {
-        req.iter().any(|m| {
-            m.content
-                .as_deref()
-                .is_some_and(|c| c.contains("Prior Summary"))
-        })
+        req.iter()
+            .any(|m| m.text().is_some_and(|c| c.contains("Prior Summary")))
     });
     assert!(
         summary_req.is_some(),
@@ -1338,7 +1317,7 @@ for line in sys.stdin:
         .messages()
         .iter()
         .find(|m| m.tool_call_id.as_deref() == Some("call_ro"))
-        .and_then(|m| m.content.as_deref())
+        .and_then(Message::text)
         .expect("call_ro tool response");
     assert!(ro_msg.starts_with("Plan Mode (read-only):\n"));
     assert!(ro_msg.contains("truncated"));
@@ -1528,10 +1507,9 @@ async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
         "summary request must start with the system message for prefix caching"
     );
     assert!(
-        conversation.iter().any(|m| m.role == "tool"
-            && m.content
-                .as_deref()
-                .is_some_and(|c| c.contains(&"y".repeat(100)))),
+        conversation
+            .iter()
+            .any(|m| m.role == "tool" && m.text().is_some_and(|c| c.contains(&"y".repeat(100)))),
         "summary request must keep the full conversation prefix"
     );
 }
@@ -1584,7 +1562,7 @@ fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
     agent.inject_user_context("$ echo hi\nexit_code: 0\n--- stdout ---\nhi\n".to_string());
     let last = agent.messages().last().unwrap();
     assert_eq!(last.role, "user");
-    assert!(last.content.as_deref().unwrap().contains("$ echo hi"));
+    assert!(last.text().unwrap().contains("$ echo hi"));
     assert!(agent.context_tokens() > 0);
     let snap = agent.messages_snapshot();
     let guard = snap.read().unwrap();
@@ -1727,7 +1705,7 @@ async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
         .iter()
         .flatten()
         .find(|m| m.role == "tool")
-        .and_then(|m| m.content.as_deref())
+        .and_then(Message::text)
         .map(String::from);
     let Some(content) = tool_msg else {
         panic!("no reframed tool message in request");
@@ -1987,7 +1965,7 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
         .iter()
         .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("old_task_call"));
     assert_eq!(
-        old_tool.and_then(|m| m.content.as_deref()),
+        old_tool.and_then(Message::text),
         Some("[superseded task update]")
     );
 
@@ -1997,7 +1975,7 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
         .iter()
         .skip(1)
         .find(|m| m.role == "user")
-        .and_then(|m| m.content.as_deref())
+        .and_then(Message::text)
         .unwrap_or("");
     assert!(
         summary_user.contains("#2 Second"),
@@ -2045,12 +2023,10 @@ async fn compaction_cooldown_prevents_loop_on_4k_window_and_context_pressure_hin
     );
 
     // Verify context-pressure hint was appended on the tasks tool response when context_tokens >= 85% of compact_tokens
-    let pressure_msg = agent.messages.iter().find(|m| {
-        m.role == "tool"
-            && m.content
-                .as_deref()
-                .is_some_and(|c| c.contains("of window used"))
-    });
+    let pressure_msg = agent
+        .messages
+        .iter()
+        .find(|m| m.role == "tool" && m.text().is_some_and(|c| c.contains("of window used")));
     assert!(
         pressure_msg.is_some(),
         "expected context-pressure hint in tool message: {:?}",
@@ -2198,4 +2174,157 @@ fn tool_inventory_matches_tool_definitions_and_prompt_when_enabled() {
             "missing {name} in system prompt"
         );
     }
+}
+
+fn make_test_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    use std::io::Cursor;
+    let img: ::image::ImageBuffer<::image::Rgba<u8>, Vec<u8>> =
+        ::image::ImageBuffer::from_fn(width, height, |_, _| ::image::Rgba([20, 40, 60, 255]));
+    let mut buf = Vec::new();
+    ::image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut Cursor::new(&mut buf), ::image::ImageFormat::Png)
+        .unwrap_or_else(|e| panic!("encode png: {e}"));
+    buf
+}
+
+#[tokio::test]
+async fn run_turn_with_images_hydrates_attachments_and_compaction_strips_images() {
+    let dir = skill_test_dir("img_turn_compact");
+    let store = crate::image::AttachmentStore::in_dir(dir.join("attachments"));
+    let att = store
+        .ingest_bytes(&make_test_png_bytes(64, 64), "screen.png")
+        .unwrap_or_else(|e| panic!("ingest: {e}"));
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        text_response("I see a dark solid square.", 200),
+        text_response("Summary: user shared screen.png.", 80),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(
+        client.clone(),
+        &cfg,
+        SharedExecutionMode::new(ExecutionMode::Auto),
+    )
+    .with_attachment_store(store);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    super::run_turn_with_images(&mut agent, "What is this?", std::slice::from_ref(&att), &tx).await;
+    let _ = drain_events(&mut rx);
+
+    let reqs = client.seen_requests();
+    assert_eq!(reqs.len(), 1);
+    let hydrated_user = &reqs[0][1];
+    match &hydrated_user.content {
+        Some(MessageContent::Parts(parts)) => {
+            assert!(parts.iter().any(|p| matches!(
+                p,
+                crate::llm::ContentPart::ImageUrl { image_url }
+                    if image_url.url.starts_with("data:image/png;base64,")
+            )));
+        }
+        other => panic!("expected hydrated Parts, got {other:?}"),
+    }
+
+    // Stored message in history keeps attachment URI rather than raw base64.
+    match &agent.messages()[1].content {
+        Some(MessageContent::Parts(parts)) => {
+            assert!(parts.iter().any(|p| matches!(
+                p,
+                crate::llm::ContentPart::ImageUrl { image_url }
+                    if image_url.url.starts_with("harness-attachment://")
+            )));
+        }
+        other => panic!("expected attachment URI in history, got {other:?}"),
+    }
+
+    // Compaction strips images before calling summarizer.
+    agent.messages.push(Message::user("recent 1"));
+    agent.messages.push(Message::user("recent 2"));
+    assert!(agent.compact_conversation(&tx).await);
+    let reqs = client.seen_requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(
+        reqs[1].iter().all(|m| !m.has_images()),
+        "summarizer request must strip image parts"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn python_attach_image_batches_image_into_trailing_user_message() {
+    let dir = skill_test_dir("py_attach_img");
+    let img_path = dir.join("plot.png");
+    fs::write(&img_path, make_test_png_bytes(32, 32)).unwrap_or_else(|e| panic!("write png: {e}"));
+    let store = crate::image::AttachmentStore::in_dir(dir.join("attachments"));
+
+    let py_code = format!("print(h.attach_image({:?}))", img_path.to_string_lossy());
+    let client = Arc::new(MockLlmClient::new(vec![
+        tool_response(
+            "call_py_img",
+            "execute_code",
+            serde_json::json!({ "code": py_code }),
+            200,
+        ),
+        text_response("Looked at plot.png.", 250),
+    ]));
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(
+        client.clone(),
+        &cfg,
+        SharedExecutionMode::new(ExecutionMode::Auto),
+    )
+    .with_attachment_store(store);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Inspect the plot", &tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::ToolResult { images, .. } if images.len() == 1 && images[0].label == "plot.png"
+    )));
+
+    let reqs = client.seen_requests();
+    assert_eq!(reqs.len(), 2);
+    let roles: Vec<&str> = reqs[1].iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(roles, vec!["system", "user", "assistant", "tool", "user"]);
+    assert!(reqs[1][4].has_images());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn vision_unsupported_error_strips_images_and_surfaces_actionable_message() {
+    let dir = skill_test_dir("vision_unsupported");
+    let store = crate::image::AttachmentStore::in_dir(dir.join("attachments"));
+    let att = store
+        .ingest_bytes(&make_test_png_bytes(16, 16), "shot.png")
+        .unwrap_or_else(|e| panic!("ingest: {e}"));
+
+    let client = Arc::new(MockLlmClient::new(vec![Err(anyhow!(
+        "API error (400 Bad Request): This model does not support image inputs"
+    ))]));
+    let mut cfg = test_config();
+    cfg.model = Some("deepseek-chat".to_string());
+    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto))
+        .with_attachment_store(store);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    super::run_turn_with_images(&mut agent, "What is this?", &[att], &tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::Error(msg) if msg.contains("does not appear to support image inputs") && msg.contains("/model")
+    )));
+    assert!(
+        agent.messages().iter().all(|m| !m.has_images()),
+        "images must be stripped from history after model rejects vision"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

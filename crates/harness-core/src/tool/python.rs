@@ -79,6 +79,13 @@ struct WorkerReply {
     stdout_spill_path: Option<String>,
     #[serde(default)]
     stderr_spill_path: Option<String>,
+    #[serde(default)]
+    attached_images: Vec<String>,
+}
+
+pub struct PythonExecOutcome {
+    pub output: ToolOutput,
+    pub attached_images: Vec<PathBuf>,
 }
 
 /// Preloaded `harness` (`h`) Python API, embedded at compile time.
@@ -236,6 +243,8 @@ for _raw in sys.stdin:
     _max_spill = _req.get("max_spill_bytes", 10485760)
     _out = _BoundedStream(_limit, _spill_dir, "python-stdout", _max_spill)
     _err = _BoundedStream(_limit, _spill_dir, "python-stderr", _max_spill)
+    if _h is not None and hasattr(_h, "_attached_images"):
+        _h._attached_images.clear()
     _exit_code = 0
     try:
         with contextlib.redirect_stdout(_out), contextlib.redirect_stderr(_err):
@@ -253,12 +262,17 @@ for _raw in sys.stdin:
         _exit_code = 1
     _out.close_spill()
     _err.close_spill()
+    _attached = []
+    if _h is not None and hasattr(_h, "_attached_images"):
+        _attached = list(_h._attached_images)
+        _h._attached_images.clear()
     _resp = json.dumps({
         "exit_code": _exit_code,
         "stdout": _out.getvalue(),
         "stderr": _err.getvalue(),
         "stdout_spill_path": _out._spill_path,
         "stderr_spill_path": _err._spill_path,
+        "attached_images": _attached,
     })
     _real_stdout.write(_resp + "\n")
     _real_stdout.flush()
@@ -327,6 +341,18 @@ impl PythonSession {
         timeout_secs: u64,
         max_output_bytes: usize,
     ) -> Result<ToolOutput> {
+        Ok(self
+            .execute_with_images(code, timeout_secs, max_output_bytes)
+            .await?
+            .output)
+    }
+
+    pub async fn execute_with_images(
+        &mut self,
+        code: &str,
+        timeout_secs: u64,
+        max_output_bytes: usize,
+    ) -> Result<PythonExecOutcome> {
         let clamped_timeout = timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
         let req_line = format!(
             "{}\n",
@@ -373,11 +399,18 @@ impl PythonSession {
                     parsed.stderr_spill_path.as_deref(),
                     max_output_bytes,
                 );
-                Ok(ToolOutput {
-                    exit_code: Some(parsed.exit_code),
-                    timed_out: false,
-                    stdout,
-                    stderr,
+                Ok(PythonExecOutcome {
+                    output: ToolOutput {
+                        exit_code: Some(parsed.exit_code),
+                        timed_out: false,
+                        stdout,
+                        stderr,
+                    },
+                    attached_images: parsed
+                        .attached_images
+                        .into_iter()
+                        .map(PathBuf::from)
+                        .collect(),
                 })
             }
             Ok(Err(err)) => {
@@ -388,11 +421,14 @@ impl PythonSession {
                 if let Some(mut w) = self.worker.take() {
                     kill_process_group(&mut w.child).await;
                 }
-                Ok(ToolOutput {
-                    exit_code: None,
-                    timed_out: true,
-                    stdout: String::new(),
-                    stderr: String::new(),
+                Ok(PythonExecOutcome {
+                    output: ToolOutput {
+                        exit_code: None,
+                        timed_out: true,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    },
+                    attached_images: Vec::new(),
                 })
             }
         }

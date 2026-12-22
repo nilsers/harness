@@ -11,7 +11,7 @@ use harness_core::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
 use harness_core::session::TranscriptItem;
 use harness_core::tasks::{TaskList, TaskStore};
 
-use super::super::events::ActiveTask;
+use super::super::events::{attach_from_clipboard, attach_image_from_path, ActiveTask};
 use super::super::state::{App, PendingMcpAuth, ToastLevel};
 use super::SLASH_COMMANDS;
 
@@ -26,7 +26,7 @@ pub(super) fn help_cmd(app: &mut App) {
         lines.push(format!("  {usage:<24} — {}", spec.description));
     }
     lines.push(
-        "Shortcuts: Ctrl+J/Shift+Enter newline | Ctrl+S sessions | Ctrl+T tasks | Ctrl+E expand/collapse | Ctrl+Y / Cmd+C copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
+        "Shortcuts: Ctrl+V paste image | Ctrl+J/Shift+Enter newline | Ctrl+S sessions | Ctrl+T tasks | Ctrl+E expand/collapse | Ctrl+Y / Cmd+C copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
             .to_string(),
     );
     app.push_transcript(TranscriptItem::System(lines.join("\n")));
@@ -752,3 +752,63 @@ pub(super) fn notify_cmd(app: &mut App, rest: &str) {
     app.scroll_to_bottom();
     app.show_toast(msg, ToastLevel::Info);
 }
+
+pub(super) fn image_cmd(app: &mut App, rest: &str) {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("list") {
+        if app.pending_images.is_empty() {
+            app.push_transcript(TranscriptItem::System(
+                "No pending images. Use `Ctrl+V`, `/image paste`, or `/image <path>` to attach."
+                    .to_string(),
+            ));
+        } else {
+            let mut lines = vec![format!("Pending images ({}):", app.pending_images.len())];
+            for (idx, img) in app.pending_images.iter().enumerate() {
+                lines.push(format!("  [{}] {}", idx + 1, img.format_badge()));
+            }
+            app.push_transcript(TranscriptItem::System(lines.join("\n")));
+        }
+        app.scroll_to_bottom();
+        return;
+    }
+    if trimmed.eq_ignore_ascii_case("paste") {
+        attach_from_clipboard(app);
+        return;
+    }
+    if trimmed.eq_ignore_ascii_case("clear") {
+        let count = app.pending_images.len();
+        app.pending_images.clear();
+        app.show_toast(
+            format!("Cleared {count} attached image(s)"),
+            ToastLevel::Info,
+        );
+        return;
+    }
+    if let Some(arg) = trimmed
+        .strip_prefix("rm ")
+        .or_else(|| trimmed.strip_prefix("remove "))
+    {
+        match arg.trim().parse::<usize>() {
+            Ok(n) if n >= 1 && n <= app.pending_images.len() => {
+                let removed = app.pending_images.remove(n - 1);
+                app.show_toast(format!("Removed {}", removed.label), ToastLevel::Info);
+            }
+            _ => {
+                app.push_transcript(TranscriptItem::Error(format!(
+                    "Invalid image index '{}'. Use `/image list` to see 1-based indices.",
+                    arg.trim()
+                )));
+                app.scroll_to_bottom();
+            }
+        }
+        return;
+    }
+    if let Err(err) = attach_image_from_path(app, trimmed) {
+        app.push_transcript(TranscriptItem::Error(format!(
+            "Failed to attach image '{trimmed}': {err}"
+        )));
+        app.scroll_to_bottom();
+    }
+}
+
+fn _end_of_misc_cmds() {}

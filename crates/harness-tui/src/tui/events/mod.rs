@@ -4,7 +4,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 
-use harness_core::agent::{run_turn, Agent, AgentEvent};
+use harness_core::agent::{run_turn_with_images, Agent, AgentEvent};
+use harness_core::image::{has_image_extension, resolve_image_path, ImageAttachment};
 use tokio::task::JoinHandle;
 
 pub(crate) enum ActiveTask {
@@ -57,6 +58,7 @@ use modals::{
 pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app: &mut App,
     input: String,
+    images: Vec<ImageAttachment>,
     agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
@@ -80,18 +82,35 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app.history_idx = None;
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());
-    app.push_transcript(TranscriptItem::User(input.clone()));
+    if images.is_empty() {
+        app.push_transcript(TranscriptItem::User(input.clone()));
+    } else {
+        app.push_transcript(TranscriptItem::UserWithImages {
+            text: input.clone(),
+            images: images.clone(),
+        });
+    }
     let needs_title = app.session.title_source == harness_core::session::TitleSource::None;
-    app.session.set_title_from_prompt_if_default(&input);
+    app.session
+        .set_title_from_prompt_or_images_if_default(&input, &images);
     if let Some(store) = app.snapshots.clone() {
-        let label = input
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("turn")
-            .chars()
-            .take(200)
-            .collect::<String>();
+        let label = if !input.trim().is_empty() {
+            input
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or("turn")
+                .chars()
+                .take(200)
+                .collect::<String>()
+        } else if let Some(first) = images.first() {
+            format!("image: {}", first.label)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        } else {
+            "turn".to_string()
+        };
         tokio::task::spawn_blocking(move || {
             store.checkpoint_turn(&label);
         });
@@ -107,9 +126,127 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     let tx_clone = event_tx.clone();
     let handle = tokio::spawn(async move {
         let mut guard = agent_clone.lock().await;
-        run_turn(&mut *guard, &input, &tx_clone).await;
+        run_turn_with_images(&mut *guard, &input, &images, &tx_clone).await;
     });
     *active_task = Some(ActiveTask::Turn { handle });
+}
+
+pub(crate) fn attach_image_from_path(
+    app: &mut App,
+    raw_path: &str,
+) -> Result<ImageAttachment, String> {
+    let Some(ref store) = app.attachment_store else {
+        return Err("Attachment storage is unavailable".to_string());
+    };
+    let att = store
+        .ingest_file(std::path::Path::new(raw_path), &app.workdir)
+        .map_err(|e| format!("{e:#}"))?;
+    match app.attach_image(att.clone()) {
+        Ok(true) => {
+            app.show_toast(
+                format!("Attached {}", att.format_badge()),
+                ToastLevel::Success,
+            );
+            Ok(att)
+        }
+        Ok(false) => {
+            app.show_toast(
+                format!("{} is already attached", att.label),
+                ToastLevel::Info,
+            );
+            Ok(att)
+        }
+        Err(msg) => {
+            app.show_toast(&msg, ToastLevel::Warning);
+            Err(msg)
+        }
+    }
+}
+
+pub(crate) fn attach_from_clipboard(app: &mut App) {
+    use super::clipboard::{read_clipboard_image_or_files, ClipboardPasteItem};
+
+    match read_clipboard_image_or_files() {
+        Ok(Some(ClipboardPasteItem::Image { bytes, label })) => {
+            let Some(ref store) = app.attachment_store else {
+                app.show_toast("Attachment storage is unavailable", ToastLevel::Warning);
+                return;
+            };
+            match store.ingest_bytes(&bytes, &label) {
+                Ok(att) => match app.attach_image(att.clone()) {
+                    Ok(true) => {
+                        app.show_toast(
+                            format!("Attached {}", att.format_badge()),
+                            ToastLevel::Success,
+                        );
+                    }
+                    Ok(false) => {
+                        app.show_toast("Clipboard image is already attached", ToastLevel::Info);
+                    }
+                    Err(msg) => app.show_toast(msg, ToastLevel::Warning),
+                },
+                Err(err) => {
+                    app.show_toast(
+                        format!("Invalid clipboard image: {err:#}"),
+                        ToastLevel::Warning,
+                    );
+                }
+            }
+        }
+        Ok(Some(ClipboardPasteItem::FilePaths(paths))) => {
+            let all_images = !paths.is_empty() && paths.iter().all(|p| has_image_extension(p));
+            if all_images {
+                for p in paths {
+                    let _ = attach_image_from_path(app, &p.to_string_lossy());
+                }
+            } else {
+                let joined: Vec<String> = paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                app.insert_str(&joined.join(" "));
+            }
+        }
+        Ok(None) => {
+            app.show_toast("Clipboard does not contain an image", ToastLevel::Info);
+        }
+        Err(err) => {
+            app.show_toast(
+                format!("Clipboard read failed: {err:#}"),
+                ToastLevel::Warning,
+            );
+        }
+    }
+}
+
+/// If `pasted` is dropped/pasted into an empty input and every line resolves
+/// to an existing image file, attach them instead of inserting raw escaped paths.
+pub(crate) fn try_attach_dropped_image_paste(app: &mut App, pasted: &str) -> bool {
+    if !app.input.trim().is_empty() {
+        return false;
+    }
+    let lines: Vec<&str> = pasted
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return false;
+    }
+    let mut resolved_paths = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let Ok(resolved) = resolve_image_path(line, &app.workdir) else {
+            return false;
+        };
+        if !resolved.is_file() || !has_image_extension(&resolved) {
+            return false;
+        }
+        resolved_paths.push(resolved);
+    }
+    for path in resolved_paths {
+        let _ = attach_image_from_path(app, &path.to_string_lossy());
+    }
+    true
 }
 
 pub(super) async fn dispatch_user_shell<C: LlmClient + 'static>(

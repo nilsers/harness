@@ -84,6 +84,8 @@ impl App {
             last_click_at: None,
             expand_details: false,
             expanded_items: BTreeMap::new(),
+            attachment_store: harness_core::image::AttachmentStore::global().ok(),
+            pending_images: Vec::new(),
             queued_messages: VecDeque::new(),
             jobs_dir: None,
             code_indexing: false,
@@ -334,6 +336,27 @@ impl App {
         }
     }
 
+    pub fn attach_image(
+        &mut self,
+        att: harness_core::image::ImageAttachment,
+    ) -> Result<bool, String> {
+        if self
+            .pending_images
+            .iter()
+            .any(|existing| existing.id == att.id)
+        {
+            return Ok(false);
+        }
+        if self.pending_images.len() >= harness_core::image::MAX_IMAGES_PER_TURN {
+            return Err(format!(
+                "Maximum {} images per message reached",
+                harness_core::image::MAX_IMAGES_PER_TURN
+            ));
+        }
+        self.pending_images.push(att);
+        Ok(true)
+    }
+
     pub fn apply_loaded_session(&mut self, session: Session) {
         self.prompt_tokens = session.usage.prompt_tokens;
         self.completion_tokens = session.usage.completion_tokens;
@@ -345,7 +368,12 @@ impl App {
         self.turn_count = self
             .transcript
             .iter()
-            .filter(|item| matches!(item, TranscriptItem::User(_)))
+            .filter(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::User(_) | TranscriptItem::UserWithImages { .. }
+                )
+            })
             .count();
         self.expanded_items.clear();
         let label = format!("Resumed #{} — {}", session.id, session.title);

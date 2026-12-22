@@ -112,8 +112,9 @@ pub(super) fn handle_vim_normal_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Esc => {
             if app.input.is_empty() {
                 if let Some(queued) = app.queued_messages.pop_back() {
-                    app.cursor = queued.chars().count();
-                    app.input = queued;
+                    app.cursor = queued.text.chars().count();
+                    app.input = queued.text;
+                    app.pending_images = queued.images;
                 }
             }
         }

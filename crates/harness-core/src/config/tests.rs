@@ -93,6 +93,7 @@ fn no_agents_md_flag_disables_reading() {
         api_key: None,
         base_url: Some("http://localhost:8080/v1".to_string()),
         model: Some("test-model".to_string()),
+        images: Vec::new(),
         reasoning_effort: None,
         workdir: Some(tmpdir.clone()),
         no_code_intel: false,

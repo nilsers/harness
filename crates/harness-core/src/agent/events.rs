@@ -2,6 +2,7 @@ use std::num::NonZeroUsize;
 
 use tokio::sync::oneshot;
 
+use crate::image::ImageAttachment;
 use crate::llm::Usage;
 use crate::mcp::types::{ElicitReply, ElicitRequest};
 use crate::model_limits::ModelBudgets;
@@ -35,6 +36,7 @@ pub enum AgentEvent {
         command: String,
         output: ToolOutput,
         summary: Option<String>,
+        images: Vec<ImageAttachment>,
     },
     ToolDeclined {
         kind: ToolRoute,

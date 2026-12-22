@@ -370,6 +370,15 @@ pub struct Config {
     )]
     pub model: Option<String>,
 
+    /// Attach one or more image files (PNG, JPEG, WebP, GIF, BMP) to the initial prompt or goal
+    #[arg(
+        short = 'i',
+        long = "image",
+        value_name = "PATH",
+        help_heading = "Model & Provider"
+    )]
+    pub images: Vec<PathBuf>,
+
     /// Reasoning effort level for supported reasoning models
     #[arg(
         long,

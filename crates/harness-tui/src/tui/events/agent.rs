@@ -104,6 +104,7 @@ pub(crate) fn handle_agent_event(
             command,
             output,
             summary,
+            images,
         } => {
             let duration_ms = app
                 .tool_started_at
@@ -117,6 +118,7 @@ pub(crate) fn handle_agent_event(
                 output,
                 summary,
                 duration_ms,
+                images,
             });
             app.mark_unread_if_manual();
         }
@@ -338,6 +340,7 @@ Press Enter or 'u' in the popup to upgrade.",
                 output,
                 summary: None,
                 duration_ms: Some(duration_ms),
+                images: Vec::new(),
             });
             app.session_dirty = true;
             app.mark_unread_if_manual();
@@ -441,6 +444,7 @@ pub(crate) async fn handle_user_shell_done<C: LlmClient + 'static>(
         output,
         summary: None,
         duration_ms: Some(duration_ms),
+        images: Vec::new(),
     });
     app.session_dirty = true;
     app.mark_unread_if_manual();

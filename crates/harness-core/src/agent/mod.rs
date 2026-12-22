@@ -20,6 +20,7 @@ use crate::components::ComponentRegistry;
 use crate::config::prompt::append_tasks_section;
 use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
 use crate::hooks::HookRegistry;
+use crate::image::AttachmentStore;
 use crate::llm::{LlmClient, Message};
 use crate::mcp::McpManager;
 use crate::model_limits::{
@@ -36,9 +37,9 @@ use compaction::{estimate_tools_tokens, CompactionMode};
 use progress::ProgressTracker;
 
 pub use events::AgentEvent;
-pub use goal::{collect_trail_entries, run_goal};
+pub use goal::{collect_trail_entries, run_goal, run_goal_with_images, GoalInput};
 pub use mode::{ApprovalDecision, ExecutionMode, ModelSwitchOutcome, SharedExecutionMode};
-pub use turn::run_turn;
+pub use turn::{run_turn, run_turn_with_images};
 
 pub struct Agent<C: LlmClient> {
     pub(super) client: Arc<C>,
@@ -85,6 +86,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) task_store: Option<TaskStore>,
     pub(super) task_session_id: Option<String>,
     pub(super) task_file_stamp: Option<FileStamp>,
+    pub(super) attachment_store: Option<AttachmentStore>,
 }
 
 impl<C: LlmClient> Agent<C> {
@@ -160,6 +162,7 @@ impl<C: LlmClient> Agent<C> {
             task_store: None,
             task_session_id: None,
             task_file_stamp: None,
+            attachment_store: AttachmentStore::global().ok(),
         };
         agent.rebuild_system_prompt();
         agent
@@ -170,6 +173,11 @@ impl<C: LlmClient> Agent<C> {
         self.mcp_prompts_context = mcp.prompts_context().await;
         self.mcp = mcp;
         self.rebuild_system_prompt();
+        self
+    }
+
+    pub fn with_attachment_store(mut self, store: AttachmentStore) -> Self {
+        self.attachment_store = Some(store);
         self
     }
 
@@ -320,7 +328,8 @@ impl<C: LlmClient> Agent<C> {
             .choices
             .into_iter()
             .next()
-            .and_then(|c| c.message.content)
+            .map(|c| c.message.text_lossy().into_owned())
+            .filter(|s| !s.is_empty())
     }
 
     pub fn messages_snapshot(&self) -> Arc<RwLock<Arc<Vec<Message>>>> {
@@ -587,11 +596,12 @@ impl<C: LlmClient> Agent<C> {
             .iter()
             .skip(1)
             .find(|m| m.role == "user")
-            .and_then(|m| m.content.as_deref())
-            .map(|c| {
+            .map(|m| {
+                let text = m.text_lossy();
                 const PREFIX: &str = "Conversation summary so far:\n";
-                c.strip_prefix(PREFIX).unwrap_or(c).to_string()
-            });
+                text.strip_prefix(PREFIX).unwrap_or(&text).to_string()
+            })
+            .filter(|s| !s.is_empty());
     }
 
     pub(super) fn recompute_context_tokens(&mut self) {

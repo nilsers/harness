@@ -8,6 +8,7 @@ use crate::markdown::IconMode;
 use crate::theme::Theme;
 use harness_core::agent::{ExecutionMode, SharedExecutionMode};
 use harness_core::config::ReasoningEffort;
+use harness_core::image::{AttachmentStore, ImageAttachment};
 use harness_core::llm::Message;
 use harness_core::prefs::PrefsStore;
 use harness_core::session::{Session, SessionStore, SessionSummary, TranscriptItem};
@@ -75,7 +76,9 @@ pub struct App {
     pub last_esc_at: Option<Instant>,
     pub expand_details: bool,
     pub expanded_items: BTreeMap<usize, ExpansionOverride>,
-    pub queued_messages: VecDeque<String>,
+    pub attachment_store: Option<AttachmentStore>,
+    pub pending_images: Vec<ImageAttachment>,
+    pub queued_messages: VecDeque<super::QueuedPrompt>,
     pub jobs_dir: Option<PathBuf>,
     /// Whether a background SCIP index run is in flight (`/code index`).
     pub code_indexing: bool,

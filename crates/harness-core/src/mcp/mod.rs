@@ -23,8 +23,8 @@ use oauth::{CredentialStore, TrustStore};
 use types::McpServerStatus;
 
 pub use types::{
-    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpPrompt, McpResource,
-    McpToolCallResult as ToolCallResult,
+    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpImageContent, McpPrompt,
+    McpResource, McpToolCallResult as ToolCallResult,
 };
 
 pub const MAX_OPENAI_TOOL_NAME_LEN: usize = 64;

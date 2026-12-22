@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::debug_log;
-use crate::llm::Message;
+use crate::llm::{Message, MessageContent};
 
 impl<C: crate::llm::LlmClient> super::Agent<C> {
     pub fn repair_dangling_tool_calls(&mut self) {
@@ -132,10 +132,13 @@ pub(super) fn reframe_deep_tool_json(messages: &mut [Message]) {
         if msg.role != "tool" {
             continue;
         }
-        let mut content = msg.content.take().unwrap_or_default();
+        let content = match msg.content.as_ref() {
+            Some(MessageContent::Text(s)) => s.clone(),
+            Some(MessageContent::Parts(_)) | None => continue,
+        };
         let raw = unwrap_reframed_envelope(&content).unwrap_or(content.clone());
         if json_depth(&raw).is_none_or(|d| d <= MAX_TOOL_JSON_DEPTH) {
-            msg.content = Some(raw);
+            msg.content = Some(MessageContent::Text(raw));
             continue;
         }
         debug_log::log(
@@ -147,11 +150,11 @@ pub(super) fn reframe_deep_tool_json(messages: &mut [Message]) {
                 raw.len()
             ),
         );
-        content = format!(
+        let reframed = format!(
             "{REFRAME_PREFIX}{MAX_TOOL_JSON_DEPTH} levels.\nEnvelope to keep provider payloads safe:\n{}",
             serde_json::json!({"output": raw})
         );
-        msg.content = Some(content);
+        msg.content = Some(MessageContent::Text(reframed));
     }
 }
 
@@ -224,7 +227,7 @@ mod pairing_tests {
             Message::tool("call_1", "done"),
             Message {
                 role: "assistant".to_string(),
-                content: Some("final".to_string()),
+                content: Some(MessageContent::Text("final".to_string())),
                 tool_calls: None,
                 tool_call_id: None,
             },
@@ -284,9 +287,9 @@ mod deep_json_tests {
     }
 
     fn content_of(msg: &Message) -> String {
-        match msg.content.as_deref() {
+        match msg.text() {
             Some(s) => s.to_string(),
-            None => panic!("message has no content"),
+            None => panic!("message has no text content"),
         }
     }
 
@@ -299,11 +302,10 @@ mod deep_json_tests {
             Message::tool("text", "just output"),
         ];
         reframe_deep_tool_json(msgs.as_mut_slice());
-        assert_eq!(msgs[1].content.as_deref(), Some(&nested_json(10)[..]));
-        let deep = msgs[2].content.clone();
-        let deep = deep.as_deref().map(str::to_owned);
+        assert_eq!(msgs[1].text(), Some(&nested_json(10)[..]));
+        let deep = msgs[2].text().map(str::to_owned);
         assert_eq!(deep.map(|d| envelope_output(&d)), Some(nested_json(36)));
-        assert_eq!(msgs[3].content.as_deref(), Some("just output"));
+        assert_eq!(msgs[3].text(), Some("just output"));
     }
 
     #[test]

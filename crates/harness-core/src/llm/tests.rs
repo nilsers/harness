@@ -156,10 +156,7 @@ fn deserializes_text_and_tool_call_responses() {
         }]
     }"#;
     let parsed_text: ChatCompletionResponse = serde_json::from_str(raw_text).unwrap();
-    assert_eq!(
-        parsed_text.choices[0].message.content.as_deref(),
-        Some("Done!")
-    );
+    assert_eq!(parsed_text.choices[0].message.text(), Some("Done!"));
     assert!(parsed_text.choices[0].message.tool_calls.is_none());
 }
 
@@ -230,10 +227,7 @@ fn sse_accumulator_assembles_text_reasoning_and_usage() {
     acc.feed_line("data: [DONE]").unwrap();
 
     let resp = acc.finish();
-    assert_eq!(
-        resp.choices[0].message.content.as_deref(),
-        Some("Hello MLX!")
-    );
+    assert_eq!(resp.choices[0].message.text(), Some("Hello MLX!"));
     assert_eq!(resp.usage.unwrap().total_tokens, 16);
 }
 
@@ -256,4 +250,75 @@ fn sse_accumulator_assembles_incremental_tool_calls() {
     assert_eq!(calls[0].id, "call_mlx_1");
     assert_eq!(calls[0].function.name, "execute_code");
     assert_eq!(calls[0].function.arguments, r#"{"command":"echo ok"}"#);
+}
+
+#[test]
+fn multimodal_message_serializes_parts_without_empty_text_and_redacts_debug_log() {
+    use super::client::redact_request_json_for_debug;
+    use super::types::{ContentPart, ImageUrl, MessageContent};
+    use crate::image::{ImageAttachment, ImageFormat};
+
+    let att = ImageAttachment {
+        id: "abcdef0123456789".to_string(),
+        format: ImageFormat::Png,
+        width: Some(100),
+        height: Some(100),
+        byte_len: 42,
+        label: "shot.png".to_string(),
+        resize_note: None,
+    };
+
+    // Image-only user message must NOT emit empty {type: "text", text: ""} part.
+    let img_only = Message::user_with_images("   ", std::slice::from_ref(&att));
+    let v = serde_json::to_value(&img_only).unwrap_or_else(|e| panic!("serialize img_only: {e}"));
+    let parts = match v["content"].as_array() {
+        Some(p) => p,
+        None => panic!("expected content array"),
+    };
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0]["type"], "image_url");
+    assert_eq!(
+        parts[0]["image_url"]["url"],
+        "harness-attachment://abcdef0123456789.png?w=100&h=100"
+    );
+
+    // Text-only user message still serializes as a bare JSON string.
+    let text_only = Message::user("hello");
+    let text_val =
+        serde_json::to_value(&text_only).unwrap_or_else(|e| panic!("serialize text_only: {e}"));
+    assert_eq!(text_val["content"], "hello");
+
+    // Legacy string-content JSON still deserializes cleanly.
+    let legacy: Message = serde_json::from_str(r#"{"role":"user","content":"legacy"}"#)
+        .unwrap_or_else(|e| panic!("deserialize legacy: {e}"));
+    assert_eq!(legacy.text(), Some("legacy"));
+
+    // Debug redaction shrinks data:image/...;base64,... payloads.
+    let hydrated = vec![Message {
+        role: "user".to_string(),
+        content: Some(MessageContent::Parts(vec![
+            ContentPart::Text {
+                text: "look".to_string(),
+            },
+            ContentPart::ImageUrl {
+                image_url: ImageUrl {
+                    url: "data:image/png;base64,AAAAABBBBBCCCCCDDDDD".to_string(),
+                    detail: None,
+                },
+            },
+        ])),
+        tool_calls: None,
+        tool_call_id: None,
+    }];
+    let req = ChatCompletionRequest {
+        model: "gpt-4o".to_string(),
+        messages: &hydrated,
+        tools: &[],
+        stream: None,
+        stream_options: None,
+        reasoning_effort: None,
+    };
+    let logged = redact_request_json_for_debug(&req);
+    assert!(logged.contains("<redacted 20 chars>"));
+    assert!(!logged.contains("AAAAABBBBBCCCCCDDDDD"));
 }

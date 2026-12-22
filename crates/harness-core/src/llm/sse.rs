@@ -3,7 +3,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use super::types::{
-    ChatCompletionResponse, Choice, FunctionCall, Message, StreamChunk, ToolCall, Usage,
+    ChatCompletionResponse, Choice, FunctionCall, Message, MessageContent, StreamChunk, ToolCall,
+    Usage,
 };
 
 #[derive(Debug, Deserialize)]
@@ -154,7 +155,7 @@ impl SseAccumulator {
             content: if self.content.is_empty() {
                 None
             } else {
-                Some(self.content)
+                Some(MessageContent::Text(self.content))
             },
             tool_calls: if tool_calls.is_empty() {
                 None

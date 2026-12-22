@@ -53,7 +53,7 @@ proptest! {
         let content = resp
             .choices
             .first()
-            .and_then(|c| c.message.content.as_deref())
+            .and_then(|c| c.message.text())
             .unwrap_or("");
         prop_assert_eq!(content, expected.as_str());
     }

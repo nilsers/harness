@@ -11,6 +11,7 @@ use harness_core::config::Config;
 use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
 
 use super::events::{handle_agent_event, is_complete_slash_command};
+use super::state::QueuedPrompt;
 use super::{App, CopyTarget, MouseSelection, ScrollState, TranscriptItem};
 
 pub(crate) struct MockLlmClient;
@@ -26,7 +27,7 @@ impl harness_core::llm::LlmClient for MockLlmClient {
             choices: vec![harness_core::llm::Choice {
                 message: harness_core::llm::Message {
                     role: "assistant".to_string(),
-                    content: Some("ok".to_string()),
+                    content: Some(harness_core::llm::MessageContent::Text("ok".to_string())),
                     tool_calls: None,
                     tool_call_id: None,
                 },
@@ -66,6 +67,7 @@ fn extracts_last_assistant_tool_and_full_transcript() {
         },
         summary: None,
         duration_ms: None,
+        images: Vec::new(),
     });
     app.transcript
         .push(TranscriptItem::Assistant("The result is 4.".to_string()));
@@ -156,6 +158,7 @@ fn manual_scroll_is_preserved_across_agent_events() {
                 stderr: String::new(),
             },
             summary: None,
+            images: Vec::new(),
         },
         &mut active_task,
     );
@@ -622,6 +625,7 @@ fn resolves_and_copies_path_for_tool_result_cell() {
         },
         summary: None,
         duration_ms: None,
+        images: Vec::new(),
     });
     assert!(app.resolve_cell_path(0).is_some());
 
@@ -665,6 +669,7 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
     dispatch_user_prompt(
         &mut app,
         callback_url.to_string(),
+        Vec::new(),
         &agent,
         &event_tx,
         &mut active_task,
@@ -1096,7 +1101,7 @@ async fn single_esc_while_idle_pops_queued_message_without_cancel() {
         Theme::Ansi,
     );
     app.input = String::new();
-    app.queued_messages.push_back("queued".to_string());
+    app.queued_messages.push_back(QueuedPrompt::text("queued"));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
@@ -1697,8 +1702,7 @@ async fn bang_shell_success_injects_and_persists_transcript() {
     assert!(msgs
         .last()
         .unwrap()
-        .content
-        .as_deref()
+        .text()
         .unwrap_or("")
         .contains("$ echo hello-bang"));
 }
@@ -2103,6 +2107,88 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     assert!(dir.join("tasks").join(format!("{second_id}.md")).exists());
     super::commands::handle_slash_command(&mut app, "/clear", &agent, &tx, &mut active_task).await;
     assert!(!dir.join("tasks").join(format!("{second_id}.md")).exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn image_slash_commands_backspace_and_dropped_paste_work() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use harness_core::image::{AttachmentStore, ImageFormat};
+
+    let dir = std::env::temp_dir().join(format!(
+        "harness_tui_img_test_{}_{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let img_path = dir.join("sample.png");
+    // Write a minimal valid 1x1 PNG (68 bytes).
+    let png_1x1: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    std::fs::write(&img_path, png_1x1).unwrap_or_else(|e| panic!("write png: {e}"));
+
+    let mut app = App::new(
+        "m".to_string(),
+        dir.to_string_lossy().into_owned(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.attachment_store = Some(AttachmentStore::in_dir(dir.join("attachments")));
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    // /image <path> attaches image
+    let cmd = format!("/image {}", img_path.display());
+    super::commands::handle_slash_command(&mut app, &cmd, &agent, &tx, &mut active_task).await;
+    assert_eq!(app.pending_images.len(), 1);
+    assert_eq!(app.pending_images[0].format, ImageFormat::Png);
+
+    // Duplicate attachment is deduplicated
+    super::commands::handle_slash_command(&mut app, &cmd, &agent, &tx, &mut active_task).await;
+    assert_eq!(app.pending_images.len(), 1);
+
+    // Backspace when input is empty pops pending image
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.pending_images.is_empty());
+
+    // Dropped paste attaches only when input is empty
+    assert!(super::events::try_attach_dropped_image_paste(
+        &mut app,
+        &img_path.to_string_lossy()
+    ));
+    assert_eq!(app.pending_images.len(), 1);
+
+    app.input = "!cp ".to_string();
+    assert!(!super::events::try_attach_dropped_image_paste(
+        &mut app,
+        &img_path.to_string_lossy()
+    ));
+
+    // /image clear empties attachments
+    super::commands::handle_slash_command(&mut app, "/image clear", &agent, &tx, &mut active_task)
+        .await;
+    assert!(app.pending_images.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

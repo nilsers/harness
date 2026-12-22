@@ -15,6 +15,7 @@ pub use selection::*;
 use crate::markdown::IconMode;
 use crate::theme::Palette;
 use harness_core::agent::ApprovalDecision;
+use harness_core::image::ImageAttachment;
 use harness_core::mcp::types::{ElicitReply, ElicitRequest};
 use harness_core::model_limits::ContextWindowSource;
 use harness_core::session::TranscriptItem;
@@ -41,6 +42,21 @@ pub enum AgentStatus {
     Streaming,
     AwaitingApproval,
     Executing(ToolRoute, String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedPrompt {
+    pub text: String,
+    pub images: Vec<ImageAttachment>,
+}
+
+impl QueuedPrompt {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

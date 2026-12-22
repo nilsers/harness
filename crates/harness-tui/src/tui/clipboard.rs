@@ -1,11 +1,18 @@
 use anyhow::{anyhow, Context, Result};
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use harness_core::session::TranscriptItem;
 use harness_core::tool::{ToolKind, ToolRoute};
 
 use super::state::{App, ToastLevel};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardPasteItem {
+    FilePaths(Vec<PathBuf>),
+    Image { bytes: Vec<u8>, label: String },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyTarget {
@@ -97,6 +104,17 @@ impl App {
                 for item in &self.transcript {
                     match item {
                         TranscriptItem::User(t) => out.push_str(&format!("You:\n{t}\n\n")),
+                        TranscriptItem::UserWithImages { text, images } => {
+                            out.push_str("You:\n");
+                            if !text.trim().is_empty() {
+                                out.push_str(text);
+                                out.push('\n');
+                            }
+                            for img in images {
+                                out.push_str(&format!("[image: {}]\n", img.format_badge()));
+                            }
+                            out.push('\n');
+                        }
                         TranscriptItem::Assistant(t) => {
                             out.push_str(&format!("Assistant:\n{t}\n\n"))
                         }
@@ -104,6 +122,7 @@ impl App {
                             kind,
                             command,
                             output,
+                            images,
                             ..
                         } => {
                             let lang = match kind {
@@ -117,6 +136,9 @@ impl App {
                                 kind.display_name(),
                                 output.format_for_llm()
                             ));
+                            for img in images {
+                                out.push_str(&format!("[image: {}]\n", img.format_badge()));
+                            }
                         }
                         TranscriptItem::ToolDeclined { kind, command } => {
                             out.push_str(&format!(
@@ -200,6 +222,161 @@ fn copy_to_clipboard(text: &str) -> Result<()> {
     }
 
     Err(last_err.unwrap_or_else(|| anyhow!("No clipboard utility available")))
+}
+
+pub fn read_clipboard_image_or_files() -> Result<Option<ClipboardPasteItem>> {
+    #[cfg(target_os = "macos")]
+    {
+        read_macos_clipboard_image_or_files()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        read_linux_clipboard_image()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_clipboard_image_or_files() -> Result<Option<ClipboardPasteItem>> {
+    let tmp = std::env::temp_dir().join(format!(
+        "harness-clip-{}-{}.png",
+        std::process::id(),
+        harness_core::session::unix_now()
+    ));
+    let tmp_str = tmp.to_string_lossy().into_owned();
+    let script = r#"
+function run(argv) {
+  ObjC.import("AppKit");
+  const outPath = argv[0];
+  const pb = $.NSPasteboard.generalPasteboard;
+  const classes = $.NSArray.arrayWithObject($.NSURL);
+  const opts = $.NSDictionary.dictionaryWithObjectForKey(true, $.NSPasteboardURLReadingFileURLsOnlyKey);
+  const urls = pb.readObjectsForClassesOptions(classes, opts);
+  if (urls && urls.count > 0) {
+    const out = [];
+    for (let i = 0; i < urls.count; i++) {
+      const p = ObjC.unwrap(urls.objectAtIndex(i).path);
+      if (p) out.push(p);
+    }
+    if (out.length > 0) return "FILES\n" + out.join("\n");
+  }
+  let data = pb.dataForType($.NSPasteboardTypePNG);
+  if (!data) {
+    const tiff = pb.dataForType($.NSPasteboardTypeTIFF);
+    if (tiff) {
+      const rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+      if (rep) {
+        data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+      }
+    }
+  }
+  if (data) {
+    if (data.writeToFileAtomically(outPath, true)) {
+      return "IMAGE";
+    }
+    return "ERR:failed to write clipboard PNG";
+  }
+  return "NONE";
+}
+"#;
+
+    let output = Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", script, "--", &tmp_str])
+        .stdin(Stdio::null())
+        .output()
+        .context("Failed to launch osascript for clipboard read")?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(anyhow!("Clipboard read failed: {}", stderr.trim()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if let Some(rest) = stdout.strip_prefix("FILES\n") {
+        let _ = std::fs::remove_file(&tmp);
+        let mut paths = Vec::new();
+        for line in rest.lines() {
+            if line.chars().any(|c| c.is_control()) {
+                return Err(anyhow!("Clipboard file path contains control characters"));
+            }
+            if !line.trim().is_empty() {
+                paths.push(PathBuf::from(line));
+            }
+        }
+        return Ok((!paths.is_empty()).then_some(ClipboardPasteItem::FilePaths(paths)));
+    }
+    if stdout == "IMAGE" {
+        let bytes = std::fs::read(&tmp)
+            .with_context(|| format!("Failed to read clipboard image temp file {}", tmp.display()));
+        let _ = std::fs::remove_file(&tmp);
+        let bytes = bytes?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(ClipboardPasteItem::Image {
+            bytes,
+            label: "clipboard.png".to_string(),
+        }));
+    }
+    let _ = std::fs::remove_file(&tmp);
+    if let Some(msg) = stdout.strip_prefix("ERR:") {
+        return Err(anyhow!("{msg}"));
+    }
+    Ok(None)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_linux_clipboard_image() -> Result<Option<ClipboardPasteItem>> {
+    const MIME_CANDIDATES: &[(&str, &str)] = &[
+        ("image/png", "clipboard.png"),
+        ("image/jpeg", "clipboard.jpg"),
+        ("image/webp", "clipboard.webp"),
+        ("image/gif", "clipboard.gif"),
+    ];
+    let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if has_wayland {
+        if let Ok(list) = Command::new("wl-paste").arg("--list-types").output() {
+            if list.status.success() {
+                let types = String::from_utf8_lossy(&list.stdout);
+                for (mime, label) in MIME_CANDIDATES {
+                    if types.lines().any(|t| t.trim().eq_ignore_ascii_case(mime)) {
+                        let data = Command::new("wl-paste")
+                            .args(["--no-newline", "--type", mime])
+                            .output()
+                            .with_context(|| format!("Failed to run wl-paste for {mime}"))?;
+                        if data.status.success() && !data.stdout.is_empty() {
+                            return Ok(Some(ClipboardPasteItem::Image {
+                                bytes: data.stdout,
+                                label: (*label).to_string(),
+                            }));
+                        }
+                    }
+                }
+                return Ok(None);
+            }
+        }
+    }
+    if let Ok(targets) = Command::new("xclip")
+        .args(["-selection", "clipboard", "-t", "TARGETS", "-o"])
+        .output()
+    {
+        if targets.status.success() {
+            let types = String::from_utf8_lossy(&targets.stdout);
+            for (mime, label) in MIME_CANDIDATES {
+                if types.lines().any(|t| t.trim().eq_ignore_ascii_case(mime)) {
+                    let data = Command::new("xclip")
+                        .args(["-selection", "clipboard", "-t", mime, "-o"])
+                        .output()
+                        .with_context(|| format!("Failed to run xclip for {mime}"))?;
+                    if data.status.success() && !data.stdout.is_empty() {
+                        return Ok(Some(ClipboardPasteItem::Image {
+                            bytes: data.stdout,
+                            label: (*label).to_string(),
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn extract_last_code_block(markdown: &str) -> Option<String> {

@@ -107,6 +107,58 @@ pub fn base64_encode(input: &[u8]) -> String {
     encode_base64_with(input, TABLE, true)
 }
 
+/// Standard RFC 4648 §4 base64 decoder (ignores ASCII whitespace).
+pub fn base64_decode(input: &str) -> Result<Vec<u8>> {
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        anyhow::bail!("invalid base64 length ({})", bytes.len());
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == bytes.len();
+        let mut vals = [0u8; 4];
+        let mut pad = 0usize;
+        for (i, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                if !is_last || i < 2 || (i == 2 && chunk[3] != b'=') {
+                    anyhow::bail!("unexpected base64 padding");
+                }
+                pad += 1;
+                vals[i] = 0;
+            } else {
+                vals[i] = decode_base64_byte(b)
+                    .ok_or_else(|| anyhow::anyhow!("invalid base64 byte 0x{b:02x}"))?;
+            }
+        }
+        let n = ((vals[0] as u32) << 18)
+            | ((vals[1] as u32) << 12)
+            | ((vals[2] as u32) << 6)
+            | (vals[3] as u32);
+        out.push(((n >> 16) & 0xFF) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn decode_base64_byte(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
 /// URL-safe RFC 4648 §5 base64url encoder without `=` padding (used for OAuth PKCE S256).
 pub fn base64url_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -197,6 +249,25 @@ mod tests {
             base64_encode(b"Apply 3 to add, 1 to change, 0 to destroy?"),
             "QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/"
         );
+    }
+
+    #[test]
+    fn base64_decode_round_trips_and_rejects_invalid() {
+        for input in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            b"hello world!",
+            &[0, 1, 255, 128, 64],
+        ] {
+            let enc = base64_encode(input);
+            let dec = base64_decode(&enc).unwrap_or_else(|e| panic!("valid base64: {e}"));
+            assert_eq!(dec, input);
+        }
+        assert!(base64_decode("abc").is_err());
+        assert!(base64_decode("ab=d").is_err());
+        assert!(base64_decode("ab*d").is_err());
     }
 
     #[test]

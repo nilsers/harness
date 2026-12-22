@@ -12,7 +12,8 @@ use crate::guardrails::{
     classify_command_risk, classify_plan_mode_command, CommandRisk, PlanModeDecision,
 };
 use crate::hooks::HookEvent;
-use crate::llm::{LlmClient, Message, StreamChunk};
+use crate::image::{parse_attachment_uri, ImageAttachment, MAX_IMAGES_PER_TURN};
+use crate::llm::{ContentPart, LlmClient, Message, MessageContent, StreamChunk};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::plan_mode_system_addendum;
 use crate::tasks::{TaskActionOutcome, TaskList};
@@ -53,6 +54,7 @@ pub(super) struct TurnResult {
 pub async fn run_turn_inner<C: LlmClient>(
     agent: &mut Agent<C>,
     user_input: &str,
+    images: &[ImageAttachment],
     max_turns: Option<NonZeroUsize>,
     compaction_policy: CompactionPolicy,
     mid_turn_mode: CompactionMode<'_>,
@@ -91,7 +93,7 @@ pub async fn run_turn_inner<C: LlmClient>(
         debug_log::log("mcp.budget", &warning);
         let _ = events.send(AgentEvent::Message(warning));
     }
-    let user_msg = Message::user(user_input);
+    let user_msg = Message::user_with_images(user_input, images);
     let user_msg_tokens = estimate_message_tokens(&user_msg);
     reframe_deep_tool_json(&mut agent.messages);
     agent.messages.push(user_msg);
@@ -287,6 +289,7 @@ pub(super) async fn run_llm_round<C: LlmClient>(
     let (response, saw_reasoning) = loop {
         let _ = events.send(AgentEvent::Thinking);
         let llm_messages = build_messages_for_llm(agent);
+        let llm_has_images = llm_messages.iter().any(Message::has_images);
         let saw_reasoning_flag = Arc::new(AtomicBool::new(false));
 
         let res = if agent.stream {
@@ -334,6 +337,24 @@ pub(super) async fn run_llm_round<C: LlmClient>(
                     continue;
                 }
                 let reason = format!("{err:#}");
+                let _ = events.send(AgentEvent::AssistantMessageDone);
+                let _ = events.send(AgentEvent::Error(reason.clone()));
+                return Err(TurnOutcome::Aborted(reason));
+            }
+            Err(err) if is_vision_unsupported_error(&err, llm_has_images) => {
+                // Strip or drop the trailing image-bearing prompt so the session
+                // stays usable if the user switches to a vision model or retries.
+                agent.drop_tail_after_last_user_message();
+                if let Some(last_user) = agent.messages.iter_mut().rfind(|m| m.role == "user") {
+                    if let Some(content) = last_user.content.as_mut() {
+                        content.strip_images();
+                    }
+                }
+                agent.recount_context_tokens();
+                let reason = format!(
+                    "Active model '{}' does not appear to support image inputs: {err:#}\n\nSwitch to a vision-capable model with `/model`, or resend without images.",
+                    agent.model
+                );
                 let _ = events.send(AgentEvent::AssistantMessageDone);
                 let _ = events.send(AgentEvent::Error(reason.clone()));
                 return Err(TurnOutcome::Aborted(reason));
@@ -405,9 +426,30 @@ pub(super) async fn run_llm_round<C: LlmClient>(
         });
     }
 
-    let text_content = assistant_msg.content.clone().unwrap_or_default();
+    let text_content = assistant_msg.text_lossy().into_owned();
     let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
     Ok((assistant_msg, text_content, tool_calls))
+}
+
+fn is_vision_unsupported_error(err: &anyhow::Error, llm_has_images: bool) -> bool {
+    if !llm_has_images {
+        return false;
+    }
+    let text = format!("{err:#}").to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "does not support image",
+        "doesn't support image",
+        "not support vision",
+        "vision is not supported",
+        "not a multimodal",
+        "multimodal is not supported",
+        "image input not supported",
+        "image_url",
+        "cannot read image",
+        "expected a string",
+        "invalid_image",
+    ];
+    MARKERS.iter().any(|m| text.contains(m))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -451,6 +493,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
     poll_log_lens: &mut std::collections::HashMap<u64, u64>,
 ) -> Result<bool, TurnOutcome> {
     let mut tools_used_this_round = false;
+    let mut round_images: Vec<ImageAttachment> = Vec::new();
     for call in tool_calls {
         if doom_loop_reason.is_some() {
             push_tool_message(agent, call.id, "Skipped due to doom-loop guardrail.");
@@ -499,7 +542,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
 
             if agent.mode.is_plan() {
                 if is_read_only {
-                    let (mut formatted, failed) = execute_tool_call(
+                    let (mut formatted, failed, images) = execute_tool_call(
                         agent,
                         route,
                         &call.function.arguments,
@@ -507,6 +550,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                         events,
                     )
                     .await;
+                    append_round_images(&mut round_images, images);
                     tools_used_this_round = true;
                     apply_loop_action(
                         loop_detector.record(&route_name, &call.function.arguments, failed),
@@ -610,9 +654,10 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                 }
             }
 
-            let (mut formatted, failed) =
+            let (mut formatted, failed, images) =
                 execute_tool_call(agent, route, &call.function.arguments, mcp_timeout, events)
                     .await;
+            append_round_images(&mut round_images, images);
             tools_used_this_round = true;
             apply_loop_action(
                 loop_detector.record(&route_name, &call.function.arguments, failed),
@@ -791,7 +836,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             };
             match decision {
                 PlanModeDecision::AllowReadOnly => {
-                    let (mut formatted, failed) = execute_tool_call(
+                    let (mut formatted, failed, images) = execute_tool_call(
                         agent,
                         ToolRoute::Builtin(kind),
                         &payload,
@@ -799,6 +844,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                         events,
                     )
                     .await;
+                    append_round_images(&mut round_images, images);
                     apply_loop_action(
                         loop_detector.record(kind.name(), &payload, failed),
                         &mut formatted,
@@ -883,8 +929,9 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             }
         }
 
-        let (mut formatted, failed) =
+        let (mut formatted, failed, images) =
             execute_tool_call(agent, ToolRoute::Builtin(kind), &payload, timeout, events).await;
+        append_round_images(&mut round_images, images);
         tools_used_this_round = true;
         let record = if kind == ToolKind::Bash {
             match crate::tool::jobs::poll_job_log(&payload) {
@@ -912,23 +959,71 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
         }
         push_tool_message(agent, call.id, formatted);
     }
+    if !round_images.is_empty() {
+        // OpenAI Chat Completions forbids image_url inside role="tool"; batch
+        // round images into a trailing user message so tool_call pairing stays intact.
+        let img_msg =
+            Message::user_with_images("Attached image(s) from tool result:", &round_images);
+        agent.context_tokens = agent
+            .context_tokens
+            .saturating_add(estimate_message_tokens(&img_msg));
+        agent.messages.push(img_msg);
+    }
     Ok(tools_used_this_round)
 }
 
+fn append_round_images(dst: &mut Vec<ImageAttachment>, src: Vec<ImageAttachment>) {
+    for img in src {
+        if dst.len() >= MAX_IMAGES_PER_TURN {
+            break;
+        }
+        if !dst.iter().any(|existing| existing.id == img.id) {
+            dst.push(img);
+        }
+    }
+}
+
 pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, [Message]> {
-    if agent.mode.is_plan() {
-        let mut msgs = agent.messages.clone();
+    let needs_plan = agent.mode.is_plan();
+    let needs_hydrate = agent.messages.iter().any(Message::has_images);
+    if !needs_plan && !needs_hydrate {
+        return Cow::Borrowed(&agent.messages);
+    }
+    let mut msgs = agent.messages.clone();
+    if needs_plan {
         if let Some(first) = msgs.first_mut() {
             if first.role == "system" {
-                let mut content = first.content.clone().unwrap_or_default();
+                let mut content = first.text_lossy().into_owned();
                 content.push_str(&plan_mode_system_addendum(agent.tasks_enabled));
-                first.content = Some(content);
+                first.content = Some(MessageContent::Text(content));
             }
         }
-        Cow::Owned(msgs)
-    } else {
-        Cow::Borrowed(&agent.messages)
     }
+    if needs_hydrate {
+        for msg in &mut msgs {
+            if let Some(MessageContent::Parts(parts)) = &mut msg.content {
+                for part in parts.iter_mut() {
+                    if let ContentPart::ImageUrl { image_url } = part {
+                        if let Some((id, fmt)) = parse_attachment_uri(&image_url.url) {
+                            match agent
+                                .attachment_store
+                                .as_ref()
+                                .and_then(|store| store.to_data_url(id, fmt).ok())
+                            {
+                                Some(data_url) => image_url.url = data_url,
+                                None => {
+                                    *part = ContentPart::Text {
+                                        text: format!("[missing image attachment: {id}]"),
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Cow::Owned(msgs)
 }
 
 async fn handle_tasks_tool_call<C: LlmClient>(
@@ -1137,17 +1232,27 @@ pub async fn run_turn<C: LlmClient>(
     user_input: &str,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) {
+    run_turn_with_images(agent, user_input, &[], events).await;
+}
+
+pub async fn run_turn_with_images<C: LlmClient>(
+    agent: &mut Agent<C>,
+    user_input: &str,
+    images: &[ImageAttachment],
+    events: &mpsc::UnboundedSender<AgentEvent>,
+) {
     let policy = CompactionPolicy {
         compact_tokens: agent.budgets.compact_tokens,
         compact_message_count: agent.compact_message_count,
     };
-    if agent.needs_compaction_for_incoming(policy, user_input) {
+    if agent.needs_compaction_for_incoming_with_images(policy, user_input, images) {
         agent.compact_conversation(events).await;
     }
     let max_turns = NonZeroUsize::new(agent.max_turns.unwrap_or(DEFAULT_MAX_TURNS));
     let _ = run_turn_inner(
         agent,
         user_input,
+        images,
         max_turns,
         policy,
         CompactionMode::MidTurnInteractive { user_input },

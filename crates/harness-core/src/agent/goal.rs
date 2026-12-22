@@ -16,6 +16,7 @@ use crate::tool::ToolOutput;
 use super::compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
 use super::turn::{run_turn_inner, TurnOutcome};
 use super::{Agent, AgentEvent};
+use crate::image::ImageAttachment;
 use crate::llm::{LlmClient, Message};
 
 pub fn collect_trail_entries(
@@ -25,7 +26,7 @@ pub fn collect_trail_entries(
     messages
         .iter()
         .filter(|m| m.role == "assistant")
-        .filter_map(|m| m.content.as_deref())
+        .filter_map(Message::text)
         .filter(|content| content.contains("[!SUMMARY]"))
         .filter(|content| seen.insert(content.to_string()))
         .map(str::to_string)
@@ -34,6 +35,12 @@ pub fn collect_trail_entries(
 
 const IDLE_GOAL_ROUNDS: usize = 3;
 const GOAL_JOB_WAIT_SECS: u64 = 300;
+
+pub struct GoalInput<'a> {
+    pub objective: &'a str,
+    pub initial_images: &'a [ImageAttachment],
+    pub verify_code: Option<&'a str>,
+}
 
 pub async fn run_goal<C: LlmClient>(
     agent: &mut Agent<C>,
@@ -44,6 +51,34 @@ pub async fn run_goal<C: LlmClient>(
     compact_message_count: usize,
     events: mpsc::UnboundedSender<AgentEvent>,
 ) -> GoalOutcome {
+    run_goal_with_images(
+        agent,
+        GoalInput {
+            objective,
+            initial_images: &[],
+            verify_code,
+        },
+        max_iterations,
+        compact_tokens,
+        compact_message_count,
+        events,
+    )
+    .await
+}
+
+pub async fn run_goal_with_images<C: LlmClient>(
+    agent: &mut Agent<C>,
+    input: GoalInput<'_>,
+    max_iterations: Option<NonZeroUsize>,
+    compact_tokens: u64,
+    compact_message_count: usize,
+    events: mpsc::UnboundedSender<AgentEvent>,
+) -> GoalOutcome {
+    let GoalInput {
+        objective,
+        initial_images,
+        verify_code,
+    } = input;
     let max_label = max_iterations
         .map(|m| m.to_string())
         .unwrap_or_else(|| "unlimited".to_string());
@@ -113,9 +148,11 @@ pub async fn run_goal<C: LlmClient>(
             }
         }
 
+        let turn_images: &[ImageAttachment] = if iteration == 1 { initial_images } else { &[] };
         match run_turn_inner(
             agent,
             &prompt,
+            turn_images,
             goal_turn_limit,
             goal_policy,
             CompactionMode::GoalMidTurn {
@@ -236,7 +273,7 @@ mod trail_tests {
     fn msg(role: &str, content: Option<&str>) -> Message {
         Message {
             role: role.to_string(),
-            content: content.map(str::to_string),
+            content: content.map(|s| crate::llm::MessageContent::Text(s.to_string())),
             tool_calls: None,
             tool_call_id: None,
         }

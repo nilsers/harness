@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 
 use crate::config::ReasoningEffort;
+use crate::image::ImageAttachment;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolDefinition {
@@ -31,11 +33,114 @@ pub struct ToolCall {
     pub function: FunctionCall,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageDetail {
+    #[default]
+    Auto,
+    Low,
+    High,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImageUrl {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ImageDetail>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentPart {
+    Text { text: String },
+    ImageUrl { image_url: ImageUrl },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum MessageContent {
+    Text(String),
+    Parts(Vec<ContentPart>),
+}
+
+impl MessageContent {
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(s) => Some(s.as_str()),
+            Self::Parts(_) => None,
+        }
+    }
+
+    pub fn text_lossy(&self) -> Cow<'_, str> {
+        match self {
+            Self::Text(s) => Cow::Borrowed(s.as_str()),
+            Self::Parts(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    if let ContentPart::Text { text } = part {
+                        if !text.is_empty() {
+                            if !out.is_empty() {
+                                out.push('\n');
+                            }
+                            out.push_str(text);
+                        }
+                    }
+                }
+                Cow::Owned(out)
+            }
+        }
+    }
+
+    pub fn image_count(&self) -> usize {
+        match self {
+            Self::Text(_) => 0,
+            Self::Parts(parts) => parts
+                .iter()
+                .filter(|p| matches!(p, ContentPart::ImageUrl { .. }))
+                .count(),
+        }
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.image_count() > 0
+    }
+
+    pub fn strip_images(&mut self) {
+        if let Self::Parts(parts) = self {
+            let mut out = String::new();
+            for part in parts.iter() {
+                let piece = match part {
+                    ContentPart::Text { text } if !text.is_empty() => text.as_str(),
+                    ContentPart::Text { .. } => continue,
+                    ContentPart::ImageUrl { .. } => "[attached image omitted]",
+                };
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(piece);
+            }
+            *self = Self::Text(out);
+        }
+    }
+}
+
+impl From<String> for MessageContent {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for MessageContent {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_string())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Message {
     pub role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
+    pub content: Option<MessageContent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,7 +151,7 @@ impl Message {
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: "system".to_string(),
-            content: Some(content.into()),
+            content: Some(MessageContent::Text(content.into())),
             tool_calls: None,
             tool_call_id: None,
         }
@@ -55,7 +160,47 @@ impl Message {
     pub fn user(content: impl Into<String>) -> Self {
         Self {
             role: "user".to_string(),
-            content: Some(content.into()),
+            content: Some(MessageContent::Text(content.into())),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: Some(MessageContent::Text(content.into())),
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    pub fn user_with_images(text: &str, images: &[ImageAttachment]) -> Self {
+        if images.is_empty() {
+            return Self::user(text);
+        }
+        let mut parts = Vec::with_capacity(images.len() * 2 + 1);
+        // Never emit empty text parts alongside images; some OpenAI-compatible
+        // servers reject empty {type: "text", text: ""} items.
+        if !text.trim().is_empty() {
+            parts.push(ContentPart::Text {
+                text: text.to_string(),
+            });
+        }
+        for img in images {
+            if let Some(ref note) = img.resize_note {
+                parts.push(ContentPart::Text { text: note.clone() });
+            }
+            parts.push(ContentPart::ImageUrl {
+                image_url: ImageUrl {
+                    url: img.attachment_uri(),
+                    detail: None,
+                },
+            });
+        }
+        Self {
+            role: "user".to_string(),
+            content: Some(MessageContent::Parts(parts)),
             tool_calls: None,
             tool_call_id: None,
         }
@@ -64,10 +209,27 @@ impl Message {
     pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             role: "tool".to_string(),
-            content: Some(content.into()),
+            content: Some(MessageContent::Text(content.into())),
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
         }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        self.content.as_ref().and_then(MessageContent::as_text)
+    }
+
+    pub fn text_lossy(&self) -> Cow<'_, str> {
+        match &self.content {
+            Some(c) => c.text_lossy(),
+            None => Cow::Borrowed(""),
+        }
+    }
+
+    pub fn has_images(&self) -> bool {
+        self.content
+            .as_ref()
+            .is_some_and(MessageContent::has_images)
     }
 }
 

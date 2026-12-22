@@ -1060,6 +1060,22 @@ _HELP_TOPICS = {
 }
 
 
+_attached_images: list[str] = []
+
+
+def attach_image(path: str) -> str:
+    """Attach an image file (PNG, JPEG, WebP, GIF, BMP) for visual inspection in the next round."""
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("path must be a non-empty string")
+    expanded = os.path.expanduser(path.strip())
+    if not os.path.isfile(expanded):
+        raise FileNotFoundError(f"Image file not found: {expanded}")
+    if len(_attached_images) >= 8:
+        raise ValueError("Cannot attach more than 8 images in a single execute_code call")
+    _attached_images.append(os.path.abspath(expanded))
+    return f"Attached image for visual inspection: {expanded}"
+
+
 def help(topic: Optional[str] = None) -> str:
     """Return concise API docs for the preloaded `h` (`harness`) module."""
     if topic is not None:
@@ -1069,6 +1085,7 @@ def help(topic: Optional[str] = None) -> str:
         return f"Unknown topic {key!r}. Available topics: {', '.join(_HELP_TOPICS)}"
     return (
         "harness (`h`) Python API — write Python against `h` and print only compact summaries:\n"
+        "- h.attach_image(path) -> attach a PNG/JPEG/WebP/GIF/BMP file for visual inspection\n"
         "- h.verify(filter=None, fail_fast=False, timeout=120) -> VerifyRun (fmt + clippy + tests)\n"
         "- h.fmt_check(args=None, timeout=60) / h.clippy(args=None, timeout=120) -> CheckResult\n"
         "- h.run_tests(filter=None, runner='auto', args=None, cmd=None, timeout=120) -> TestRun\n"
@@ -1087,6 +1104,7 @@ __all__ = [
     "TestFailure",
     "TestRun",
     "VerifyRun",
+    "attach_image",
     "clippy",
     "fmt_check",
     "help",

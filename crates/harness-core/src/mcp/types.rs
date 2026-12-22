@@ -5,9 +5,16 @@ use serde_json::Value;
 
 use crate::llm::ToolDefinition;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpImageContent {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
 pub struct McpToolCallResult {
     pub is_error: bool,
     pub text: String,
+    pub images: Vec<McpImageContent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

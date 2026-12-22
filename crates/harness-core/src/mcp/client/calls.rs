@@ -12,8 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::stdio::{format_error_with_stderr, stdio_send_request};
 use super::super::types::{
-    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpServerStatus, McpToolCallResult,
-    RpcError, ServerHealth,
+    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpImageContent, McpServerStatus,
+    McpToolCallResult, RpcError, ServerHealth,
 };
 use super::lifecycle::{McpServer, TransportState};
 
@@ -280,6 +280,7 @@ fn parse_call_result(value: &Value) -> McpToolCallResult {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut text = String::new();
+    let mut images = Vec::new();
     if let Some(content) = value.get("content").and_then(Value::as_array) {
         for item in content {
             match item.get("type").and_then(Value::as_str) {
@@ -295,11 +296,26 @@ fn parse_call_result(value: &Value) -> McpToolCallResult {
                     let mime = item
                         .get("mimeType")
                         .and_then(Value::as_str)
-                        .unwrap_or("image");
-                    if !text.is_empty() {
-                        text.push('\n');
+                        .unwrap_or("image/png");
+                    if let Some(data) = item
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        images.push(McpImageContent {
+                            mime_type: mime.to_string(),
+                            data_base64: data.to_string(),
+                        });
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&format!("[image: {mime}]"));
+                    } else {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&format!("[{mime} content omitted]"));
                     }
-                    text.push_str(&format!("[{mime} content omitted]"));
                 }
                 Some("resource") => {
                     let desc =
@@ -312,10 +328,24 @@ fn parse_call_result(value: &Value) -> McpToolCallResult {
                                 .pointer("/resource/uri")
                                 .and_then(Value::as_str)
                                 .unwrap_or("unknown");
-                            format!(
-                                "[binary resource '{uri}' ({} base64 chars) omitted]",
-                                blob.len()
-                            )
+                            let mime = item
+                                .pointer("/resource/mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if mime.to_ascii_lowercase().starts_with("image/")
+                                && !blob.trim().is_empty()
+                            {
+                                images.push(McpImageContent {
+                                    mime_type: mime.to_string(),
+                                    data_base64: blob.to_string(),
+                                });
+                                format!("[image resource '{uri}': {mime}]")
+                            } else {
+                                format!(
+                                    "[binary resource '{uri}' ({} base64 chars) omitted]",
+                                    blob.len()
+                                )
+                            }
                         } else {
                             "[resource omitted]".to_string()
                         };
@@ -331,9 +361,15 @@ fn parse_call_result(value: &Value) -> McpToolCallResult {
     if text.is_empty() {
         if let Some(structured) = value.get("structuredContent") {
             text = structured.to_string();
+        } else if !images.is_empty() {
+            text = "(see attached image)".to_string();
         }
     }
-    McpToolCallResult { is_error, text }
+    McpToolCallResult {
+        is_error,
+        text,
+        images,
+    }
 }
 
 enum MrtrAction {
@@ -431,4 +467,59 @@ fn input_request_kind(request: &Value) -> Option<ElicitKind> {
         return Some(ElicitKind::Url);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_call_result_extracts_images_and_image_resources() {
+        let val = json!({
+            "content": [
+                { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" },
+                {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///tmp/shot.webp",
+                        "mimeType": "image/webp",
+                        "blob": "UklGRg=="
+                    }
+                },
+                {
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///tmp/blob.bin",
+                        "mimeType": "application/octet-stream",
+                        "blob": "AAAA"
+                    }
+                }
+            ],
+            "isError": false
+        });
+        let parsed = parse_call_result(&val);
+        assert!(!parsed.is_error);
+        assert_eq!(parsed.images.len(), 2);
+        assert_eq!(parsed.images[0].mime_type, "image/png");
+        assert_eq!(parsed.images[1].mime_type, "image/webp");
+        assert!(parsed.text.contains("[image: image/png]"));
+        assert!(parsed
+            .text
+            .contains("[image resource 'file:///tmp/shot.webp': image/webp]"));
+        assert!(parsed
+            .text
+            .contains("[binary resource 'file:///tmp/blob.bin'"));
+    }
+
+    #[test]
+    fn parse_call_result_uses_placeholder_for_image_only_response() {
+        let val = json!({
+            "content": [
+                { "type": "image", "data": "AAAA", "mimeType": "image/jpeg" }
+            ]
+        });
+        let parsed = parse_call_result(&val);
+        assert_eq!(parsed.images.len(), 1);
+        assert!(!parsed.text.is_empty());
+    }
 }

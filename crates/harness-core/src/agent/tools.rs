@@ -4,8 +4,10 @@ use tokio::sync::mpsc;
 
 use super::compaction::estimate_message_tokens;
 use crate::components::FILTER_RAW_CAPTURE_BYTES;
+use crate::crypto::base64_decode;
 use crate::debug_log;
 use crate::hooks::HookEvent;
+use crate::image::{ImageAttachment, MAX_IMAGES_PER_TURN};
 use crate::llm::{LlmClient, Message};
 use crate::mcp::types::ElicitExchange;
 use crate::tool::{
@@ -21,11 +23,12 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
     args_json: &str,
     timeout: u64,
     events: &mpsc::UnboundedSender<AgentEvent>,
-) -> (String, bool) {
+) -> (String, bool, Vec<ImageAttachment>) {
     let ToolRoute::Mcp { server, tool, .. } = route else {
         return (
             "Error: internal routing error for MCP tool call.".to_string(),
             true,
+            Vec::new(),
         );
     };
     let wire_name = route.display_name();
@@ -57,8 +60,9 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
                     stderr: err_text.clone(),
                 },
                 summary: None,
+                images: Vec::new(),
             });
-            return (err_text, true);
+            return (err_text, true, Vec::new());
         }
     };
     let (elicit_tx, elicit_rx) = mpsc::channel::<ElicitExchange>(1);
@@ -75,19 +79,62 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
             let failed = result.is_error;
             let sanitized = sanitize_terminal_output(&result.text);
             let truncated = truncate_output_with_spill(&sanitized, max_output_bytes, &wire_name);
-            let formatted = if truncated.is_empty() {
-                "(no output)".to_string()
+            let mut attached_images = Vec::new();
+            let mut image_notes = Vec::new();
+            if !result.images.is_empty() {
+                if let Some(ref store) = agent.attachment_store {
+                    let label = format!("{server}:{tool}");
+                    for (idx, img) in result.images.iter().take(MAX_IMAGES_PER_TURN).enumerate() {
+                        match base64_decode(&img.data_base64)
+                            .and_then(|bytes| store.ingest_bytes(&bytes, &label))
+                        {
+                            Ok(att) => attached_images.push(att),
+                            Err(err) => {
+                                let note = format!(
+                                    "[MCP image #{} ({}) skipped: {err:#}]",
+                                    idx + 1,
+                                    img.mime_type
+                                );
+                                debug_log::log("tool.image", &note);
+                                image_notes.push(note);
+                            }
+                        }
+                    }
+                    if result.images.len() > MAX_IMAGES_PER_TURN {
+                        image_notes.push(format!(
+                            "[{} additional MCP images omitted; limit is {MAX_IMAGES_PER_TURN}]",
+                            result.images.len() - MAX_IMAGES_PER_TURN
+                        ));
+                    }
+                } else {
+                    image_notes
+                        .push("[MCP images skipped: attachment store unavailable]".to_string());
+                }
+            }
+            let mut formatted = if truncated.is_empty() {
+                if attached_images.is_empty() {
+                    "(no output)".to_string()
+                } else {
+                    "(see attached image)".to_string()
+                }
             } else if failed {
                 format!("status: mcp_error\n{truncated}")
             } else {
                 truncated
             };
+            if !image_notes.is_empty() {
+                if !formatted.is_empty() {
+                    formatted.push('\n');
+                }
+                formatted.push_str(&image_notes.join("\n"));
+            }
             debug_log::log(
                 "tool.result",
                 &format!(
-                    "kind=mcp elapsed={}ms server={server} tool={tool} is_error={failed} raw={}B llm_text={}B",
+                    "kind=mcp elapsed={}ms server={server} tool={tool} is_error={failed} raw={}B images={} llm_text={}B",
                     started.elapsed().as_millis(),
                     result.text.len(),
+                    attached_images.len(),
                     formatted.len()
                 ),
             );
@@ -109,8 +156,9 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
                     stderr: String::new(),
                 },
                 summary: None,
+                images: attached_images.clone(),
             });
-            (formatted, failed)
+            (formatted, failed, attached_images)
         }
         Ok(Err(err)) => {
             let err_text = format!("Error: {err:#}");
@@ -131,8 +179,9 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
                     stderr: err_text.clone(),
                 },
                 summary: None,
+                images: Vec::new(),
             });
-            (err_text, true)
+            (err_text, true, Vec::new())
         }
         Err(_) => {
             agent.mcp.kill_server_for(&wire_name).await;
@@ -149,8 +198,9 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
                     stderr: err_text.clone(),
                 },
                 summary: None,
+                images: Vec::new(),
             });
-            (err_text, true)
+            (err_text, true, Vec::new())
         }
     }
 }
@@ -161,7 +211,7 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
     payload: &str,
     timeout: u64,
     events: &mpsc::UnboundedSender<AgentEvent>,
-) -> (String, bool) {
+) -> (String, bool, Vec<ImageAttachment>) {
     let route = ToolRoute::Builtin(kind);
     let _ = events.send(AgentEvent::Executing {
         kind: route.clone(),
@@ -185,6 +235,7 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
         payload,
     );
 
+    let mut python_image_paths: Vec<std::path::PathBuf> = Vec::new();
     let output = match kind {
         ToolKind::Bash => {
             let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
@@ -206,12 +257,14 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
             let _ = fwd_task.await;
             res
         }
-        ToolKind::ExecuteCode => {
-            agent
-                .python
-                .execute(payload, timeout, max_output_bytes)
-                .await
-        }
+        ToolKind::ExecuteCode => agent
+            .python
+            .execute_with_images(payload, timeout, max_output_bytes)
+            .await
+            .map(|outcome| {
+                python_image_paths = outcome.attached_images;
+                outcome.output
+            }),
         ToolKind::Skill => {
             let output = match agent.skills.get_for_model(payload) {
                 Some(skill) => ToolOutput {
@@ -244,7 +297,29 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
     match output {
         Ok(tool_output) => {
             let failed = tool_output.timed_out || tool_output.exit_code != Some(0);
-            let (formatted, summary) = if kind == ToolKind::Skill {
+            let mut attached_images = Vec::new();
+            let mut image_notes = Vec::new();
+            if !python_image_paths.is_empty() {
+                if let Some(ref store) = agent.attachment_store {
+                    for path in python_image_paths.iter().take(MAX_IMAGES_PER_TURN) {
+                        match store.ingest_file(path, &agent.workdir) {
+                            Ok(att) => attached_images.push(att),
+                            Err(err) => {
+                                let note = format!(
+                                    "[h.attach_image('{}') failed: {err:#}]",
+                                    path.display()
+                                );
+                                debug_log::log("tool.image", &note);
+                                image_notes.push(note);
+                            }
+                        }
+                    }
+                } else {
+                    image_notes
+                        .push("[h.attach_image skipped: attachment store unavailable]".to_string());
+                }
+            }
+            let (mut formatted, summary) = if kind == ToolKind::Skill {
                 let text = if failed {
                     tool_output.stderr.clone()
                 } else {
@@ -260,6 +335,12 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
             } else {
                 (tool_output.format_for_llm(), None)
             };
+            if !image_notes.is_empty() {
+                if !formatted.ends_with('\n') {
+                    formatted.push('\n');
+                }
+                formatted.push_str(&image_notes.join("\n"));
+            }
             if debug_log::is_enabled() {
                 debug_log::log(
                     "tool.result",
@@ -303,6 +384,7 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                 command: payload.to_string(),
                 output: ui_output,
                 summary,
+                images: attached_images.clone(),
             });
             agent
                 .hooks
@@ -317,7 +399,7 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                     &agent.workdir,
                 )
                 .await;
-            (formatted, failed)
+            (formatted, failed, attached_images)
         }
         Err(err) => {
             let err_text = format!("Error: {err:#}");
@@ -339,8 +421,9 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                     stderr: err_text.clone(),
                 },
                 summary: None,
+                images: Vec::new(),
             });
-            (err_text, true)
+            (err_text, true, Vec::new())
         }
     }
 }
@@ -374,7 +457,7 @@ pub(super) async fn execute_tool_call<C: LlmClient>(
     payload: &str,
     timeout: u64,
     events: &mpsc::UnboundedSender<AgentEvent>,
-) -> (String, bool) {
+) -> (String, bool, Vec<ImageAttachment>) {
     match route {
         ToolRoute::Builtin(kind) => {
             execute_builtin_tool_call(agent, kind, payload, timeout, events).await

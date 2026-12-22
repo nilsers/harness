@@ -5,7 +5,8 @@ use tokio::sync::mpsc;
 
 use crate::debug_log;
 use crate::goal::build_post_compaction_prompt_with_tasks;
-use crate::llm::{LlmClient, Message, ToolDefinition};
+use crate::image::{estimate_image_tokens, parse_attachment_uri_with_dims, ImageAttachment};
+use crate::llm::{ContentPart, ImageDetail, LlmClient, Message, MessageContent, ToolDefinition};
 use crate::model_limits::{
     fallback_msg_max_bytes, fallback_trim_target_tokens, shrink_tool_max_bytes,
     summary_input_target_tokens,
@@ -120,13 +121,38 @@ fn count_json_chars(value: &serde_json::Value, acc: &mut usize) {
 
 pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
     let mut chars = 0usize;
+    let mut image_tokens = 0u64;
     let mut chars_per_token = PROSE_CHARS_PER_TOKEN;
-    if let Some(content) = &msg.content {
-        let content_chars = content.chars().count();
-        chars += content_chars;
-        if msg.role == "tool" || is_dense_text(content) {
-            chars_per_token = DENSE_CHARS_PER_TOKEN;
+    match &msg.content {
+        Some(MessageContent::Text(content)) => {
+            chars += content.chars().count();
+            if msg.role == "tool" || is_dense_text(content) {
+                chars_per_token = DENSE_CHARS_PER_TOKEN;
+            }
         }
+        Some(MessageContent::Parts(parts)) => {
+            for part in parts {
+                match part {
+                    ContentPart::Text { text } => {
+                        chars += text.chars().count();
+                        if msg.role == "tool" || is_dense_text(text) {
+                            chars_per_token = DENSE_CHARS_PER_TOKEN;
+                        }
+                    }
+                    ContentPart::ImageUrl { image_url } => {
+                        let dims =
+                            parse_attachment_uri_with_dims(&image_url.url).and_then(|p| p.dims);
+                        let detail = image_url.detail.unwrap_or(ImageDetail::Auto);
+                        image_tokens = image_tokens.saturating_add(estimate_image_tokens(
+                            dims.map(|d| d.0),
+                            dims.map(|d| d.1),
+                            detail,
+                        ));
+                    }
+                }
+            }
+        }
+        None => {}
     }
     if let Some(calls) = &msg.tool_calls {
         for call in calls {
@@ -136,7 +162,9 @@ pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
         }
         chars_per_token = DENSE_CHARS_PER_TOKEN;
     }
-    apply_chars_per_token(chars, chars_per_token) + 8
+    apply_chars_per_token(chars, chars_per_token)
+        .saturating_add(image_tokens)
+        .saturating_add(8)
 }
 
 pub(super) fn estimate_messages_tokens(messages: &[Message]) -> u64 {
@@ -256,9 +284,11 @@ fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec
         for group in kept {
             for mut msg in group.iter().cloned() {
                 if msg.role == "tool" {
-                    if let Some(content) = msg.content.as_deref() {
+                    if let Some(content) = msg.text().map(str::to_string) {
                         if content.len() > byte_cap {
-                            msg.content = Some(truncate_utf8_head_tail(content, byte_cap));
+                            msg.content = Some(MessageContent::Text(truncate_utf8_head_tail(
+                                &content, byte_cap,
+                            )));
                         }
                     }
                 }
@@ -278,9 +308,15 @@ fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec
         let non_sys = shrunk.len().saturating_sub(1).max(1);
         let per_msg_bytes = ((target_tokens as usize).saturating_mul(4) / non_sys).max(256);
         for msg in shrunk.iter_mut().skip(1 + usize::from(system.is_some())) {
-            if let Some(content) = msg.content.as_deref() {
+            if let Some(content) = msg.content.as_mut() {
+                content.strip_images();
+            }
+            if let Some(content) = msg.text().map(str::to_string) {
                 if content.len() > per_msg_bytes {
-                    msg.content = Some(truncate_utf8_head_tail(content, per_msg_bytes));
+                    msg.content = Some(MessageContent::Text(truncate_utf8_head_tail(
+                        &content,
+                        per_msg_bytes,
+                    )));
                 }
             }
         }
@@ -310,7 +346,7 @@ fn collapse_superseded_tasks_in_groups(groups: &mut [Vec<Message>]) {
                     .as_deref()
                     .is_some_and(|id| superseded_ids.contains(id))
             {
-                msg.content = Some("[superseded task update]".to_string());
+                msg.content = Some(MessageContent::Text("[superseded task update]".to_string()));
             }
         }
     }
@@ -348,7 +384,7 @@ pub(super) fn collapse_superseded_tasks_in_summary_input(messages: &mut [Message
                 .as_deref()
                 .is_some_and(|id| superseded_ids.contains(id))
         {
-            msg.content = Some("[superseded task update]".to_string());
+            msg.content = Some(MessageContent::Text("[superseded task update]".to_string()));
         }
     }
 }
@@ -402,9 +438,14 @@ fn fallback_trim_messages(
         let mut out = vec![Message::system(system_prompt.to_string()), notice.clone()];
         for group in kept {
             for mut msg in group.iter().cloned() {
-                if let Some(content) = msg.content.as_deref() {
+                if let Some(c) = msg.content.as_mut() {
+                    c.strip_images();
+                }
+                if let Some(content) = msg.text().map(str::to_string) {
                     if content.len() > byte_cap {
-                        msg.content = Some(truncate_utf8_head_tail(content, byte_cap));
+                        msg.content = Some(MessageContent::Text(truncate_utf8_head_tail(
+                            &content, byte_cap,
+                        )));
                     }
                 }
                 out.push(msg);
@@ -422,9 +463,12 @@ fn fallback_trim_messages(
     if estimate_messages_tokens(&trimmed) > target_tokens && trimmed.len() > 1 {
         let tighter_bytes = (msg_max_bytes / 2).max(512);
         for msg in trimmed.iter_mut().skip(1) {
-            if let Some(content) = msg.content.as_deref() {
+            if let Some(content) = msg.text().map(str::to_string) {
                 if content.len() > tighter_bytes {
-                    msg.content = Some(truncate_utf8_head_tail(content, tighter_bytes));
+                    msg.content = Some(MessageContent::Text(truncate_utf8_head_tail(
+                        &content,
+                        tighter_bytes,
+                    )));
                 }
             }
         }
@@ -538,14 +582,16 @@ fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> bool {
         if msg.role != "tool" {
             continue;
         }
-        let Some(content) = msg.content.clone() else {
+        let Some(content) = msg.text().map(str::to_string) else {
             continue;
         };
         if content.len() <= AGED_TOOL_OUTPUT_MIN_BYTES {
             continue;
         }
         if let Some(path) = spill_tool_payload(&content, spill_label, &mut spill_idx) {
-            msg.content = Some(build_offloaded_preview(&content, &path));
+            msg.content = Some(MessageContent::Text(build_offloaded_preview(
+                &content, &path,
+            )));
             changed = true;
         }
     }
@@ -609,13 +655,27 @@ impl<C: LlmClient> Agent<C> {
         policy: CompactionPolicy,
         incoming_text: &str,
     ) -> bool {
+        self.needs_compaction_for_incoming_with_images(policy, incoming_text, &[])
+    }
+
+    pub(super) fn needs_compaction_for_incoming_with_images(
+        &self,
+        policy: CompactionPolicy,
+        incoming_text: &str,
+        images: &[ImageAttachment],
+    ) -> bool {
         if self.needs_compaction_with(policy) {
             return true;
         }
         if !self.context_tokens_stale && self.messages.len() > 2 && policy.compact_tokens > 0 {
+            let incoming_img_tokens: u64 = images
+                .iter()
+                .map(|img| estimate_image_tokens(img.width, img.height, ImageDetail::Auto))
+                .sum();
             let projected = self
                 .context_tokens
-                .saturating_add(estimate_text_tokens(incoming_text));
+                .saturating_add(estimate_text_tokens(incoming_text))
+                .saturating_add(incoming_img_tokens);
             return projected >= policy.compact_tokens;
         }
         false
@@ -757,7 +817,8 @@ impl<C: LlmClient> Agent<C> {
             ) {
                 self.messages = trimmed;
                 if self.last_summary.is_none() && self.messages.len() > 1 {
-                    if let Some(text) = self.messages[1].content.clone() {
+                    let text = self.messages[1].text_lossy().into_owned();
+                    if !text.is_empty() {
                         self.last_summary = Some(text);
                     }
                 }
@@ -786,6 +847,11 @@ impl<C: LlmClient> Agent<C> {
     ) -> Option<String> {
         let mut summary_messages = cache_aligned_summary_messages(&self.messages, summary_messages);
         collapse_superseded_tasks_in_summary_input(&mut summary_messages);
+        for msg in &mut summary_messages {
+            if let Some(content) = msg.content.as_mut() {
+                content.strip_images();
+            }
+        }
         summary_messages.push(Message::user(request_prompt));
 
         let resp = match self.client.chat_completion(&summary_messages, &[]).await {
@@ -804,7 +870,7 @@ impl<C: LlmClient> Agent<C> {
         resp.choices
             .into_iter()
             .next()
-            .and_then(|c| c.message.content)
+            .map(|c| c.message.text_lossy().into_owned())
             .filter(|s| !s.trim().is_empty())
     }
 }

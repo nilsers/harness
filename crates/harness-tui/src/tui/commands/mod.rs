@@ -216,6 +216,18 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
+        name: "/image",
+        args: "[paste|<path>|list|rm <n>|clear]",
+        description: "Attach, inspect, or remove pending image attachments",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/paste",
+        args: "",
+        description: "Attach an image from the system clipboard (Ctrl+V)",
+        takes_args: false,
+    },
+    SlashCommandSpec {
         name: "/quit",
         args: "",
         description: "Quit harness",
@@ -337,6 +349,12 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/tasks" => {
             tasks_cmd(app, agent, active_task, rest).await;
+        }
+        "/image" | "/attach" => {
+            image_cmd(app, rest);
+        }
+        "/paste" => {
+            image_cmd(app, "paste");
         }
         "/quit" | "/exit" => {
             quit_cmd(app);

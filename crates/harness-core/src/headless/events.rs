@@ -52,16 +52,23 @@ pub(super) fn json_event_payload(ev: &AgentEvent) -> Option<serde_json::Value> {
             kind,
             output,
             summary,
+            images,
             ..
-        } => serde_json::json!({
-            "type": "tool_result",
-            "tool": kind.display_name(),
-            "exit_code": output.exit_code,
-            "timed_out": output.timed_out,
-            "stdout": output.stdout,
-            "stderr": output.stderr,
-            "summary": summary,
-        }),
+        } => {
+            let mut payload = serde_json::json!({
+                "type": "tool_result",
+                "tool": kind.display_name(),
+                "exit_code": output.exit_code,
+                "timed_out": output.timed_out,
+                "stdout": output.stdout,
+                "stderr": output.stderr,
+                "summary": summary,
+            });
+            if !images.is_empty() {
+                payload["images"] = serde_json::json!(images);
+            }
+            payload
+        }
         AgentEvent::ToolDeclined { kind, .. } => serde_json::json!({
             "type": "tool_declined",
             "tool": kind.display_name(),

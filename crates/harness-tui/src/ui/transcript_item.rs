@@ -66,6 +66,70 @@ pub(super) fn append_transcript_item(
             lines.push(pad_line);
             lines.push(Line::raw(""));
         }
+        TranscriptItem::UserWithImages { text, images } => {
+            let band_style = Style::default().bg(palette.user_bg);
+            let width = (transcript_width as usize).max(1);
+            let pad_line = Line::from(Span::styled("\u{00A0}", band_style)).style(band_style);
+            let ts_label = timestamp
+                .filter(|&s| s > 0)
+                .map(|s| format!("[{}]", format_hhmm(s)))
+                .unwrap_or_default();
+
+            let user_lines: Vec<&str> = if text.is_empty() {
+                Vec::new()
+            } else {
+                text.lines().collect()
+            };
+            lines.push(pad_line.clone());
+            for (idx, l) in user_lines.iter().enumerate() {
+                let left = format!("  {l}");
+                let left_w = Span::raw(left.as_str()).width();
+                let right_margin = 2usize;
+                if idx == 0
+                    && !ts_label.is_empty()
+                    && left_w + ts_label.len() + right_margin + 2 <= width
+                {
+                    let pad = width.saturating_sub(left_w + ts_label.len() + right_margin);
+                    lines.push(
+                        Line::from(vec![
+                            Span::styled(left, band_style),
+                            Span::styled(" ".repeat(pad), band_style),
+                            Span::styled(ts_label.clone(), band_style.add_modifier(Modifier::DIM)),
+                        ])
+                        .style(band_style),
+                    );
+                } else {
+                    lines.push(Line::from(Span::styled(left, band_style)).style(band_style));
+                }
+            }
+            for (idx, img) in images.iter().enumerate() {
+                let badge = format!("  [image {}] {}", idx + 1, img.format_badge());
+                if idx == 0 && user_lines.is_empty() && !ts_label.is_empty() {
+                    let left_w = Span::raw(badge.as_str()).width();
+                    let right_margin = 2usize;
+                    if left_w + ts_label.len() + right_margin + 2 <= width {
+                        let pad = width.saturating_sub(left_w + ts_label.len() + right_margin);
+                        lines.push(
+                            Line::from(vec![
+                                Span::styled(badge, band_style.fg(palette.cyan)),
+                                Span::styled(" ".repeat(pad), band_style),
+                                Span::styled(
+                                    ts_label.clone(),
+                                    band_style.add_modifier(Modifier::DIM),
+                                ),
+                            ])
+                            .style(band_style),
+                        );
+                        continue;
+                    }
+                }
+                lines.push(
+                    Line::from(Span::styled(badge, band_style.fg(palette.cyan))).style(band_style),
+                );
+            }
+            lines.push(pad_line);
+            lines.push(Line::raw(""));
+        }
         TranscriptItem::Assistant(text) => {
             let md_width = transcript_width.saturating_sub(1);
             for md_line in render_markdown(text, md_width, palette, icon_mode) {
@@ -106,6 +170,7 @@ pub(super) fn append_transcript_item(
             output,
             summary,
             duration_ms,
+            images,
         } => {
             let is_ok = !output.timed_out && output.exit_code == Some(0);
             let tool_bg = if is_ok {
@@ -337,6 +402,16 @@ pub(super) fn append_transcript_item(
                         }
                     }
                 }
+            }
+
+            for img in images {
+                lines.push(
+                    Line::from(Span::styled(
+                        format!("  [image] {}", img.format_badge()),
+                        band_style.fg(palette.cyan),
+                    ))
+                    .style(band_style),
+                );
             }
 
             lines.push(pad_line);

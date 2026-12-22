@@ -52,6 +52,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width);
     let input_height = (visual_input_lines.len().clamp(1, MAX_INPUT_VISIBLE_LINES) as u16) + 2;
     let queue_height = if app.queued_messages.is_empty() { 0 } else { 1 };
+    let attachment_height = if app.pending_images.is_empty() { 0 } else { 1 };
     let search_height = if app.search.active { 1 } else { 0 };
 
     let topbar_height = topbar_visible(app) as u16;
@@ -62,6 +63,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             + bar_height
             + search_height
             + queue_height
+            + attachment_height
             + input_height
             + footer_height
             + 5,
@@ -81,6 +83,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             Constraint::Length(bar_height),
             Constraint::Length(search_height),
             Constraint::Length(queue_height),
+            Constraint::Length(attachment_height),
             Constraint::Length(input_height),
             Constraint::Length(footer_height),
         ])
@@ -131,8 +134,11 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     if queue_height > 0 {
         render_queue_banner(frame, chunks[5], app, palette);
     }
-    render_input(frame, chunks[6], app, &visual_input_lines, palette);
-    render_status_footer(frame, chunks[7], app, palette);
+    if attachment_height > 0 {
+        render_attachment_bar(frame, chunks[6], &app.pending_images, palette);
+    }
+    render_input(frame, chunks[7], app, &visual_input_lines, palette);
+    render_status_footer(frame, chunks[8], app, palette);
     render_topbar(frame, chunks[0], app, palette);
 
     if !app.has_blocking_modal() && !app.search.active && app.rename_mode.is_none() {
@@ -140,8 +146,10 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         if !matches.is_empty() {
             let anchor = if queue_height > 0 {
                 chunks[5]
-            } else {
+            } else if attachment_height > 0 {
                 chunks[6]
+            } else {
+                chunks[7]
             };
             render_slash_autocomplete(frame, anchor, &matches, app.slash_selected, palette);
         } else if !app.mention_dismissed {
@@ -150,8 +158,10 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
                 if mention.is_some() && !candidates.is_empty() {
                     let anchor = if queue_height > 0 {
                         chunks[5]
-                    } else {
+                    } else if attachment_height > 0 {
                         chunks[6]
+                    } else {
+                        chunks[7]
                     };
                     render_mention_autocomplete(
                         frame,
@@ -392,15 +402,62 @@ fn render_toast(
     );
 }
 
+fn render_attachment_bar(
+    frame: &mut Frame,
+    area: Rect,
+    images: &[harness_core::image::ImageAttachment],
+    palette: &Palette,
+) {
+    let mut spans: Vec<Span<'static>> = vec![
+        Span::styled(" IMAGES ", badge_style(palette.cyan)),
+        Span::raw(" "),
+    ];
+    let max_w = area.width as usize;
+    let mut used = spans_width(&spans);
+    for (idx, img) in images.iter().enumerate() {
+        let chip = format!("[{}] {}  ", idx + 1, img.format_badge());
+        let chip_w = chip.chars().count();
+        if used + chip_w > max_w.saturating_sub(2) && idx > 0 {
+            spans.push(Span::styled(
+                format!("+{} more", images.len() - idx),
+                muted_style(),
+            ));
+            break;
+        }
+        spans.push(Span::styled(
+            format!("[{}] ", idx + 1),
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!("{}  ", img.format_badge()),
+            Style::default(),
+        ));
+        used += chip_w;
+    }
+    if used + 20 <= max_w {
+        spans.push(Span::styled("(Backspace removes)", muted_style()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
 fn render_queue_banner(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let count = app.queued_messages.len();
-    let first = app
+    let (first, img_count) = app
         .queued_messages
         .front()
-        .map(|s| s.lines().next().unwrap_or("").trim())
-        .unwrap_or("");
-    let preview: String = first.chars().take(48).collect();
-    let ellipsis = if first.chars().count() > 48 {
+        .map(|q| (q.text.lines().next().unwrap_or("").trim(), q.images.len()))
+        .unwrap_or(("", 0));
+    let label = if first.is_empty() && img_count > 0 {
+        format!("[{img_count} image(s)]")
+    } else if img_count > 0 {
+        format!("{first} [+{img_count} img]")
+    } else {
+        first.to_string()
+    };
+    let preview: String = label.chars().take(48).collect();
+    let ellipsis = if label.chars().count() > 48 {
         "…"
     } else {
         ""

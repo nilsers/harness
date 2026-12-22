@@ -7,9 +7,10 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 use super::events;
-use crate::agent::{run_goal, Agent, AgentEvent, ApprovalDecision};
+use crate::agent::{run_goal_with_images, Agent, AgentEvent, ApprovalDecision, GoalInput};
 use crate::goal::GoalOutcome;
 use crate::herdr::{format_approval_message, HerdrReporter, HerdrSnapshot, HerdrState};
+use crate::image::ImageAttachment;
 use crate::llm::{LlmClient, Message};
 use crate::osc::{BlockedKind, Osc7501Reporter, OscStatus};
 use crate::session::{build_session_title_prompt, Session, SessionStore};
@@ -18,6 +19,7 @@ use crate::tasks::TaskStore;
 #[derive(Default)]
 pub struct HeadlessGoalConfig<'a> {
     pub objective: &'a str,
+    pub initial_images: Vec<ImageAttachment>,
     pub verify_code: Option<&'a str>,
     pub max_iterations: Option<NonZeroUsize>,
     pub compact_tokens: u64,
@@ -34,6 +36,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
 ) -> i32 {
     let HeadlessGoalConfig {
         objective,
+        initial_images,
         verify_code,
         max_iterations,
         compact_tokens,
@@ -60,10 +63,13 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         initial_session.unwrap_or_else(|| Session::new(agent.model.clone(), agent.workdir.clone()));
     agent.bind_task_session(active_session.id.clone(), TaskStore::global().ok());
     let handle = tokio::spawn(async move {
-        run_goal(
+        run_goal_with_images(
             &mut agent,
-            &obj,
-            verify.as_deref(),
+            GoalInput {
+                objective: &obj,
+                initial_images: &initial_images,
+                verify_code: verify.as_deref(),
+            },
             max_iterations,
             compact_tokens,
             compact_message_count,
@@ -288,6 +294,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                 kind,
                 output,
                 summary,
+                images,
                 ..
             } => {
                 if stdout_needs_newline {
@@ -317,6 +324,11 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                     if !output.stderr.is_empty() {
                         eprint!("{}", output.stderr);
                         let _ = io::stderr().flush();
+                    }
+                }
+                if !images.is_empty() {
+                    for img in &images {
+                        println!("[image] {}", img.format_badge());
                     }
                 }
             }
@@ -514,7 +526,8 @@ async fn maybe_generate_headless_title<C: LlmClient + 'static>(
             .choices
             .into_iter()
             .next()
-            .and_then(|c| c.message.content),
+            .map(|c| c.message.text_lossy().into_owned())
+            .filter(|s| !s.is_empty()),
         Err(_) => None,
     };
     let Some(raw) = raw else {
