@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::code::files::SKIP_DIRS;
 use crate::crypto::sha256_hex;
+use crate::files::SKIP_DIRS;
 
 /// Manifest format version; bump when the payload layout changes.
 pub const MANIFEST_VERSION: u32 = 1;

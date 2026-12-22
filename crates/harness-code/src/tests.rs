@@ -84,18 +84,17 @@ mod tempfile_stub {
 }
 
 pub(crate) fn env_mutex() -> &'static std::sync::Mutex<()> {
-    crate::tool::env_mutex()
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &LOCK
 }
 
-use crate::code::files::{
+use crate::files::{
     extract_numbered_lines, normalize_rel_path, read_workspace_file, slice_utf8_safe,
 };
-use crate::code::format::{format_outline, format_symbol_slice, format_syntax_check};
-use crate::code::model::{DefTarget, Provenance, ShowSelector, SymbolKind};
-use crate::code::treesitter::{
-    bundled_language_names, language_for_path, queries, BundledLanguage,
-};
-use crate::code::CodeWorkspace;
+use crate::format::{format_outline, format_symbol_slice, format_syntax_check};
+use crate::model::{DefTarget, Provenance, ShowSelector, SymbolKind};
+use crate::treesitter::{bundled_language_names, language_for_path, queries, BundledLanguage};
+use crate::CodeWorkspace;
 
 const RUST_FIXTURE: &str = r#"
 //! Module docs with ünïcödé.
@@ -528,7 +527,7 @@ fn list_workspace_files_respects_gitignore_and_fallback_skips_vendor_dirs() {
     dir.write("node_modules/pkg/index.js", "module.exports = 1;\n");
     dir.write("docs/readme.md", "# docs\n");
 
-    let all = crate::code::files::list_workspace_files(dir.path(), None, 100);
+    let all = crate::files::list_workspace_files(dir.path(), None, 100);
     let all = match all {
         Ok(v) => v,
         Err(e) => panic!("list: {e}"),
@@ -539,7 +538,7 @@ fn list_workspace_files_respects_gitignore_and_fallback_skips_vendor_dirs() {
     assert!(!all.iter().any(|p| p.starts_with("node_modules/")));
     assert!(!all.iter().any(|p| p.ends_with(".md")));
 
-    let scoped = crate::code::files::list_workspace_files(dir.path(), Some("src"), 100);
+    let scoped = crate::files::list_workspace_files(dir.path(), Some("src"), 100);
     let scoped = match scoped {
         Ok(v) => v,
         Err(e) => panic!("scoped list: {e}"),
@@ -561,7 +560,7 @@ fn list_workspace_files_respects_gitignore_and_fallback_skips_vendor_dirs() {
     assert!(init.status.success(), "git init failed");
     dir.write("scratch.rs", "fn ignored() {}\n");
     std::fs::write(dir.path().join(".gitignore"), "scratch.rs\n").ok();
-    let git_list = crate::code::files::list_workspace_files(dir.path(), None, 100);
+    let git_list = crate::files::list_workspace_files(dir.path(), None, 100);
     let git_list = match git_list {
         Ok(v) => v,
         Err(e) => panic!("git list: {e}"),
@@ -582,7 +581,7 @@ fn refs_find_call_sites_and_ignore_comments_and_strings() {
         "// helper is documented here\n// const helper = \"text\";\nuse crate::helper;\npub fn other() -> i32 { helper() }\n",
     );
 
-    let result = ws.refs("helper", crate::code::model::RefRoleFilter::Read, 100);
+    let result = ws.refs("helper", crate::model::RefRoleFilter::Read, 100);
     let result = match result {
         Ok(v) => v,
         Err(e) => panic!("refs: {e}"),
@@ -743,14 +742,14 @@ fn impls_resolve_both_directions_across_languages() {
 
 mod scip_tests {
     use super::tempfile_stub::TempDir;
-    use crate::code::scip::config::{discover_index_files, ScipConfig, ScipIndexEntry};
-    use crate::code::scip::model::{
+    use crate::scip::config::{discover_index_files, ScipConfig, ScipIndexEntry};
+    use crate::scip::model::{
         decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipMetadata, ScipOccurrence,
         ScipRange, ScipRelationship, ScipSymbolDocumentation, ScipSymbolInfo, ScipSymbolKind,
         ScipToolInfo, SymbolRoles,
     };
-    use crate::code::scip::proto::WireReader;
-    use crate::code::scip::{RoleFilter, ScipLookup, ScipWorkspace};
+    use crate::scip::proto::WireReader;
+    use crate::scip::{RoleFilter, ScipLookup, ScipWorkspace};
 
     struct Buf(Vec<u8>);
 
@@ -1537,12 +1536,12 @@ mod scip_tests {
 #[cfg(test)]
 mod phase5_tests {
     use super::tempfile_stub::TempDir;
-    use crate::code::model::{CodeBackend, Provenance, RefRoleFilter};
-    use crate::code::scip::config::{discover_index_files, ScipConfig};
-    use crate::code::scip::model::{
+    use crate::model::{CodeBackend, Provenance, RefRoleFilter};
+    use crate::scip::config::{discover_index_files, ScipConfig};
+    use crate::scip::model::{
         PositionEncoding, ScipDocument, ScipIndex, ScipSymbolKind, ScipToolInfo, SymbolRoles,
     };
-    use crate::code::{format_prompt_section, CodeWorkspace};
+    use crate::{format_prompt_section, CodeWorkspace};
 
     struct Buf(Vec<u8>);
 
@@ -1725,8 +1724,8 @@ mod phase5_tests {
         });
         index.documents.push(ScipDocument {
             relative_path: rel.to_string(),
-            occurrences: vec![crate::code::scip::model::ScipOccurrence {
-                range: crate::code::scip::model::ScipRange {
+            occurrences: vec![crate::scip::model::ScipOccurrence {
+                range: crate::scip::model::ScipRange {
                     start_line: 0,
                     start_col: 0,
                     end_line: 0,
@@ -1737,14 +1736,13 @@ mod phase5_tests {
                 syntax_kind: 0,
                 enclosing_range: None,
             }],
-            symbols: vec![crate::code::scip::model::ScipSymbolInfo {
+            symbols: vec![crate::scip::model::ScipSymbolInfo {
                 symbol: symbol.to_string(),
-                documentation: crate::code::scip::model::ScipSymbolDocumentation::default(),
+                documentation: crate::scip::model::ScipSymbolDocumentation::default(),
                 relationships: Vec::new(),
                 kind,
                 display_name: display.to_string(),
-                signature_documentation: crate::code::scip::model::ScipSymbolDocumentation::default(
-                ),
+                signature_documentation: crate::scip::model::ScipSymbolDocumentation::default(),
                 enclosing_symbol: String::new(),
             }],
             language: "Test".to_string(),
@@ -1759,7 +1757,7 @@ mod phase5_tests {
         dir.write("a.rs", "fn alpha() {}\n");
         let ws = CodeWorkspace::new(dir.path().to_path_buf());
 
-        let result = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let result = ws.def(&crate::model::DefTarget::Symbol("alpha".to_string()));
         let result = match result {
             Ok(result) => result,
             Err(err) => panic!("def failed: {err}"),
@@ -1780,7 +1778,7 @@ mod phase5_tests {
             ),
         );
         let ws = CodeWorkspace::new(dir.path().to_path_buf());
-        let result = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let result = ws.def(&crate::model::DefTarget::Symbol("alpha".to_string()));
         let result = match result {
             Ok(result) => result,
             Err(err) => panic!("def failed: {err}"),
@@ -1855,7 +1853,7 @@ mod phase5_tests {
         };
         assert_eq!(outline.items.len(), 1);
 
-        let def = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let def = ws.def(&crate::model::DefTarget::Symbol("alpha".to_string()));
         let def = match def {
             Ok(def) => def,
             Err(err) => panic!("def failed: {err}"),
@@ -1879,7 +1877,7 @@ mod phase5_tests {
         dir.write("a.rs", "fn alpha() {}\n");
 
         let ws = CodeWorkspace::with_options(dir.path().to_path_buf(), CodeBackend::Scip, None);
-        let err = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let err = ws.def(&crate::model::DefTarget::Symbol("alpha".to_string()));
         assert!(err.is_err(), "expected actionable error without index");
         let err_text = match err {
             Err(err) => format!("{err:#}"),
@@ -1899,7 +1897,7 @@ mod phase5_tests {
         );
         let ws =
             CodeWorkspace::with_options(dir.path().to_path_buf(), CodeBackend::TreeSitter, None);
-        let def = ws.def(&crate::code::model::DefTarget::Symbol("alpha".to_string()));
+        let def = ws.def(&crate::model::DefTarget::Symbol("alpha".to_string()));
         let def = match def {
             Ok(def) => def,
             Err(err) => panic!("def failed: {err}"),
@@ -1940,13 +1938,6 @@ mod phase5_tests {
         assert!(section.contains("# Code Navigation"));
         assert!(section.contains("[scip]"));
         assert!(section.contains("harness code"));
-
-        let prompt =
-            crate::config::prompt::build_default_prompt(dir.path(), false, None, false, None);
-        assert!(prompt.contains("# Code Navigation"));
-        let prompt =
-            crate::config::prompt::build_default_prompt(dir.path(), false, None, true, None);
-        assert!(!prompt.contains("# Code Navigation"));
     }
 
     #[test]
@@ -2016,16 +2007,16 @@ pub mod phase6_tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::tempfile_stub::{set_file_mtime, TempDir};
-    use crate::code::scip::config::default_cache_dir;
-    use crate::code::scip::indexer::{
+    use crate::scip::config::default_cache_dir;
+    use crate::scip::indexer::{
         custom_indexers, detect_indexers, run_indexers, IndexRunOptions, IndexRunReport, Strategy,
     };
-    use crate::code::scip::manifest::{load_manifest, write_manifest, IndexerManifest, Manifest};
-    use crate::code::scip::model::{
+    use crate::scip::manifest::{load_manifest, write_manifest, IndexerManifest, Manifest};
+    use crate::scip::model::{
         decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipOccurrence, ScipRange,
         SymbolRoles,
     };
-    use crate::code::CodeWorkspace;
+    use crate::CodeWorkspace;
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -2326,14 +2317,14 @@ exit CODE\n"
         assert_eq!(custom.len(), 1);
         assert_eq!(custom[0].name, "myindexer");
 
-        let list = crate::code::format::format_indexer_list(&detected, &custom);
+        let list = crate::format::format_indexer_list(&detected, &custom);
         assert!(list.contains("rust-analyzer"));
         assert!(list.contains("scip-python"));
         assert!(list.contains("myindexer"));
         assert!(list.contains("missing"));
 
         let report = IndexRunReport::default();
-        let text = crate::code::format::format_index_run_report(&report);
+        let text = crate::format::format_index_run_report(&report);
         assert!(text.contains("no indexers matched"));
     }
 
@@ -2414,7 +2405,7 @@ exit CODE\n"
                     !cache_dir.join("rust.scip.error.log").exists(),
                     "success did not remove the stale error log"
                 );
-                let report_text = crate::code::format::format_index_run_report(&report);
+                let report_text = crate::format::format_index_run_report(&report);
                 assert!(report_text.contains("rust indexed"));
             },
         );
@@ -2470,7 +2461,7 @@ exit CODE\n"
         );
         assert!(matches!(
             first.outcomes[0].status,
-            crate::code::scip::indexer::IndexerStatus::Indexed
+            crate::scip::indexer::IndexerStatus::Indexed
         ));
         assert!(first.manifest_updated);
         assert_eq!(
@@ -2484,9 +2475,9 @@ exit CODE\n"
         assert!(!second.outcomes[0].success);
         assert!(matches!(
             second.outcomes[0].status,
-            crate::code::scip::indexer::IndexerStatus::SkippedFresh
+            crate::scip::indexer::IndexerStatus::SkippedFresh
         ));
-        let text = crate::code::format::format_index_run_report(&second);
+        let text = crate::format::format_index_run_report(&second);
         assert!(text.contains("skipped (sources unchanged)"), "text: {text}");
         assert_eq!(
             std::fs::read_to_string(&count_file).ok().as_deref(),
@@ -2512,7 +2503,7 @@ exit CODE\n"
         assert!(third.outcomes[0].success);
         assert!(matches!(
             third.outcomes[0].status,
-            crate::code::scip::indexer::IndexerStatus::Indexed
+            crate::scip::indexer::IndexerStatus::Indexed
         ));
         assert_eq!(
             std::fs::read_to_string(&count_file).ok().as_deref(),
@@ -2635,7 +2626,7 @@ exit CODE\n"
                     Err(_) => panic!("cached index vanished"),
                 };
                 assert_eq!(bytes, preserved, "cached index was clobbered");
-                let report_text = crate::code::format::format_index_run_report(&report);
+                let report_text = crate::format::format_index_run_report(&report);
                 assert!(
                     report_text.contains(&format!("full output saved to {}", error_log.display())),
                     "text: {report_text}"
@@ -2688,7 +2679,7 @@ exit CODE\n"
         assert_eq!(report.missing.len(), 1);
         assert_eq!(report.missing[0].language, "go");
         assert_eq!(report.missing[0].binary, "scip-go");
-        let text = crate::code::format::format_index_run_report(&report);
+        let text = crate::format::format_index_run_report(&report);
         assert!(text.contains("scip-go"));
     }
 
@@ -2723,7 +2714,7 @@ exit CODE\n"
                 .find(|i| i.language == "typescript");
             assert!(ts.is_some());
             assert!(ts.map(|i| i.available) == Some(true));
-            let status_text = crate::code::format::format_status(&status);
+            let status_text = crate::format::format_status(&status);
             assert!(status_text.contains("typescript"));
             assert!(status_text.contains("available"));
 
@@ -2752,7 +2743,7 @@ exit CODE\n"
             .find(|i| i.language == "rust");
         assert!(rust.is_some());
         assert!(rust.map(|i| i.available) == Some(false));
-        let status_text = crate::code::format::format_status(&status);
+        let status_text = crate::format::format_status(&status);
         assert!(status_text.contains("rust-analyzer"));
         assert!(status_text.contains("missing"));
     }
@@ -2819,7 +2810,7 @@ exit CODE\n"
         let ws = CodeWorkspace::new(dir.path().to_path_buf());
         let status = ws.status();
         assert!(!status.manifest.present);
-        let text = crate::code::format::format_status(&status);
+        let text = crate::format::format_status(&status);
         assert!(!text.contains("source manifest"));
 
         let cache_dir = match default_cache_dir(dir.path()) {
@@ -2839,7 +2830,7 @@ exit CODE\n"
         let status = ws.status();
         assert!(status.manifest.present);
         assert_eq!(status.manifest.indexers.len(), 1);
-        let text = crate::code::format::format_status(&status);
+        let text = crate::format::format_status(&status);
         assert!(text.contains("source manifest: present"));
         assert!(text.contains("typescript"));
     }
@@ -2852,15 +2843,15 @@ mod phase8_tests {
 
     use super::phase5_tests::write_scip_index;
     use super::tempfile_stub::TempDir;
-    use crate::code::model::{CodeBackend, DefTarget};
-    use crate::code::scip::cache::{
+    use crate::model::{CodeBackend, DefTarget};
+    use crate::scip::cache::{
         decode_sidecar, encode_sidecar, load_sidecar, sidecar_path, write_sidecar, HEADER_LEN,
         SIDECAR_CACHE_MIN_BYTES, SIDECAR_VERSION,
     };
-    use crate::code::scip::config::discover_index_files;
-    use crate::code::scip::model::{ScipIndex, ScipSymbolKind};
-    use crate::code::scip::ScipWorkspace;
-    use crate::code::CodeWorkspace;
+    use crate::scip::config::discover_index_files;
+    use crate::scip::model::{ScipIndex, ScipSymbolKind};
+    use crate::scip::ScipWorkspace;
+    use crate::CodeWorkspace;
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         super::env_mutex().lock().unwrap_or_else(|e| e.into_inner())
@@ -2881,43 +2872,40 @@ mod phase8_tests {
     fn big_index(doc_count: usize) -> ScipIndex {
         let mut index = ScipIndex::default();
         index.metadata.version = 1;
-        index.metadata.tool = Some(crate::code::scip::model::ScipToolInfo {
+        index.metadata.tool = Some(crate::scip::model::ScipToolInfo {
             name: "phase8-test".to_string(),
             version: "0.1".to_string(),
             arguments: Vec::new(),
         });
         for doc_id in 0..doc_count {
-            index
-                .documents
-                .push(crate::code::scip::model::ScipDocument {
-                    relative_path: format!("src/file_{doc_id}.rs"),
-                    occurrences: vec![crate::code::scip::model::ScipOccurrence {
-                        range: crate::code::scip::model::ScipRange {
-                            start_line: 0,
-                            start_col: 0,
-                            end_line: 0,
-                            end_col: 4,
-                        },
-                        symbol: format!("scheme work ./src/file_{doc_id}.rs symbol_{doc_id}"),
-                        roles: crate::code::scip::model::SymbolRoles(
-                            crate::code::scip::model::SymbolRoles::DEFINITION,
-                        ),
-                        syntax_kind: 0,
-                        enclosing_range: None,
-                    }],
-                    symbols: vec![crate::code::scip::model::ScipSymbolInfo {
-                        symbol: format!("scheme work ./src/file_{doc_id}.rs symbol_{doc_id}"),
-                        documentation: crate::code::scip::model::ScipSymbolDocumentation::default(),
-                        relationships: Vec::new(),
-                        kind: ScipSymbolKind::Function,
-                        display_name: format!("symbol_{doc_id}"),
-                        signature_documentation:
-                            crate::code::scip::model::ScipSymbolDocumentation::default(),
-                        enclosing_symbol: String::new(),
-                    }],
-                    language: "Rust".to_string(),
-                    position_encoding: crate::code::scip::model::PositionEncoding::Utf8,
-                });
+            index.documents.push(crate::scip::model::ScipDocument {
+                relative_path: format!("src/file_{doc_id}.rs"),
+                occurrences: vec![crate::scip::model::ScipOccurrence {
+                    range: crate::scip::model::ScipRange {
+                        start_line: 0,
+                        start_col: 0,
+                        end_line: 0,
+                        end_col: 4,
+                    },
+                    symbol: format!("scheme work ./src/file_{doc_id}.rs symbol_{doc_id}"),
+                    roles: crate::scip::model::SymbolRoles(
+                        crate::scip::model::SymbolRoles::DEFINITION,
+                    ),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                }],
+                symbols: vec![crate::scip::model::ScipSymbolInfo {
+                    symbol: format!("scheme work ./src/file_{doc_id}.rs symbol_{doc_id}"),
+                    documentation: crate::scip::model::ScipSymbolDocumentation::default(),
+                    relationships: Vec::new(),
+                    kind: ScipSymbolKind::Function,
+                    display_name: format!("symbol_{doc_id}"),
+                    signature_documentation: crate::scip::model::ScipSymbolDocumentation::default(),
+                    enclosing_symbol: String::new(),
+                }],
+                language: "Rust".to_string(),
+                position_encoding: crate::scip::model::PositionEncoding::Utf8,
+            });
         }
         index
     }
@@ -3169,11 +3157,11 @@ mod phase8_tests {
 
 mod manifest_tests {
     use super::tempfile_stub::{set_file_mtime, TempDir};
-    use crate::code::scip::manifest::{
+    use crate::scip::manifest::{
         build_indexer_manifest, freshness_of, load_manifest, manifest_path, write_manifest,
         Manifest, ManifestSource, MANIFEST_VERSION,
     };
-    use crate::code::scip::IndexerManifest;
+    use crate::scip::IndexerManifest;
     use std::collections::BTreeMap;
     use std::path::Path;
 

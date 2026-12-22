@@ -3,15 +3,14 @@
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 use super::events;
-use crate::agent::{run_goal_with_images, Agent, AgentEvent, ApprovalDecision, GoalInput};
+use crate::agent::{Agent, AgentEvent, AgentHandle, ApprovalDecision};
 use crate::goal::GoalOutcome;
 use crate::herdr::{format_approval_message, HerdrReporter, HerdrSnapshot, HerdrState};
 use crate::image::ImageAttachment;
-use crate::llm::{LlmClient, Message};
+use crate::llm::LlmClient;
 use crate::osc::{BlockedKind, Osc7501Reporter, OscStatus};
 use crate::session::{build_session_title_prompt, Session, SessionStore};
 use crate::tasks::TaskStore;
@@ -45,10 +44,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         session_store,
         json_output,
     } = config;
-    let snapshot = agent.messages_snapshot();
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
-    let obj = objective.to_string();
-    let verify = verify_code.map(str::to_string);
     let mut herdr = HerdrReporter::from_env();
     herdr.report(HerdrSnapshot::state_only(HerdrState::Working));
     let mut osc_status = if !json_output && io::stdout().is_terminal() {
@@ -58,25 +54,18 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
     };
     osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
 
-    let title_client = Arc::clone(&agent.client);
     let mut active_session =
         initial_session.unwrap_or_else(|| Session::new(agent.model.clone(), agent.workdir.clone()));
     agent.bind_task_session(active_session.id.clone(), TaskStore::global().ok());
-    let handle = tokio::spawn(async move {
-        run_goal_with_images(
-            &mut agent,
-            GoalInput {
-                objective: &obj,
-                initial_images: &initial_images,
-                verify_code: verify.as_deref(),
-            },
-            max_iterations,
-            compact_tokens,
-            compact_message_count,
-            tx,
-        )
-        .await
-    });
+    let actor = AgentHandle::spawn(agent, tx);
+    let (cancel, mut goal_rx) = actor.submit_goal(
+        objective.to_string(),
+        initial_images,
+        verify_code.map(str::to_string),
+        max_iterations,
+        compact_tokens,
+        compact_message_count,
+    );
 
     let mut streamed_any = false;
     let mut stdout_needs_newline = false;
@@ -89,7 +78,8 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             biased;
             _ = &mut ctrl_c => {
                 interrupted = true;
-                handle.abort();
+                cancel.cancel();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut goal_rx).await;
                 break;
             }
             maybe_ev = rx.recv() => match maybe_ev {
@@ -123,7 +113,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                         turn_idx,
                         context_tokens,
                     });
-                    save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
+                    save_headless_checkpoint(&actor, &mut active_session, &session_store);
                 }
                 AgentEvent::TurnFinished => {
                     events::emit_json_event(&AgentEvent::TurnFinished);
@@ -391,7 +381,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                     stdout_needs_newline = false;
                 }
                 println!("[checkpoint] turn {turn_idx}, context ~{context_tokens} tokens");
-                save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
+                save_headless_checkpoint(&actor, &mut active_session, &session_store);
             }
             AgentEvent::JobFinished {
                 id,
@@ -459,30 +449,22 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         } else {
             println!("{}", serde_json::json!({ "type": "interrupted" }));
         }
-        save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
+        save_headless_checkpoint(&actor, &mut active_session, &session_store);
         osc_status.clear(&mut io::stdout());
         herdr.release().await;
         return 130;
     }
 
-    maybe_generate_headless_title(
-        &mut active_session,
-        &session_store,
-        objective,
-        &title_client,
-    )
-    .await;
+    maybe_generate_headless_title(&mut active_session, &session_store, objective, &actor).await;
 
     if !json_output {
         let mut seen = HashSet::new();
-        let entries: Vec<String> = snapshot
-            .read()
-            .map(|guard| crate::agent::collect_trail_entries(&guard, &mut seen))
-            .unwrap_or_default();
+        let snap = actor.snapshot();
+        let entries = crate::agent::collect_trail_entries(&snap.messages, &mut seen);
         print!("{}", crate::goal::format_goal_trail(&entries));
     }
 
-    let exit_code = match handle.await {
+    let exit_code = match goal_rx.await {
         Ok(GoalOutcome::Completed(summary)) => {
             osc_status.report(&mut io::stdout(), OscStatus::Done { msg: Some(summary) });
             0
@@ -501,36 +483,23 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             1
         }
     };
-    save_headless_checkpoint(&snapshot, &mut active_session, &session_store);
+    save_headless_checkpoint(&actor, &mut active_session, &session_store);
     herdr.release().await;
     exit_code
 }
 
 /// Ask the model for a short session title after the goal loop; failures are silent.
-async fn maybe_generate_headless_title<C: LlmClient + 'static>(
+async fn maybe_generate_headless_title(
     session: &mut Session,
     session_store: &Option<SessionStore>,
     objective: &str,
-    client: &Arc<C>,
+    actor: &AgentHandle,
 ) {
     let Some(store) = session_store else {
         return;
     };
     let prompt = build_session_title_prompt(objective);
-    let messages = vec![
-        Message::system("You generate concise session titles. Reply with only the title."),
-        Message::user(prompt),
-    ];
-    let raw = match client.chat_completion(&messages, &[]).await {
-        Ok(resp) => resp
-            .choices
-            .into_iter()
-            .next()
-            .map(|c| c.message.text_lossy().into_owned())
-            .filter(|s| !s.is_empty()),
-        Err(_) => None,
-    };
-    let Some(raw) = raw else {
+    let Some(raw) = actor.side_channel_completion(prompt).await else {
         return;
     };
     if session.set_generated_title(&raw).is_some() {
@@ -539,17 +508,14 @@ async fn maybe_generate_headless_title<C: LlmClient + 'static>(
 }
 
 fn save_headless_checkpoint(
-    snapshot: &Arc<RwLock<Arc<Vec<Message>>>>,
+    actor: &AgentHandle,
     session: &mut Session,
     session_store: &Option<SessionStore>,
 ) {
     let Some(store) = session_store else {
         return;
     };
-    let messages = match snapshot.read() {
-        Ok(guard) => guard.clone(),
-        Err(_) => return,
-    };
-    session.messages = (*messages).clone();
+    session.messages = actor.snapshot().messages;
+    session.log = crate::domain_log::SessionLog::from_legacy_messages(&session.messages);
     let _ = store.save(session);
 }

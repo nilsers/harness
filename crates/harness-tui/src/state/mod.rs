@@ -27,7 +27,7 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 
 #[cfg(test)]
-pub use super::mention::{candidates_for, find_mention};
+pub use crate::mention::{candidates_for, find_mention};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VimMode {

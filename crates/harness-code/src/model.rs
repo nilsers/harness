@@ -61,12 +61,12 @@ pub enum RefRoleFilter {
 
 impl RefRoleFilter {
     /// Map to the SCIP role filter used by the query engine.
-    pub fn to_role_filter(self) -> crate::code::scip::RoleFilter {
+    pub fn to_role_filter(self) -> crate::scip::RoleFilter {
         match self {
-            Self::Def => crate::code::scip::RoleFilter::Definition,
-            Self::Read => crate::code::scip::RoleFilter::All,
-            Self::Write => crate::code::scip::RoleFilter::Write,
-            Self::Import => crate::code::scip::RoleFilter::Import,
+            Self::Def => crate::scip::RoleFilter::Definition,
+            Self::Read => crate::scip::RoleFilter::All,
+            Self::Write => crate::scip::RoleFilter::Write,
+            Self::Import => crate::scip::RoleFilter::Import,
         }
     }
 }

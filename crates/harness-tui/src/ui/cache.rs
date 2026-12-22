@@ -3,8 +3,9 @@ use ratatui::widgets::{Paragraph, Wrap};
 use std::collections::BTreeMap;
 
 use crate::markdown::IconMode;
+use crate::state::{ExpansionOverride, TranscriptCache};
 use crate::theme::Palette;
-use crate::tui::{ExpansionOverride, TranscriptCache, TranscriptItem};
+use harness_core::session::TranscriptItem;
 
 use super::streaming::append_streaming_lines;
 use super::transcript_item::{

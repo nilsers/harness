@@ -60,7 +60,6 @@ pub async fn run_turn_inner<C: LlmClient>(
     mid_turn_mode: CompactionMode<'_>,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> TurnOutcome {
-    agent.repair_dangling_tool_calls();
     agent.refresh_snapshot();
     if agent.messages.is_empty() {
         agent
@@ -72,7 +71,7 @@ pub async fn run_turn_inner<C: LlmClient>(
         "agent.turn",
         &format!(
             "user input (mode={:?}, messages={}, cumulative_tokens={})",
-            agent.mode.get(),
+            agent.execution_mode(),
             agent.messages.len(),
             agent.cumulative_tokens
         ),
@@ -80,6 +79,16 @@ pub async fn run_turn_inner<C: LlmClient>(
     );
     let initial_tools = agent.refresh_tool_definitions().await;
     let tool_tokens = estimate_tools_tokens(&initial_tools);
+    debug_log::log(
+        "agent.prefix",
+        &format!(
+            "system_bytes={} system_tokens={} tool_count={} tool_tokens={}",
+            agent.system_prompt.len(),
+            agent.system_prompt_tokens(),
+            initial_tools.len(),
+            tool_tokens
+        ),
+    );
     if !agent.warned_tool_schema_budget
         && agent.budgets.context_window > 0
         && tool_tokens > agent.budgets.context_window / 5
@@ -124,19 +133,11 @@ pub async fn run_turn_inner<C: LlmClient>(
                 debug_log::log(
                     "agent.progress",
                     &format!(
-                        "reminder injected reason={label} sent={}",
+                        "ephemeral reminder queued reason={label} sent={}",
                         agent.progress.reminders_sent() + 1
                     ),
                 );
-                agent
-                    .messages
-                    .push(Message::user(crate::agent::progress::REMINDER_TEXT));
-                agent.context_tokens =
-                    agent
-                        .context_tokens
-                        .saturating_add(estimate_message_tokens(&Message::user(
-                            crate::agent::progress::REMINDER_TEXT,
-                        )));
+                agent.pending_ephemeral_nudge = Some(crate::agent::progress::REMINDER_TEXT);
                 agent.progress.mark_sent();
                 let _ = events.send(AgentEvent::ProgressNudge {
                     reminder,
@@ -178,7 +179,7 @@ pub async fn run_turn_inner<C: LlmClient>(
                 max_turns
                     .map(|m| format!("/{m}"))
                     .unwrap_or_default(),
-                agent.mode.get(),
+                agent.execution_mode(),
                 agent.messages.len(),
                 agent.context_tokens,
                 active_policy.compact_tokens,
@@ -202,6 +203,7 @@ pub async fn run_turn_inner<C: LlmClient>(
                 Ok(v) => v,
                 Err(outcome) => return outcome,
             };
+        agent.pending_ephemeral_nudge = None;
 
         agent.messages.push(assistant_msg);
 
@@ -292,6 +294,7 @@ pub(super) async fn run_llm_round<C: LlmClient>(
         let llm_has_images = llm_messages.iter().any(Message::has_images);
         let saw_reasoning_flag = Arc::new(AtomicBool::new(false));
 
+        let cancel = agent.cancel.clone();
         let res = if agent.stream {
             let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
             let events_fwd = events.clone();
@@ -310,14 +313,31 @@ pub(super) async fn run_llm_round<C: LlmClient>(
                 }
             });
 
-            let res = agent
+            let stream_fut = agent
                 .client
-                .chat_completion_stream(&llm_messages, &tools, chunk_tx)
-                .await;
-            let _ = forwarder.await;
-            res
+                .chat_completion_stream(&llm_messages, &tools, chunk_tx);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    drop(forwarder);
+                    let _ = events.send(AgentEvent::AssistantMessageDone);
+                    return Err(TurnOutcome::Aborted("Execution cancelled by user.".to_string()));
+                }
+                res = stream_fut => {
+                    let _ = forwarder.await;
+                    res
+                }
+            }
         } else {
-            agent.client.chat_completion(&llm_messages, &tools).await
+            let req_fut = agent.client.chat_completion(&llm_messages, &tools);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    let _ = events.send(AgentEvent::AssistantMessageDone);
+                    return Err(TurnOutcome::Aborted("Execution cancelled by user.".to_string()));
+                }
+                res = req_fut => res,
+            }
         };
         drop(llm_messages);
 
@@ -403,6 +423,7 @@ pub(super) async fn run_llm_round<C: LlmClient>(
             usage.total_tokens
         };
         agent.context_tokens_stale = false;
+        agent.context_tokens_anchored = true;
         agent.cumulative_tokens = agent.cumulative_tokens.saturating_add(usage.total_tokens);
         if let Some(cost) = crate::pricing::estimate_cost(
             &agent.model,
@@ -494,7 +515,17 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
 ) -> Result<bool, TurnOutcome> {
     let mut tools_used_this_round = false;
     let mut round_images: Vec<ImageAttachment> = Vec::new();
-    for call in tool_calls {
+    let mut calls_iter = tool_calls.into_iter();
+    while let Some(call) = calls_iter.next() {
+        if agent.cancel.is_cancelled() {
+            push_tool_message(agent, call.id, "Execution cancelled by user.");
+            for rem in calls_iter {
+                push_tool_message(agent, rem.id, "Execution cancelled by user.");
+            }
+            return Err(TurnOutcome::Aborted(
+                "Execution cancelled by user.".to_string(),
+            ));
+        }
         if doom_loop_reason.is_some() {
             push_tool_message(agent, call.id, "Skipped due to doom-loop guardrail.");
             continue;
@@ -540,7 +571,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             let server_requires_approval = mcp_info.as_ref().is_some_and(|i| i.requires_approval);
             let mcp_timeout = agent.mcp_call_timeout(&route);
 
-            if agent.mode.is_plan() {
+            if agent.execution_mode().is_plan() {
                 if is_read_only {
                     let (mut formatted, failed, images) = execute_tool_call(
                         agent,
@@ -600,13 +631,13 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                 Some(format!(
                     "MCP server '{srv}' requires explicit approval (requires_approval: true)."
                 ))
-            } else if agent.mode.is_yolo() {
+            } else if agent.execution_mode().is_yolo() {
                 debug_log::log(
                     "guardrail.approval",
                     &format!("decision=yolo-skip kind={route_name}"),
                 );
                 None
-            } else if !agent.mode.is_auto() {
+            } else if !agent.execution_mode().is_auto() {
                 Some(format!(
                     "MCP tool '{route_name}' executes external server logic."
                 ))
@@ -622,17 +653,21 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                         call.function.arguments
                     ),
                 );
-                match request_approval(
-                    agent,
-                    route.clone(),
-                    &call.function.arguments,
-                    mcp_timeout,
-                    risk_warning,
-                    None,
-                    events,
-                )
-                .await
-                {
+                let cancel = agent.cancel.clone();
+                let appr = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => ApprovalOutcome::Aborted,
+                    res = request_approval(
+                        agent,
+                        route.clone(),
+                        &call.function.arguments,
+                        mcp_timeout,
+                        risk_warning,
+                        None,
+                        events,
+                    ) => res,
+                };
+                match appr {
                     ApprovalOutcome::Proceed => {
                         debug_log::log("guardrail.approval", "decision=approve");
                     }
@@ -647,6 +682,10 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                     }
                     ApprovalOutcome::Aborted => {
                         debug_log::log("guardrail.approval", "decision=abort");
+                        push_tool_message(agent, call.id, "Execution cancelled by user.");
+                        for rem in calls_iter {
+                            push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                        }
                         return Err(TurnOutcome::Aborted(
                             "Execution cancelled by user.".to_string(),
                         ));
@@ -654,9 +693,20 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                 }
             }
 
-            let (mut formatted, failed, images) =
-                execute_tool_call(agent, route, &call.function.arguments, mcp_timeout, events)
-                    .await;
+            let cancel = agent.cancel.clone();
+            let (mut formatted, failed, images) = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    push_tool_message(agent, call.id, "Execution cancelled by user.");
+                    for rem in calls_iter {
+                        push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                    }
+                    return Err(TurnOutcome::Aborted(
+                        "Execution cancelled by user.".to_string(),
+                    ));
+                }
+                res = execute_tool_call(agent, route, &call.function.arguments, mcp_timeout, events) => res,
+            };
             append_round_images(&mut round_images, images);
             tools_used_this_round = true;
             apply_loop_action(
@@ -726,7 +776,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
         }
 
         if background && kind == ToolKind::Bash {
-            if agent.mode.is_plan() {
+            if agent.execution_mode().is_plan() {
                 let mut msg = "Blocked in Plan Mode: background jobs mutate state and cannot be started. Use read-only commands to inspect the codebase and present your plan.".to_string();
                 apply_loop_action(
                     loop_detector.record(kind.name(), &payload, true),
@@ -740,7 +790,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             let job_timeout = job_timeout_opt.unwrap_or(jobs::DEFAULT_JOB_TIMEOUT_SECS);
             let job_timeout = job_timeout.clamp(1, jobs::MAX_JOB_TIMEOUT_SECS);
 
-            let risk_warning = if agent.mode.is_yolo() {
+            let risk_warning = if agent.execution_mode().is_yolo() {
                 None
             } else {
                 match classify_command_risk(kind, &payload, &agent.workdir) {
@@ -748,8 +798,8 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                     CommandRisk::Safe => None,
                 }
             };
-            let needs_approval =
-                !agent.mode.is_yolo() && (risk_warning.is_some() || !agent.mode.is_auto());
+            let needs_approval = !agent.execution_mode().is_yolo()
+                && (risk_warning.is_some() || !agent.execution_mode().is_auto());
             if needs_approval {
                 debug_log::log(
                 "guardrail.approval",
@@ -783,6 +833,10 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                     }
                     ApprovalOutcome::Aborted => {
                         debug_log::log("guardrail.approval", "decision=abort");
+                        push_tool_message(agent, call.id, "Execution cancelled by user.");
+                        for rem in calls_iter {
+                            push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                        }
                         return Err(TurnOutcome::Aborted(
                             "Execution cancelled by user.".to_string(),
                         ));
@@ -825,7 +879,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             continue;
         }
 
-        if agent.mode.is_plan() {
+        if agent.execution_mode().is_plan() {
             let decision = if kind == ToolKind::Bash
                 && parse_simple_harness_run_component(&payload)
                     .is_some_and(|name| agent.components.is_read_only_component(name))
@@ -882,7 +936,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             continue;
         }
 
-        let risk_warning = if agent.mode.is_yolo() {
+        let risk_warning = if agent.execution_mode().is_yolo() {
             None
         } else {
             match classify_command_risk(kind, &payload, &agent.workdir) {
@@ -890,8 +944,8 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                 CommandRisk::Safe => None,
             }
         };
-        let needs_approval =
-            !agent.mode.is_yolo() && (risk_warning.is_some() || !agent.mode.is_auto());
+        let needs_approval = !agent.execution_mode().is_yolo()
+            && (risk_warning.is_some() || !agent.execution_mode().is_auto());
 
         if needs_approval {
             debug_log::log(
@@ -901,17 +955,21 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                     kind.name()
                 ),
             );
-            match request_approval(
-                agent,
-                ToolRoute::Builtin(kind),
-                &payload,
-                timeout,
-                risk_warning,
-                None,
-                events,
-            )
-            .await
-            {
+            let cancel = agent.cancel.clone();
+            let appr = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => ApprovalOutcome::Aborted,
+                res = request_approval(
+                    agent,
+                    ToolRoute::Builtin(kind),
+                    &payload,
+                    timeout,
+                    risk_warning,
+                    None,
+                    events,
+                ) => res,
+            };
+            match appr {
                 ApprovalOutcome::Proceed => {
                     debug_log::log("guardrail.approval", "decision=approve");
                 }
@@ -922,6 +980,10 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                 }
                 ApprovalOutcome::Aborted => {
                     debug_log::log("guardrail.approval", "decision=abort");
+                    push_tool_message(agent, call.id, "Execution cancelled by user.");
+                    for rem in calls_iter {
+                        push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                    }
                     return Err(TurnOutcome::Aborted(
                         "Execution cancelled by user.".to_string(),
                     ));
@@ -929,8 +991,23 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             }
         }
 
-        let (mut formatted, failed, images) =
-            execute_tool_call(agent, ToolRoute::Builtin(kind), &payload, timeout, events).await;
+        let cancel = agent.cancel.clone();
+        let (mut formatted, failed, images) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                if kind == ToolKind::ExecuteCode {
+                    agent.python.reset();
+                }
+                push_tool_message(agent, call.id, "Execution cancelled by user.");
+                for rem in calls_iter {
+                    push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                }
+                return Err(TurnOutcome::Aborted(
+                    "Execution cancelled by user.".to_string(),
+                ));
+            }
+            res = execute_tool_call(agent, ToolRoute::Builtin(kind), &payload, timeout, events) => res,
+        };
         append_round_images(&mut round_images, images);
         tools_used_this_round = true;
         let record = if kind == ToolKind::Bash {
@@ -984,21 +1061,13 @@ fn append_round_images(dst: &mut Vec<ImageAttachment>, src: Vec<ImageAttachment>
 }
 
 pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, [Message]> {
-    let needs_plan = agent.mode.is_plan();
+    let needs_plan = agent.execution_mode().is_plan();
     let needs_hydrate = agent.messages.iter().any(Message::has_images);
-    if !needs_plan && !needs_hydrate {
+    let needs_nudge = agent.pending_ephemeral_nudge.is_some();
+    if !needs_plan && !needs_hydrate && !needs_nudge {
         return Cow::Borrowed(&agent.messages);
     }
     let mut msgs = agent.messages.clone();
-    if needs_plan {
-        if let Some(first) = msgs.first_mut() {
-            if first.role == "system" {
-                let mut content = first.text_lossy().into_owned();
-                content.push_str(&plan_mode_system_addendum(agent.tasks_enabled));
-                first.content = Some(MessageContent::Text(content));
-            }
-        }
-    }
     if needs_hydrate {
         for msg in &mut msgs {
             if let Some(MessageContent::Parts(parts)) = &mut msg.content {
@@ -1022,6 +1091,14 @@ pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, 
                 }
             }
         }
+    }
+    if needs_plan {
+        msgs.push(Message::user(plan_mode_system_addendum(
+            agent.tasks_enabled,
+        )));
+    }
+    if let Some(nudge) = agent.pending_ephemeral_nudge {
+        msgs.push(Message::user(nudge));
     }
     Cow::Owned(msgs)
 }
@@ -1192,7 +1269,7 @@ pub(super) async fn request_approval<C: LlmClient>(
     match reply_rx.await {
         Ok(ApprovalDecision::Approve) => ApprovalOutcome::Proceed,
         Ok(ApprovalDecision::ApproveAll) => {
-            agent.mode.set(ExecutionMode::Auto);
+            agent.set_execution_mode(ExecutionMode::Auto);
             let _ = events.send(AgentEvent::AutoApproveChanged(true));
             ApprovalOutcome::Proceed
         }

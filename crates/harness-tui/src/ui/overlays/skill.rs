@@ -6,8 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::state::{SkillModalView, SkillSelection};
 use crate::theme::Palette;
-use crate::tui::{SkillModalView, SkillSelection};
 
 use super::shared::{centered_rect, nav_footer, render_vertical_scrollbar};
 use crate::ui::{badge_style, muted_style};

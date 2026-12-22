@@ -581,17 +581,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness-core"
+name = "harness-code"
 version = "1.28.0"
 dependencies = [
  "anyhow",
- "async-trait",
- "clap",
- "futures-util",
- "image",
- "nix",
- "proptest",
- "reqwest",
  "serde",
  "serde_json",
  "tokio",
@@ -607,6 +600,27 @@ dependencies = [
  "tree-sitter-ruby",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "harness-core"
+version = "1.28.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "futures-util",
+ "harness-code",
+ "image",
+ "nix",
+ "proptest",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-python",
 ]
 
 [[package]]

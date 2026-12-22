@@ -7,8 +7,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
+use crate::state::{AgentStatus, App};
 use crate::theme::Palette;
-use crate::tui::{AgentStatus, App};
 use harness_core::agent::ExecutionMode;
 
 use super::muted_style;

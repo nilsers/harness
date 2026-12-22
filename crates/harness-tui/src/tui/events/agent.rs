@@ -1,20 +1,15 @@
 //! Agent event handling and session loading.
 
 use super::ActiveTask;
-use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::Mutex;
 
-use harness_core::agent::{Agent, AgentEvent};
-use harness_core::llm::LlmClient;
+use harness_core::agent::{AgentEvent, AgentHandle};
 use harness_core::prefs::NotifyMode;
 use harness_core::session::TranscriptItem;
 use harness_core::tool::ToolKind;
 use harness_core::tool::ToolRoute;
 
-use super::super::state::{
-    ActiveGoal, AgentStatus, App, PendingApproval, PendingElicitation, ToastLevel,
-};
+use crate::state::{ActiveGoal, AgentStatus, App, PendingApproval, PendingElicitation, ToastLevel};
 use harness_core::agent::ExecutionMode;
 
 pub(crate) fn handle_agent_event(
@@ -235,7 +230,7 @@ pub(crate) fn handle_agent_event(
             app.mark_unread_if_manual();
         }
         AgentEvent::UpgradeAvailable { current, latest } => {
-            app.upgrade_selection = Some(crate::tui::UpgradeSelection::new_available(
+            app.upgrade_selection = Some(crate::state::UpgradeSelection::new_available(
                 &current, &latest,
             ));
             app.push_transcript(TranscriptItem::System(format!(
@@ -249,12 +244,9 @@ Press Enter or 'u' in the popup to upgrade.",
             app.mark_unread_if_manual();
         }
         AgentEvent::Checkpoint { .. } => {
-            let snapshot = app.agent_snapshot.clone();
-            if let Some(snapshot) = snapshot {
-                if let Ok(guard) = snapshot.read() {
-                    let messages = guard.iter().cloned().collect();
-                    app.persist_session(messages);
-                }
+            if let Some(ref handle) = app.agent {
+                let messages = handle.snapshot().messages;
+                app.persist_session(messages);
             }
         }
         AgentEvent::JobFinished { .. } => {
@@ -357,11 +349,7 @@ Press Enter or 'u' in the popup to upgrade.",
     }
     false
 }
-pub(crate) async fn load_selected_session<C: LlmClient + 'static>(
-    app: &mut App,
-    session_id: &str,
-    agent: &Arc<Mutex<Agent<C>>>,
-) {
+pub(crate) async fn load_selected_session(app: &mut App, session_id: &str, agent: &AgentHandle) {
     if session_id == app.session.id {
         return;
     }
@@ -376,17 +364,16 @@ pub(crate) async fn load_selected_session<C: LlmClient + 'static>(
             if loaded.id == app.session.id {
                 return;
             }
-            let id = loaded.id.clone();
-            let msgs = loaded.messages.clone();
             let total_tokens = loaded.usage.total_tokens;
+            let loaded_for_agent = loaded.clone();
             app.apply_loaded_session(loaded);
-            let mut guard = agent.lock().await;
-            guard.load_messages(msgs);
-            guard.set_cumulative_tokens(total_tokens);
-            guard.bind_task_session(id, harness_core::tasks::TaskStore::global().ok());
-            app.tasks = guard.tasks().clone();
-            app.show_tasks_drawer = false;
-            app.context_tokens = guard.context_tokens();
+            if let Some((tasks, context_tokens)) =
+                agent.load_session(loaded_for_agent, total_tokens).await
+            {
+                app.tasks = tasks;
+                app.show_tasks_drawer = false;
+                app.context_tokens = context_tokens;
+            }
         }
         Err(err) => {
             app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
@@ -420,13 +407,13 @@ fn notify_turn_finished(app: &mut App) {
     }
 }
 
-pub(crate) async fn handle_user_shell_done<C: LlmClient + 'static>(
+pub(crate) async fn handle_user_shell_done(
     app: &mut App,
     command: String,
     output: harness_core::tool::ToolOutput,
     success: bool,
     duration_ms: u64,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) -> bool {
     active_task.take();
@@ -435,8 +422,7 @@ pub(crate) async fn handle_user_shell_done<C: LlmClient + 'static>(
     app.clear_live_tool_output();
     if success {
         let content = format!("$ {command}\n{}", output.format_for_llm());
-        let mut guard = agent.lock().await;
-        guard.inject_user_context(content);
+        agent.inject_user_context(content).await;
     }
     app.push_transcript(TranscriptItem::ToolResult {
         kind: ToolRoute::Builtin(ToolKind::Bash),

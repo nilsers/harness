@@ -5,8 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::markdown::{highlight_diff_line, render_markdown, IconMode};
 use crate::theme::Palette;
-use crate::tui::TranscriptItem;
 use harness_core::session::format_hhmm;
+use harness_core::session::TranscriptItem;
 use harness_core::tool::{ToolKind, ToolRoute};
 
 use super::format::{format_duration_ms, suggest_error_remediation, truncate_preview};

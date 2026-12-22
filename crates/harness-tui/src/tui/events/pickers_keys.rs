@@ -2,23 +2,21 @@
 
 use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
-use harness_core::agent::{Agent, AgentEvent};
-use harness_core::llm::LlmClient;
+use harness_core::agent::{AgentEvent, AgentHandle};
 
 use super::super::commands::apply_model_switch_to_app;
-use super::super::state::{App, ToastLevel};
 use super::pickers::{
     apply_session_picker_action, handle_effort_picker_key, handle_model_picker_key,
     handle_session_picker_key, handle_skill_picker_key, SkillPickerAction,
 };
+use crate::state::{App, ToastLevel};
 
-pub(super) async fn handle_picker_keys<C: LlmClient + 'static>(
+pub(super) async fn handle_picker_keys(
     app: &mut App,
     key: KeyEvent,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) -> bool {
@@ -28,7 +26,7 @@ pub(super) async fn handle_picker_keys<C: LlmClient + 'static>(
                 app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return true;
             }
-            agent.lock().await.set_reasoning_effort(chosen_effort);
+            agent.set_reasoning_effort(chosen_effort).await;
             app.reasoning_effort = chosen_effort;
             app.persist_effort_pref(&app.model, chosen_effort);
             let label = chosen_effort.map(|e| e.as_str()).unwrap_or("default");
@@ -43,10 +41,10 @@ pub(super) async fn handle_picker_keys<C: LlmClient + 'static>(
                 app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return true;
             }
-            let mut agent = agent.lock().await;
-            let outcome = agent.set_model(chosen_model.clone());
-            app.reasoning_effort = agent.reasoning_effort();
-            apply_model_switch_to_app(app, &chosen_model, outcome);
+            if let Some(outcome) = agent.set_model(chosen_model.clone()).await {
+                app.reasoning_effort = agent.snapshot().reasoning_effort;
+                apply_model_switch_to_app(app, &chosen_model, outcome);
+            }
         }
         return true;
     }

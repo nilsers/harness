@@ -1,11 +1,12 @@
 mod clipboard;
 mod commands;
+#[cfg(test)]
+pub(crate) mod events;
+#[cfg(not(test))]
 mod events;
-mod mention;
-pub mod state;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 use std::num::NonZeroUsize;
 
 use anyhow::Result;
@@ -26,12 +27,12 @@ use std::io::{self, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
 use crate::markdown::IconMode;
 use crate::theme::Theme;
 use crate::ui;
-use harness_core::agent::{Agent, AgentEvent, ExecutionMode};
+use harness_core::agent::{Agent, AgentEvent, AgentHandle, ExecutionMode};
 use harness_core::debug_log;
 use harness_core::herdr::{
     build_resume_argv, format_approval_message, HerdrReporter, HerdrResumeDefaults,
@@ -50,19 +51,11 @@ use events::{
     maybe_generate_session_title, try_attach_dropped_image_paste, ActiveTask,
 };
 
+pub use crate::mention::find_mention;
+pub use crate::slash_commands::{matching_slash_commands, SlashCommandSpec, SLASH_COMMANDS};
+use crate::state::{AgentStatus, App, ModelSelection, ScrollState, ToastLevel, VimMode};
 #[cfg(test)]
 pub use clipboard::CopyTarget;
-pub use commands::{matching_slash_commands, SlashCommandSpec, SLASH_COMMANDS};
-#[cfg(test)]
-pub(crate) use events::handle_agent_event as handle_agent_event_for_test;
-pub use mention::find_mention;
-pub use state::{
-    AgentStatus, App, EffortSelection, ExpansionOverride, ModelSelection, ScrollState,
-    SessionSelection, SkillModalView, SkillSelection, ToastLevel, TranscriptCache,
-    UpgradeSelection, VimMode, EFFORT_OPTIONS,
-};
-#[cfg(test)]
-pub use state::{MouseSelection, PendingApproval};
 
 pub struct TuiOptions {
     pub mcp: Arc<harness_core::mcp::McpManager>,
@@ -162,11 +155,9 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
         opts.mode,
         opts.theme,
     );
-    app.shared_mode = agent.shared_mode();
     app.icon_mode = opts.icon_mode;
     app.tasks_enabled = opts.tasks_enabled;
     agent.set_tasks_enabled(opts.tasks_enabled);
-    app.agent_snapshot = Some(agent.messages_snapshot());
     app.jobs_dir = Some(agent.jobs_dir());
     app.mcp = Some(opts.mcp);
     app.reasoning_effort = agent.reasoning_effort();
@@ -212,8 +203,9 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
         let _ = app.attach_image(img);
     }
 
-    let agent = Arc::new(Mutex::new(agent));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    let agent = AgentHandle::spawn(agent, event_tx.clone());
+    app.agent = Some(agent.clone());
     let mut active_task: Option<ActiveTask> = None;
 
     let mut auto_index = commands::code_cmds::AutoIndexPolicy::new(
@@ -227,9 +219,9 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
     }
 
     let mut update_rx = if opts.check_for_updates {
-        let (tx, rx) = mpsc::channel::<harness_core::upgrade::SemVer>(1);
+        let (tx, rx) = mpsc::channel::<crate::upgrade::SemVer>(1);
         tokio::spawn(async move {
-            if let Some(latest) = harness_core::upgrade::check_for_update_background().await {
+            if let Some(latest) = crate::upgrade::check_for_update_background().await {
                 let _ = tx.send(latest).await;
             }
         });
@@ -420,9 +412,9 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                     }
                 }
                 if turn_finished {
-                    let snapshot = agent.lock().await.messages().to_vec();
-                    app.session_cost = agent.lock().await.session_cost().0;
-                    app.persist_session(snapshot);
+                    let snapshot = agent.snapshot();
+                    app.session_cost = snapshot.session_cost;
+                    app.persist_session(snapshot.messages);
                     maybe_generate_session_title(&mut app, &agent);
                     if active_task.is_none() {
                         if let Some(next_prompt) = app.queued_messages.pop_front() {
@@ -508,18 +500,18 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
             } => {
                 app.upgrade_rx = None;
                 match maybe_upgrade_done {
-                    Ok(Ok(harness_core::upgrade::UpgradeOutcome::Upgraded { from, to, .. })) => {
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::Upgraded { from, to, .. })) => {
                         app.push_transcript(TranscriptItem::System(format!(
                             "Upgraded from v{from} to v{to}. Relaunching…",
                         )));
                         app.upgrade_pending = true;
                     }
-                    Ok(Ok(harness_core::upgrade::UpgradeOutcome::AlreadyUpToDate { current, .. })) => {
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::AlreadyUpToDate { current, .. })) => {
                         app.push_transcript(TranscriptItem::System(format!(
                             "You are up to date — v{current} is the latest.",
                         )));
                     }
-                    Ok(Ok(harness_core::upgrade::UpgradeOutcome::UpdateAvailable { current, latest })) => {
+                    Ok(Ok(crate::upgrade::UpgradeOutcome::UpdateAvailable { current, latest })) => {
                         app.push_transcript(TranscriptItem::System(format!(
                             "Update available: v{latest} (current v{current}).",
                         )));
@@ -576,7 +568,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
     drop(guard);
 
     if should_relaunch {
-        harness_core::upgrade::self_relaunch()?;
+        crate::upgrade::self_relaunch()?;
     } else {
         print_resume_hint(&resume_session_id, resume_has_conversation);
     }

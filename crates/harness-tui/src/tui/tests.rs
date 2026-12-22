@@ -6,13 +6,15 @@ use clap::Parser;
 use ratatui::layout::Rect;
 
 use crate::theme::Theme;
-use harness_core::agent::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
+use harness_core::agent::{Agent, AgentEvent, AgentHandle, CancelToken, ExecutionMode};
 use harness_core::config::Config;
 use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
 
 use super::events::{handle_agent_event, is_complete_slash_command};
-use super::state::QueuedPrompt;
-use super::{App, CopyTarget, MouseSelection, ScrollState, TranscriptItem};
+use super::CopyTarget;
+use crate::state::QueuedPrompt;
+use crate::state::{App, MouseSelection, PendingApproval, ScrollState};
+use harness_core::session::TranscriptItem;
 
 pub(crate) struct MockLlmClient;
 
@@ -36,7 +38,7 @@ impl harness_core::llm::LlmClient for MockLlmClient {
                 prompt_tokens: 10,
                 completion_tokens: 0,
                 total_tokens: 10,
-                completion_tokens_details: None,
+                ..Default::default()
             }),
         })
     }
@@ -425,7 +427,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
         Theme::Ansi,
     );
     let (reply_tx, mut reply_rx) = oneshot::channel();
-    app.pending_approval = Some(super::PendingApproval {
+    app.pending_approval = Some(PendingApproval {
         kind: harness_core::tool::ToolRoute::Builtin(harness_core::tool::ToolKind::Bash),
         command: "rm -rf /tmp/test".to_string(),
         timeout_secs: 30,
@@ -436,12 +438,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Confirm);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Confirm), tx.clone());
     let mut active_task = None;
 
     // Enter must NOT approve a high-risk command.
@@ -491,12 +488,7 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
     let client = Arc::new(MockLlmClient);
     let mut cfg = Config::parse_from(["harness", "--no-stream"]);
     cfg.max_turns = Some(2);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
     super::handle_key_event(
@@ -637,8 +629,8 @@ fn resolves_and_copies_path_for_tool_result_cell() {
 #[tokio::test]
 async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_history() {
     use super::events::{dispatch_user_prompt, handle_agent_event};
-    use super::state::PendingMcpAuth;
-    use tokio::sync::{mpsc, oneshot, Mutex};
+    use crate::state::PendingMcpAuth;
+    use tokio::sync::{mpsc, oneshot};
 
     let mut app = App::new(
         "m".to_string(),
@@ -657,12 +649,8 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
 
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness"]);
-    let agent = Arc::new(Mutex::new(Agent::new(
-        client,
-        &cfg,
-        app.shared_mode.clone(),
-    )));
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
 
     let callback_url = "http://127.0.0.1:51234/callback?code=super_secret_code&state=st_123";
@@ -704,8 +692,8 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
 async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use super::state::VimMode;
     use super::VimMode as PubVimMode;
+    use crate::state::VimMode;
 
     let mut app = App::new(
         "m".to_string(),
@@ -720,12 +708,7 @@ async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
     let client = Arc::new(MockLlmClient);
     let mut cfg = Config::parse_from(["harness", "--no-stream"]);
     cfg.max_turns = Some(2);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
     macro_rules! send {
@@ -791,7 +774,7 @@ async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
 async fn vim_normal_j_k_scroll_transcript() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use super::state::VimMode;
+    use crate::state::VimMode;
 
     let mut app = App::new(
         "m".to_string(),
@@ -810,12 +793,7 @@ async fn vim_normal_j_k_scroll_transcript() {
     let client = Arc::new(MockLlmClient);
     let mut cfg = Config::parse_from(["harness", "--no-stream"]);
     cfg.max_turns = Some(2);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
     // k scrolls up from FollowBottom to Manual(19)
@@ -939,12 +917,7 @@ async fn cmd_c_copies_mouse_selection() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
     super::events::handle_key_event_for_test(
@@ -975,22 +948,17 @@ async fn double_esc_cancels_running_turn() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
 
-    let agent_for_task = Arc::clone(&agent);
-    let handle = tokio::spawn(async move {
-        drop(agent_for_task.lock().await);
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+    let cancel = CancelToken::new();
+    let cancel_watch = cancel.clone();
+    let tx_watch = tx.clone();
+    tokio::spawn(async move {
+        cancel_watch.cancelled().await;
+        let _ = tx_watch.send(AgentEvent::TurnFinished);
     });
-    let mut active_task = Some(super::events::ActiveTask::Turn { handle });
-    app.set_status(super::state::AgentStatus::Thinking);
+    let mut active_task = Some(super::events::ActiveTask::Turn { cancel });
+    app.set_status(crate::state::AgentStatus::Thinking);
 
     // First Esc arms the double-press; the turn keeps running.
     super::events::handle_key_event_for_test(
@@ -1003,7 +971,7 @@ async fn double_esc_cancels_running_turn() {
     .await;
     assert!(app.last_esc_at.is_some());
     assert!(active_task.is_some());
-    assert!(matches!(app.status, super::state::AgentStatus::Thinking));
+    assert!(matches!(app.status, crate::state::AgentStatus::Thinking));
     assert!(app
         .toast_stack
         .iter()
@@ -1019,7 +987,7 @@ async fn double_esc_cancels_running_turn() {
     )
     .await;
     assert!(app.last_esc_at.is_none());
-    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+    assert!(matches!(app.status, crate::state::AgentStatus::Idle));
 
     // The repair task finishes the turn.
     let mut done = false;
@@ -1056,16 +1024,11 @@ async fn stale_first_esc_does_not_cancel() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     // A turn is running, so Esc arming applies; a stale first press re-arms
     // instead of cancelling.
-    let handle = tokio::spawn(std::future::pending::<()>());
-    let mut active_task = Some(super::events::ActiveTask::Turn { handle });
+    let cancel = CancelToken::new();
+    let mut active_task = Some(super::events::ActiveTask::Turn { cancel });
 
     app.last_esc_at = Some(
         std::time::Instant::now()
@@ -1105,12 +1068,7 @@ async fn single_esc_while_idle_pops_queued_message_without_cancel() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let shared_mode = SharedExecutionMode::new(ExecutionMode::Auto);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
     super::events::handle_key_event_for_test(
@@ -1534,7 +1492,7 @@ fn job_finished_updates_badge_without_transcript_line() {
 
 type BangSetup = (
     App,
-    std::sync::Arc<tokio::sync::Mutex<Agent<MockLlmClient>>>,
+    AgentHandle,
     tokio::sync::mpsc::UnboundedSender<AgentEvent>,
     tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
 );
@@ -1543,12 +1501,7 @@ fn bang_test_setup(mode: ExecutionMode) -> BangSetup {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let shared_mode = SharedExecutionMode::new(mode);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        shared_mode,
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, mode), tx.clone());
     let app = App::new(
         "m".to_string(),
         "/tmp".to_string(),
@@ -1586,11 +1539,7 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
         None,
     ));
     let cfg = Config::parse_from(["harness", "--no-stream", "--model", "gpt-4o"]);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        SharedExecutionMode::new(ExecutionMode::Auto),
-    )));
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
     super::commands::handle_slash_command(&mut app, "/effort high", &agent, &tx, &mut active_task)
@@ -1611,7 +1560,7 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
         .await;
     assert_eq!(app.model, "gpt-5");
     assert_eq!(app.reasoning_effort, None);
-    assert_eq!(agent.lock().await.reasoning_effort(), None);
+    assert_eq!(agent.snapshot().reasoning_effort, None);
 
     super::commands::handle_slash_command(&mut app, "/effort low", &agent, &tx, &mut active_task)
         .await;
@@ -1689,7 +1638,7 @@ async fn bang_shell_success_injects_and_persists_transcript() {
         );
     }
     assert!(active_task.is_none());
-    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+    assert!(matches!(app.status, crate::state::AgentStatus::Idle));
     assert!(app.session_dirty);
     assert!(app
         .transcript
@@ -1698,7 +1647,7 @@ async fn bang_shell_success_injects_and_persists_transcript() {
     assert!(app.transcript.iter().any(
         |i| matches!(i, TranscriptItem::ToolResult { command, .. } if command == "echo hello-bang")
     ));
-    let msgs = agent.lock().await.messages().to_vec();
+    let msgs = agent.snapshot().messages;
     assert!(msgs
         .last()
         .unwrap()
@@ -1746,7 +1695,7 @@ async fn bang_shell_failure_transcript_only_no_injection() {
         .await;
     }
     assert!(active_task.is_none());
-    assert_eq!(agent.lock().await.messages().len(), 1);
+    assert_eq!(agent.snapshot().messages.len(), 1);
 }
 
 #[tokio::test]
@@ -1771,8 +1720,9 @@ async fn bang_blocked_in_plan_mode_and_when_busy() {
         .any(|i| matches!(i, TranscriptItem::System(s) if s.contains("Plan Mode"))));
 
     let (mut app2, agent2, tx2, _rx2) = bang_test_setup(ExecutionMode::Auto);
-    let handle = tokio::spawn(std::future::pending::<()>());
-    let mut active_task2 = Some(super::events::ActiveTask::Turn { handle });
+    let mut active_task2 = Some(super::events::ActiveTask::Turn {
+        cancel: CancelToken::new(),
+    });
     type_enter(&mut app2, "!ls");
     super::events::handle_key_event_for_test(
         &mut app2,
@@ -1810,16 +1760,16 @@ async fn bang_cancel_mid_shell_aborts_without_turn_events() {
     )
     .await;
     assert!(active_task.is_none());
-    assert!(matches!(app.status, super::state::AgentStatus::Idle));
+    assert!(matches!(app.status, crate::state::AgentStatus::Idle));
     // No UserShellDone / TurnFinished should arrive.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(rx.try_recv().is_err());
-    assert_eq!(agent.lock().await.messages().len(), 1);
+    assert_eq!(agent.snapshot().messages.len(), 1);
 }
 
 #[tokio::test]
 async fn skills_command_push_resets_history_index() {
-    use tokio::sync::{mpsc, Mutex};
+    use tokio::sync::mpsc;
 
     let tmp = std::env::temp_dir().join(format!(
         "harness_skills_history_{}_{}",
@@ -1851,12 +1801,8 @@ async fn skills_command_push_resets_history_index() {
 
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness"]);
-    let agent = Arc::new(Mutex::new(Agent::new(
-        client,
-        &cfg,
-        app.shared_mode.clone(),
-    )));
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
 
     super::commands::skills_cmd_for_test(&mut app, &agent, &event_tx, &mut active_task, "demo")
@@ -1877,7 +1823,7 @@ async fn skills_command_push_resets_history_index() {
 #[tokio::test]
 async fn form_elicitation_enter_submits_typed_json() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use tokio::sync::{mpsc, oneshot, Mutex};
+    use tokio::sync::{mpsc, oneshot};
 
     use harness_core::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
 
@@ -1889,7 +1835,7 @@ async fn form_elicitation_enter_submits_typed_json() {
         Theme::Ansi,
     );
     let (reply_tx, mut reply_rx) = oneshot::channel::<ElicitReply>();
-    app.pending_elicitation = Some(super::state::PendingElicitation {
+    app.pending_elicitation = Some(crate::state::PendingElicitation {
         server: "srv".to_string(),
         tool: "form_tool".to_string(),
         request: ElicitRequest {
@@ -1905,12 +1851,8 @@ async fn form_elicitation_enter_submits_typed_json() {
 
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness"]);
-    let agent = Arc::new(Mutex::new(Agent::new(
-        client,
-        &cfg,
-        app.shared_mode.clone(),
-    )));
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
 
     super::events::handle_key_event_for_test(
@@ -1942,7 +1884,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
     };
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
-    use tokio::sync::{mpsc, Mutex};
+    use tokio::sync::mpsc;
 
     let mut app = App::new(
         "gpt-4o".to_string(),
@@ -1979,12 +1921,8 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
 
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness"]);
-    let agent = Arc::new(Mutex::new(Agent::new(
-        client,
-        &cfg,
-        app.shared_mode.clone(),
-    )));
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
 
     super::events::handle_key_event_for_test(
@@ -2023,7 +1961,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
 
 #[tokio::test]
 async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
-    use tokio::sync::{mpsc, Mutex};
+    use tokio::sync::mpsc;
 
     let dir = temp_test_dir("slash_tasks");
     let task_store = harness_core::tasks::TaskStore::in_dir(dir.join("tasks"));
@@ -2040,7 +1978,7 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
 
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let mut raw_agent = Agent::new(client, &cfg, app.shared_mode.clone());
+    let mut raw_agent = Agent::new(client, &cfg, app.mode);
     raw_agent.bind_task_session(app.session.id.clone(), Some(task_store.clone()));
 
     let mut seed_list = harness_core::tasks::TaskList::default();
@@ -2055,8 +1993,8 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     raw_agent.bind_task_session(app.session.id.clone(), Some(task_store.clone()));
     app.tasks = raw_agent.tasks().clone();
 
-    let agent = Arc::new(Mutex::new(raw_agent));
     let (tx, _rx) = mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(raw_agent, tx.clone());
     let mut active_task = None;
 
     // /tasks show & hide
@@ -2101,9 +2039,8 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     let second_id = app.session.id.clone();
     let _ = task_store.save_checked(&second_id, &seed_list, None);
     agent
-        .lock()
-        .await
-        .bind_task_session(second_id.clone(), Some(task_store.clone()));
+        .bind_task_session(second_id.clone(), Some(task_store.clone()))
+        .await;
     assert!(dir.join("tasks").join(format!("{second_id}.md")).exists());
     super::commands::handle_slash_command(&mut app, "/clear", &agent, &tx, &mut active_task).await;
     assert!(!dir.join("tasks").join(format!("{second_id}.md")).exists());
@@ -2143,12 +2080,8 @@ async fn image_slash_commands_backspace_and_dropped_paste_work() {
     app.attachment_store = Some(AttachmentStore::in_dir(dir.join("attachments")));
     let client = Arc::new(MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        app.shared_mode.clone(),
-    )));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
     let mut active_task = None;
 
     // /image <path> attaches image
@@ -2191,4 +2124,49 @@ async fn image_slash_commands_backspace_and_dropped_paste_work() {
     assert!(app.pending_images.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn renders_code_index_finished_toast_cleanly() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        harness_core::agent::ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.code_indexing = true;
+
+    let mut active_task = None;
+    handle_agent_event(
+        &mut app,
+        harness_core::agent::AgentEvent::CodeIndexFinished {
+            result: Ok("SCIP index updated.".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(!app.code_indexing);
+
+    let mut terminal = match ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 22)).ok()
+    {
+        Some(terminal) => terminal,
+        None => panic!("terminal"),
+    };
+    if terminal
+        .draw(|f| crate::ui::render(f, &mut app, &crate::theme::Palette::ansi()))
+        .is_err()
+    {
+        panic!("draw");
+    }
+    let rendered = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect::<String>();
+    assert!(
+        rendered.contains("SCIP index updated"),
+        "toast not rendered:\n{rendered}"
+    );
 }

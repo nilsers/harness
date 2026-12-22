@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import time
 from typing import Any, Iterable, Optional, Union
@@ -878,10 +879,114 @@ def _harness_exe():
     return found or "harness"
 
 
+def _ipc_available() -> bool:
+    return bool(os.environ.get("HARNESS_IPC_SOCKET") and os.environ.get("HARNESS_IPC_TOKEN"))
+
+
+def _ipc_call(method: str, params: Optional[dict] = None, timeout: float = 60.0) -> Any:
+    sock_path = os.environ.get("HARNESS_IPC_SOCKET", "")
+    token = os.environ.get("HARNESS_IPC_TOKEN", "")
+    if not sock_path or not token:
+        raise RuntimeError("Host IPC socket is unavailable")
+    payload = json.dumps({
+        "token": token,
+        "method": method,
+        "params": params or {},
+    }).encode("utf-8") + b"\n"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(max(1.0, float(timeout)))
+        sock.connect(sock_path)
+        sock.sendall(payload)
+        chunks = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if b"\n" in chunk:
+                break
+    raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+    if not raw:
+        raise RuntimeError(f"Empty IPC reply for {method}")
+    resp = json.loads(raw)
+    if not resp.get("ok"):
+        raise RuntimeError(resp.get("error") or f"Host IPC error for {method}")
+    return resp.get("result")
+
+
 class _CodeNamespace:
-    """`h.code` facade over the `harness code` CLI with structured results."""
+    """`h.code` facade over host IPC (or `harness code` CLI fallback)."""
+
+    def _run_ipc(self, action: str, method: str, params: dict, timeout: int = 60) -> CodeResult:
+        try:
+            data = _ipc_call(method, params, timeout=float(timeout))
+            return CodeResult(
+                action=action,
+                ok=True,
+                data=data if isinstance(data, dict) else {"value": data},
+                command=f"ipc:{method}",
+                exit_code=0,
+                timed_out=False,
+                stderr="",
+            )
+        except Exception as exc:
+            return CodeResult(
+                action=action,
+                ok=False,
+                data={},
+                command=f"ipc:{method}",
+                exit_code=1,
+                timed_out=False,
+                stderr=str(exc),
+            )
 
     def _run(self, action: str, args: list[str], timeout: int = 60) -> CodeResult:
+        if _ipc_available():
+            params: dict[str, Any] = {}
+            sub = args[0] if args else action
+            if sub == "map":
+                for i, a in enumerate(args[1:], start=1):
+                    if a == "--limit" and i + 1 < len(args):
+                        params["limit"] = int(args[i + 1])
+                    elif not a.startswith("--") and "path" not in params and args[i - 1] != "--limit":
+                        params["path"] = a
+            elif sub == "outline":
+                params["file"] = args[1] if len(args) > 1 else ""
+                if "--limit" in args:
+                    idx = args.index("--limit")
+                    params["limit"] = int(args[idx + 1])
+            elif sub == "show":
+                params["target"] = args[1] if len(args) > 1 else ""
+                if "--max-lines" in args:
+                    idx = args.index("--max-lines")
+                    params["max_lines"] = int(args[idx + 1])
+            elif sub == "search":
+                params["query"] = args[1] if len(args) > 1 else ""
+                if "--limit" in args:
+                    idx = args.index("--limit")
+                    params["limit"] = int(args[idx + 1])
+            elif sub == "def":
+                params["target"] = args[1] if len(args) > 1 else ""
+            elif sub == "refs":
+                params["target"] = args[1] if len(args) > 1 else ""
+                if "--role" in args:
+                    params["role"] = args[args.index("--role") + 1]
+                if "--limit" in args:
+                    params["limit"] = int(args[args.index("--limit") + 1])
+            elif sub == "impls":
+                params["target"] = args[1] if len(args) > 1 else ""
+                if "--limit" in args:
+                    params["limit"] = int(args[args.index("--limit") + 1])
+            elif sub == "check":
+                params["files"] = [a for a in args[1:] if not a.startswith("--")]
+            elif sub == "index":
+                params["list_indexers"] = "--list-indexers" in args
+                params["incremental"] = "--incremental" in args
+                if "--indexer" in args:
+                    params["indexer"] = args[args.index("--indexer") + 1]
+                params["timeout_secs"] = timeout
+            return self._run_ipc(action, f"code.{sub}", params, timeout=timeout)
+
         argv = [_harness_exe(), "code", "--json", *args]
         command = " ".join(shlex.quote(a) for a in argv)
         exit_code, timed_out, _duration, stdout, stderr = _run_subprocess(argv, timeout)
@@ -993,6 +1098,90 @@ class _CodeNamespace:
 code = _CodeNamespace()
 
 
+class _McpNamespace:
+    """`h.mcp` lazy MCP discovery and invocation over host IPC."""
+
+    def search(self, query: str = "", limit: int = 20) -> list[dict]:
+        res = _ipc_call("mcp.search", {"query": query, "limit": int(limit)})
+        return res if isinstance(res, list) else []
+
+    def describe(self, name: str) -> dict:
+        res = _ipc_call("mcp.describe", {"name": name})
+        return res if isinstance(res, dict) else {}
+
+    def call(self, name: str, arguments: Optional[dict] = None, **kwargs: Any) -> dict:
+        args = dict(arguments or {})
+        args.update(kwargs)
+        res = _ipc_call("mcp.call", {"name": name, "arguments": args}, timeout=300.0)
+        return res if isinstance(res, dict) else {"text": str(res), "is_error": False}
+
+
+class _SkillsNamespace:
+    """`h.skills` discovery and loading over host IPC."""
+
+    def list(self) -> list[dict]:
+        res = _ipc_call("skills.list", {})
+        return res if isinstance(res, list) else []
+
+    def load(self, skill_id: str) -> str:
+        res = _ipc_call("skills.load", {"skill_id": skill_id})
+        if isinstance(res, dict):
+            return str(res.get("prompt") or "")
+        return str(res)
+
+
+class _TasksNamespace:
+    """`h.tasks` checklist management over host IPC."""
+
+    def _apply(self, payload: dict) -> str:
+        res = _ipc_call("tasks.apply", payload)
+        if isinstance(res, dict):
+            return str(res.get("text") or "")
+        return str(res)
+
+    def plan(self, steps: list[str]) -> str:
+        return self._apply({"action": "plan", "steps": list(steps)})
+
+    def add(self, steps: list[str]) -> str:
+        return self._apply({"action": "add", "steps": list(steps)})
+
+    def start(self, task_id: int) -> str:
+        return self._apply({"action": "start", "id": int(task_id)})
+
+    def done(self, task_id: int, next_id: Optional[int] = None, note: Optional[str] = None) -> str:
+        payload: dict[str, Any] = {"action": "done", "id": int(task_id)}
+        if next_id is not None:
+            payload["next_id"] = int(next_id)
+        if note is not None:
+            payload["note"] = note
+        return self._apply(payload)
+
+    def skip(self, task_id: int, next_id: Optional[int] = None, note: Optional[str] = None) -> str:
+        payload: dict[str, Any] = {"action": "skip", "id": int(task_id)}
+        if next_id is not None:
+            payload["next_id"] = int(next_id)
+        if note is not None:
+            payload["note"] = note
+        return self._apply(payload)
+
+    def fail(self, task_id: int, note: Optional[str] = None) -> str:
+        payload: dict[str, Any] = {"action": "fail", "id": int(task_id)}
+        if note is not None:
+            payload["note"] = note
+        return self._apply(payload)
+
+    def list(self) -> str:
+        return self._apply({"action": "list"})
+
+    def clear(self) -> str:
+        return self._apply({"action": "clear"})
+
+
+mcp = _McpNamespace()
+skills = _SkillsNamespace()
+tasks = _TasksNamespace()
+
+
 _HELP_TOPICS = {
     "run_tests": (
         "h.run_tests(filter=None, runner='auto', args=None, cmd=None, timeout=120) -> TestRun\n"
@@ -1093,6 +1282,8 @@ def help(topic: Optional[str] = None) -> str:
         "           .summary(), .grep(pat), .diff(other), .rerun_failed(), .stdout, .stderr\n"
         "- TestFailure: .name, .location, .message, .output, .snippet(max_lines=12)\n"
         "- h.code.status()/map/outline/show/search/definition/references/implementations/check/index -> CodeResult\n"
+        "- h.mcp.search(query='') / h.mcp.describe(name) / h.mcp.call(name, arguments={}) -> lazy MCP tools\n"
+        "- h.skills.list() / h.skills.load(skill_id) | h.tasks.plan(steps)/start(id)/done(id, next_id=None)\n"
         "- CodeResult: .ok, .data, .provenance, .stale_files, .items, .summary(max_items=20)\n"
         "- h.help(topic=None): topics = 'verify', 'fmt_check', 'clippy', 'run_tests', 'TestRun', 'TestFailure', 'code', 'CodeResult'"
     )
@@ -1108,6 +1299,9 @@ __all__ = [
     "clippy",
     "fmt_check",
     "help",
+    "mcp",
     "run_tests",
+    "skills",
+    "tasks",
     "verify",
 ]

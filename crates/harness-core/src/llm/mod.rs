@@ -1,6 +1,7 @@
 mod client;
 #[cfg(test)]
 mod proptest;
+pub(crate) mod sanitize;
 pub mod sse;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,7 @@ pub use sse::SseAccumulator;
 pub use types::{
     ChatCompletionRequest, ChatCompletionResponse, Choice, CompletionTokensDetails, ContentPart,
     FunctionCall, FunctionDefinition, ImageDetail, ImageUrl, Message, MessageContent, ModelEntry,
-    ModelsResponse, StreamChunk, ToolCall, ToolDefinition, Usage,
+    ModelsResponse, PromptTokensDetails, StreamChunk, ToolCall, ToolDefinition, Usage,
 };
 
 #[async_trait]

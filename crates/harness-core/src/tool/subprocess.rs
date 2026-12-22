@@ -7,12 +7,12 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use crate::guardrails::sensitive_env_vars_to_scrub;
-
 use super::{next_spill_log_path, truncate_output, ToolOutput, MAX_SPILL_BYTES, MAX_TIMEOUT_SECS};
+
+pub(crate) use harness_code::process::{configure_sandboxed_command, kill_process_group};
 
 pub struct BashExecOptions {
     pub timeout_secs: u64,
@@ -96,30 +96,6 @@ pub async fn execute_code(
         kill_process_group_on_drop: false,
     })
     .await
-}
-
-pub(crate) fn configure_sandboxed_command(cmd: &mut Command) {
-    for var in sensitive_env_vars_to_scrub() {
-        cmd.env_remove(var);
-    }
-    #[cfg(unix)]
-    {
-        cmd.process_group(0);
-    }
-}
-
-pub(crate) async fn kill_process_group(child: &mut Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-    }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
 }
 
 struct ProcessGroupKillGuard {

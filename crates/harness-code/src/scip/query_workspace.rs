@@ -13,7 +13,7 @@ use super::query_helpers::{
     symbol_descriptive_name, symbol_identifier_name, symbol_name_matches, symbol_short_name,
     LoadedDoc, ScipOccurrenceEntry, ScipRelEntry, ScipSymbolInfoEntry, SymbolKey,
 };
-use crate::code::model::{
+use crate::model::{
     DefItem, DefResult, FileOutline, ImplEntry, ImplsResult, LineSpan, OutlineItem, Provenance,
     RefFileGroup, RefOccurrence, RefsResult, SearchHit, SearchResult, SymbolKind,
 };

@@ -1,23 +1,21 @@
 //! Slash commands that talk to the agent or the model registry.
 
-use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
 use crate::ui::format_compact_tokens;
-use harness_core::agent::{run_goal, run_turn, Agent, AgentEvent, ExecutionMode};
+use crate::upgrade::fetch_latest_version;
+use harness_core::agent::{AgentEvent, AgentHandle, CancelToken, ExecutionMode};
 use harness_core::config::ReasoningEffort;
-use harness_core::llm::LlmClient;
 use harness_core::session::TranscriptItem;
-use harness_core::upgrade::fetch_latest_version;
 
 use super::super::events::ActiveTask;
-use super::super::state::{AgentStatus, App, EffortSelection, ToastLevel};
 use super::{apply_model_switch_to_app, parse_context_tokens_arg};
+use crate::state::{AgentStatus, App, EffortSelection, ToastLevel};
 
-pub(super) async fn plan_cmd<C: LlmClient + 'static>(
+pub(super) async fn plan_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
-    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    agent: &AgentHandle,
+    _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -53,21 +51,15 @@ pub(super) async fn plan_cmd<C: LlmClient + 'static>(
         app.scroll_to_bottom();
         app.set_status(AgentStatus::Thinking);
 
-        let task = rest.to_string();
-        let agent_clone = Arc::clone(agent);
-        let tx_clone = event_tx.clone();
-        let handle = tokio::spawn(async move {
-            let mut guard = agent_clone.lock().await;
-            run_turn(&mut *guard, &task, &tx_clone).await;
-        });
-        *active_task = Some(ActiveTask::Turn { handle });
+        let cancel = agent.submit_turn(rest.to_string(), Vec::new());
+        *active_task = Some(ActiveTask::Turn { cancel });
     }
 }
 
-pub(super) async fn execute_cmd<C: LlmClient + 'static>(
+pub(super) async fn execute_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
-    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    agent: &AgentHandle,
+    _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -107,19 +99,14 @@ pub(super) async fn execute_cmd<C: LlmClient + 'static>(
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
 
-    let agent_clone = Arc::clone(agent);
-    let tx_clone = event_tx.clone();
-    let handle = tokio::spawn(async move {
-        let mut guard = agent_clone.lock().await;
-        run_turn(&mut *guard, &prompt, &tx_clone).await;
-    });
-    *active_task = Some(ActiveTask::Turn { handle });
+    let cancel = agent.submit_turn(prompt, Vec::new());
+    *active_task = Some(ActiveTask::Turn { cancel });
 }
 
-pub(super) async fn goal_cmd<C: LlmClient + 'static>(
+pub(super) async fn goal_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
-    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    agent: &AgentHandle,
+    _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -157,30 +144,20 @@ pub(super) async fn goal_cmd<C: LlmClient + 'static>(
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
 
-    let max_goal_iterations = app.max_goal_iterations;
-    let compact_tokens = app.compact_tokens;
-    let compact_message_count = app.compact_message_count;
-    let agent_clone = Arc::clone(agent);
-    let tx_clone = event_tx.clone();
-    let handle = tokio::spawn(async move {
-        let mut guard = agent_clone.lock().await;
-        let _ = run_goal(
-            &mut *guard,
-            &objective,
-            None,
-            max_goal_iterations,
-            compact_tokens,
-            compact_message_count,
-            tx_clone,
-        )
-        .await;
-    });
-    *active_task = Some(ActiveTask::Turn { handle });
+    let (cancel, _outcome_rx) = agent.submit_goal(
+        objective,
+        Vec::new(),
+        None,
+        app.max_goal_iterations,
+        app.compact_tokens,
+        app.compact_message_count,
+    );
+    *active_task = Some(ActiveTask::Turn { cancel });
 }
 
-pub(super) async fn model_cmd<C: LlmClient + 'static>(
+pub(super) async fn model_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -190,10 +167,10 @@ pub(super) async fn model_cmd<C: LlmClient + 'static>(
     }
     let target = rest.trim();
     if !target.is_empty() {
-        let mut agent = agent.lock().await;
-        let outcome = agent.set_model(target.to_string());
-        app.reasoning_effort = agent.reasoning_effort();
-        apply_model_switch_to_app(app, target, outcome);
+        if let Some(outcome) = agent.set_model(target.to_string()).await {
+            app.reasoning_effort = agent.snapshot().reasoning_effort;
+            apply_model_switch_to_app(app, target, outcome);
+        }
         return;
     }
     if app.model_list_rx.is_some() {
@@ -202,19 +179,21 @@ pub(super) async fn model_cmd<C: LlmClient + 'static>(
     }
     app.show_toast("Fetching models…", ToastLevel::Info);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let agent_clone = Arc::clone(agent);
+    let agent_clone = agent.clone();
     tokio::spawn(async move {
-        let mut guard = agent_clone.lock().await;
-        let result = guard.list_models().await;
-        let refreshed_active = guard.budgets();
-        let _ = tx.send((result, refreshed_active));
+        let fallback_budgets = agent_clone.snapshot().budgets;
+        let payload = match agent_clone.list_models().await {
+            Ok((list, refreshed)) => (Ok(list), refreshed),
+            Err(err) => (Err(err), fallback_budgets),
+        };
+        let _ = tx.send(payload);
     });
     app.model_list_rx = Some(rx);
 }
 
-pub(super) async fn context_cmd<C: LlmClient + 'static>(
+pub(super) async fn context_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -258,33 +237,35 @@ pub(super) async fn context_cmd<C: LlmClient + 'static>(
         arg.to_ascii_lowercase().as_str(),
         "auto" | "default" | "reset"
     ) {
-        let outcome = agent.lock().await.set_model_context_pref(None);
-        app.apply_budgets(outcome.budgets);
-        app.context_tokens = outcome.context_tokens;
-        app.persist_context_window_pref(&app.model, None);
-        app.show_toast(
-            format!(
-                "Context window reset to {} ({})",
-                format_compact_tokens(outcome.budgets.context_window),
-                outcome.budgets.source
-            ),
-            ToastLevel::Success,
-        );
+        if let Some(outcome) = agent.set_model_context_pref(None).await {
+            app.apply_budgets(outcome.budgets);
+            app.context_tokens = outcome.context_tokens;
+            app.persist_context_window_pref(&app.model, None);
+            app.show_toast(
+                format!(
+                    "Context window reset to {} ({})",
+                    format_compact_tokens(outcome.budgets.context_window),
+                    outcome.budgets.source
+                ),
+                ToastLevel::Success,
+            );
+        }
         return;
     }
     match parse_context_tokens_arg(arg) {
         Ok(tokens) => {
-            let outcome = agent.lock().await.set_model_context_pref(Some(tokens));
-            app.apply_budgets(outcome.budgets);
-            app.context_tokens = outcome.context_tokens;
-            app.persist_context_window_pref(&app.model, Some(tokens));
-            let msg = format!(
-                "Context window: {} (auto-compact at {}, max tool {}B)",
-                format_compact_tokens(outcome.budgets.context_window),
-                format_compact_tokens(outcome.budgets.compact_tokens),
-                outcome.budgets.max_output_bytes
-            );
-            app.show_toast(msg, ToastLevel::Success);
+            if let Some(outcome) = agent.set_model_context_pref(Some(tokens)).await {
+                app.apply_budgets(outcome.budgets);
+                app.context_tokens = outcome.context_tokens;
+                app.persist_context_window_pref(&app.model, Some(tokens));
+                let msg = format!(
+                    "Context window: {} (auto-compact at {}, max tool {}B)",
+                    format_compact_tokens(outcome.budgets.context_window),
+                    format_compact_tokens(outcome.budgets.compact_tokens),
+                    outcome.budgets.max_output_bytes
+                );
+                app.show_toast(msg, ToastLevel::Success);
+            }
         }
         Err(err) => {
             app.push_transcript(TranscriptItem::Error(err));
@@ -293,9 +274,9 @@ pub(super) async fn context_cmd<C: LlmClient + 'static>(
     }
 }
 
-pub(super) async fn effort_cmd<C: LlmClient + 'static>(
+pub(super) async fn effort_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -315,7 +296,7 @@ pub(super) async fn effort_cmd<C: LlmClient + 'static>(
     };
     match parsed {
         Ok(effort) => {
-            agent.lock().await.set_reasoning_effort(effort);
+            agent.set_reasoning_effort(effort).await;
             app.reasoning_effort = effort;
             app.persist_effort_pref(&app.model, effort);
             let label = effort.map(|e| e.as_str()).unwrap_or("default");
@@ -328,10 +309,10 @@ pub(super) async fn effort_cmd<C: LlmClient + 'static>(
     }
 }
 
-pub(super) async fn compact_cmd<C: LlmClient + 'static>(
+pub(super) async fn compact_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
-    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    agent: &AgentHandle,
+    _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
     if active_task.is_some() {
@@ -339,34 +320,29 @@ pub(super) async fn compact_cmd<C: LlmClient + 'static>(
         return;
     }
     app.set_status(AgentStatus::Thinking);
-    let agent_clone = Arc::clone(agent);
-    let tx_clone = event_tx.clone();
-    let handle = tokio::spawn(async move {
-        let mut guard = agent_clone.lock().await;
-        let compacted = guard.compact_conversation(&tx_clone).await;
-        if !compacted {
-            let _ = tx_clone.send(AgentEvent::Error(
-                "Nothing to compact yet (need more conversation history).".to_string(),
-            ));
-        }
-        let _ = tx_clone.send(AgentEvent::TurnFinished);
+    let agent_clone = agent.clone();
+    tokio::spawn(async move {
+        let _ = agent_clone.compact().await;
     });
-    *active_task = Some(ActiveTask::Turn { handle });
+    *active_task = Some(ActiveTask::Turn {
+        cancel: CancelToken::new(),
+    });
 }
 
-pub(super) async fn stats_cmd<C: LlmClient + 'static>(
+pub(super) async fn stats_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) {
+    let snap = agent.snapshot();
     let msg_count = if active_task.is_none() {
-        agent.lock().await.message_count()
+        snap.message_count
     } else {
         app.transcript.len()
     };
     let used = app.active_context_tokens();
     let breakdown = if active_task.is_none() {
-        agent.lock().await.context_breakdown()
+        snap.context_breakdown
     } else {
         (0, 0, 0)
     };
@@ -411,7 +387,7 @@ pub(super) async fn upgrade_cmd(
         app.scroll_to_bottom();
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let result = harness_core::upgrade::run_upgrade(false, None, false).await;
+            let result = crate::upgrade::run_upgrade(false, None, false).await;
             let _ = tx.send(result);
         });
         app.upgrade_rx = Some(rx);
@@ -426,7 +402,7 @@ pub(super) async fn upgrade_cmd(
             let result = fetch_latest_version(4).await;
             match result {
                 Ok(latest) => {
-                    let current = harness_core::upgrade::SemVer::current();
+                    let current = crate::upgrade::SemVer::current();
                     if latest > current {
                         let _ = tx_clone.send(AgentEvent::UpgradeAvailable {
                             current: current.to_string(),
@@ -446,14 +422,14 @@ pub(super) async fn upgrade_cmd(
             }
             let _ = tx_clone.send(AgentEvent::TurnFinished);
         });
-        *active_task = Some(ActiveTask::Turn { handle });
+        *active_task = Some(ActiveTask::Background { handle });
     }
 }
 
-pub(super) async fn skills_cmd<C: LlmClient + 'static>(
+pub(super) async fn skills_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
-    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    agent: &AgentHandle,
+    _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -467,7 +443,7 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
         // Open the skill picker modal
         let registry = harness_core::skills::SkillRegistry::load(&app.workdir);
         let skills = registry.into_vec();
-        app.skill_selection = Some(super::super::state::SkillSelection::new(skills));
+        app.skill_selection = Some(crate::state::SkillSelection::new(skills));
         return;
     }
 
@@ -535,11 +511,6 @@ pub(super) async fn skills_cmd<C: LlmClient + 'static>(
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
 
-    let agent_clone = Arc::clone(agent);
-    let tx_clone = event_tx.clone();
-    let handle = tokio::spawn(async move {
-        let mut guard = agent_clone.lock().await;
-        run_turn(&mut *guard, &llm_prompt, &tx_clone).await;
-    });
-    *active_task = Some(ActiveTask::Turn { handle });
+    let cancel = agent.submit_turn(llm_prompt, Vec::new());
+    *active_task = Some(ActiveTask::Turn { cancel });
 }

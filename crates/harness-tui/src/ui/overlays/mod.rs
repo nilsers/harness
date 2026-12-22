@@ -15,8 +15,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
+use crate::slash_commands::SlashCommandSpec;
 use crate::theme::Palette;
-use crate::tui::SlashCommandSpec;
 use crate::ui::{badge_style, muted_style};
 
 pub(super) use approval::render_approval_modal;

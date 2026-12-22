@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::markdown::IconMode;
 use crate::theme::Theme;
-use harness_core::agent::{ExecutionMode, SharedExecutionMode};
+use harness_core::agent::ExecutionMode;
 use harness_core::config::ReasoningEffort;
 use harness_core::llm::{Message, Usage};
 use harness_core::model_limits::{resolve_default_budgets, ModelBudgets};
@@ -49,12 +49,11 @@ impl App {
             icon_mode: IconMode::default(),
             reasoning_effort: None,
             mode,
-            shared_mode: SharedExecutionMode::new(mode),
+            agent: None,
             pre_plan_mode,
             debug_mode: false,
             session,
             session_store: None,
-            agent_snapshot: None,
             recent_sessions: Vec::new(),
             prefs_store: None,
             base_url: String::new(),
@@ -363,7 +362,11 @@ impl App {
         self.total_tokens = session.usage.total_tokens;
         self.session_cost = session.session_cost;
         self.context_tokens = 0;
-        self.transcript = session.transcript.clone();
+        self.transcript = if session.transcript.is_empty() && !session.log.is_empty() {
+            session.log.project_transcript()
+        } else {
+            session.transcript.clone()
+        };
         self.transcript_timestamps = session.transcript_timestamps.clone();
         self.turn_count = self
             .transcript
@@ -419,12 +422,18 @@ impl App {
             .unwrap_or_default();
     }
 
+    pub(crate) fn sync_mode(&self) {
+        if let Some(ref handle) = self.agent {
+            handle.set_mode(self.mode);
+        }
+    }
+
     pub fn enter_plan_mode(&mut self) {
         if self.mode != ExecutionMode::Plan {
             self.pre_plan_mode = self.mode;
         }
         self.mode = ExecutionMode::Plan;
-        self.shared_mode.set(ExecutionMode::Plan);
+        self.sync_mode();
         self.show_toast(
             "Plan Mode (read-only) — /execute to implement, Shift+Tab to exit",
             ToastLevel::Info,
@@ -437,7 +446,7 @@ impl App {
             other => other,
         };
         self.mode = restored;
-        self.shared_mode.set(restored);
+        self.sync_mode();
         let mode_label = match restored {
             ExecutionMode::Auto => "AUTO",
             ExecutionMode::Confirm => "CONFIRM",
@@ -498,6 +507,7 @@ impl App {
         let Some(ref store) = self.session_store else {
             return;
         };
+        self.session.log = harness_core::domain_log::SessionLog::from_legacy_messages(&messages);
         self.session.messages = messages;
         self.session.transcript = self.transcript.clone();
         self.session.transcript_timestamps = self.transcript_timestamps.clone();
@@ -505,7 +515,7 @@ impl App {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.total_tokens,
-            completion_tokens_details: None,
+            ..Default::default()
         };
         self.session.session_cost = self.session_cost;
         if let Err(err) = store.save(&mut self.session) {
@@ -531,7 +541,7 @@ impl App {
                 self.mode = ExecutionMode::Auto;
             }
         }
-        self.shared_mode.set(self.mode);
+        self.sync_mode();
         let label = match self.mode {
             ExecutionMode::Auto => "Mode: AUTO (commands execute without prompting)",
             ExecutionMode::Confirm => "Mode: CONFIRM (prompts before each command)",

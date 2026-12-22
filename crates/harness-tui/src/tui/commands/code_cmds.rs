@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use harness_core::agent::AgentEvent;
 use harness_core::session::TranscriptItem;
 
-use super::super::state::{App, ToastLevel};
+use crate::state::{App, ToastLevel};
 
 /// Parse `/code` arguments into an action and operands.
 pub(crate) fn parse_code_args(rest: &str) -> CodeAction {

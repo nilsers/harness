@@ -2,11 +2,12 @@
 
 pub mod agent;
 pub mod browser;
-pub mod code;
+pub use harness_code as code;
 pub mod components;
 pub mod config;
 pub mod crypto;
 pub mod debug_log;
+pub mod domain_log;
 pub mod goal;
 pub mod guardrails;
 pub mod headless;
@@ -27,4 +28,3 @@ pub mod snapshots;
 pub mod tasks;
 pub mod theme;
 pub mod tool;
-pub mod upgrade;

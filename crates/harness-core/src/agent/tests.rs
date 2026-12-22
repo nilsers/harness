@@ -24,7 +24,7 @@ use crate::model_limits::ContextWindowSource;
 use super::compaction::{
     estimate_message_tokens, estimate_text_tokens, is_context_length_error, truncate_utf8_head_tail,
 };
-use super::{Agent, AgentEvent, ExecutionMode, SharedExecutionMode};
+use super::{Agent, AgentEvent, AgentHandle, ExecutionMode};
 
 struct MockLlmClient {
     responses: Mutex<VecDeque<Result<ChatCompletionResponse>>>,
@@ -69,7 +69,7 @@ fn text_response(content: &str, total_tokens: u64) -> Result<ChatCompletionRespo
             prompt_tokens: total_tokens.saturating_sub(10),
             completion_tokens: 10.min(total_tokens),
             total_tokens,
-            completion_tokens_details: None,
+            ..Default::default()
         }),
     })
 }
@@ -100,7 +100,7 @@ fn tool_response(
             prompt_tokens: total_tokens.saturating_sub(20),
             completion_tokens: 20.min(total_tokens),
             total_tokens,
-            completion_tokens_details: None,
+            ..Default::default()
         }),
     })
 }
@@ -201,7 +201,7 @@ async fn skill_tool_loads_advertised_skill_in_plan_mode() {
     ]));
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
-    let mode = SharedExecutionMode::new(ExecutionMode::Plan);
+    let mode = ExecutionMode::Plan;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let system = client.seen_requests();
     assert!(system.is_empty());
@@ -272,7 +272,7 @@ async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
     ]));
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -317,7 +317,7 @@ async fn mid_turn_proactive_compaction_resumes_work() {
     ]));
 
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -372,7 +372,7 @@ async fn stale_usage_after_model_switch_skips_proactive_compaction() {
 
     let mut cfg = test_config();
     cfg.model = Some("llama-3-8b".to_string());
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     assert_eq!(agent.budgets().context_window, 8_192);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -413,7 +413,7 @@ async fn mid_turn_reactive_overflow_compacts_and_retries() {
 
     let mut cfg = test_config();
     cfg.compact_tokens = Some(10_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -457,7 +457,7 @@ async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
 
     let mut cfg = test_config();
     cfg.compact_tokens = Some(50_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -505,7 +505,7 @@ async fn compaction_resets_context_tokens_but_preserves_cumulative_max_tokens_bu
     let mut cfg = test_config();
     cfg.compact_tokens = Some(1_000);
     cfg.max_tokens = Some(1_700);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -543,7 +543,7 @@ async fn goal_mode_mid_turn_compaction_preserves_objective_and_completes() {
     ]));
 
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -615,7 +615,7 @@ async fn preflight_tool_output_tokens_trigger_compaction_before_next_llm_call() 
     ]));
 
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -657,6 +657,7 @@ async fn reasoning_tokens_do_not_trigger_false_compaction() {
             prompt_tokens: 480,
             completion_tokens: 3_020,
             total_tokens: 3_500,
+            prompt_tokens_details: None,
             completion_tokens_details: Some(CompletionTokensDetails {
                 reasoning_tokens: 3_000,
             }),
@@ -669,7 +670,7 @@ async fn reasoning_tokens_do_not_trigger_false_compaction() {
     ]));
 
     let cfg = test_config(); // compact_tokens = 1_000
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -699,7 +700,7 @@ async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_bud
     ]));
 
     let cfg = Config::parse_from(["harness", "--no-stream", "--model", "qwen3-32b"]);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
     // Initially assumes Qwen3 native 131k window
     assert_eq!(agent.budgets().context_window, 131_072);
@@ -722,7 +723,7 @@ async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_bud
 fn switching_models_recomputes_budgets_and_flags_oversized_history() {
     let client = Arc::new(MockLlmClient::new(Vec::new()));
     let cfg = Config::parse_from(["harness", "--no-stream", "--model", "gpt-4.1"]);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
     assert_eq!(agent.budgets().context_window, 1_047_576);
@@ -755,7 +756,7 @@ async fn unlimited_max_turns_respects_max_tokens_budget() {
     let mut cfg = test_config();
     cfg.max_turns = Some(0);
     cfg.max_tokens = Some(30_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -781,7 +782,7 @@ async fn goal_turns_use_raised_default_limit() {
     let mut cfg = Config::parse_from(["harness", "--no-stream"]);
     cfg.compact_tokens = Some(1_000);
     cfg.compact_message_count = 0;
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
     assert_eq!(agent.max_turns, None);
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -800,7 +801,7 @@ async fn goal_stops_after_consecutive_idle_rounds() {
     ]));
 
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -827,7 +828,7 @@ async fn unlimited_goal_loops_until_complete() {
     ]));
 
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
     let (tx, _rx) = mpsc::unbounded_channel();
 
@@ -843,7 +844,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
     let client = Arc::new(MockLlmClient::new(vec![]));
     let mut cfg = test_config();
     cfg.compact_tokens = None;
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
     agent.load_messages(vec![
@@ -915,7 +916,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
 fn load_messages_recovers_last_summary_from_checkpoint() {
     let client = Arc::new(MockLlmClient::new(vec![]));
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
     agent.load_messages(vec![
@@ -944,7 +945,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
     cfg.compact_tokens = Some(14_000);
     cfg.max_output_bytes = Some(64_000);
     cfg.compact_message_count = 0;
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
 
     let big = "x".repeat(56_000);
@@ -1035,7 +1036,7 @@ async fn rolling_summary_survives_repeated_compactions() {
 
     let mut cfg = test_config();
     cfg.compact_tokens = Some(10_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
 
     agent.load_messages(vec![
@@ -1119,7 +1120,7 @@ fn mcp_tool_response(
             prompt_tokens: total_tokens.saturating_sub(20),
             completion_tokens: 20.min(total_tokens),
             total_tokens,
-            completion_tokens_details: None,
+            ..Default::default()
         }),
     })
 }
@@ -1187,7 +1188,7 @@ for line in sys.stdin:
 
     let mut cfg = test_config();
     cfg.compact_tokens = Some(1_000_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode)
         .with_mcp_manager(manager)
         .await;
@@ -1300,8 +1301,8 @@ for line in sys.stdin:
     let mut cfg = test_config();
     cfg.max_output_bytes = Some(256);
     cfg.compact_tokens = Some(1_000_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Plan);
-    let mut agent = Agent::new(client.clone(), &cfg, mode.clone())
+    let mode = ExecutionMode::Plan;
+    let mut agent = Agent::new(client.clone(), &cfg, mode)
         .with_mcp_manager(Arc::clone(&manager))
         .await;
 
@@ -1323,12 +1324,12 @@ for line in sys.stdin:
     assert!(ro_msg.contains("truncated"));
 
     // 2. Auto Mode with `requires_approval: true`: still requests explicit user approval.
-    mode.set(ExecutionMode::Auto);
+    agent.set_execution_mode(ExecutionMode::Auto);
     let client2 = Arc::new(MockLlmClient::new(vec![
         mcp_tool_response("call_rw_auto", "mcp_rw_big", 200),
         text_response("Declined handled.", 220),
     ]));
-    let mut agent2 = Agent::new(client2, &cfg, mode)
+    let mut agent2 = Agent::new(client2, &cfg, ExecutionMode::Auto)
         .with_mcp_manager(manager)
         .await;
     let (tx2, mut rx2) = mpsc::unbounded_channel();
@@ -1370,7 +1371,7 @@ async fn yolo_mode_executes_high_risk_command_without_approval() {
 
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
-    let mode = SharedExecutionMode::new(ExecutionMode::Yolo);
+    let mode = ExecutionMode::Yolo;
     let mut agent = Agent::new(client, &cfg, mode);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1395,7 +1396,7 @@ async fn auto_mode_prompts_for_outside_workspace_destructive_command() {
     ]));
 
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1435,7 +1436,7 @@ async fn auto_mode_runs_workspace_destructive_command_without_approval() {
 
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1465,7 +1466,7 @@ async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
 
     let mut cfg = test_config();
     cfg.compact_tokens = Some(10_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
 
     agent.load_messages(vec![
@@ -1521,7 +1522,7 @@ async fn context_breakdown_buckets_system_tools_and_messages() {
         text_response("Done.", 300),
     ]));
     let cfg = test_config();
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
 
     let (system, tools, history) = agent.context_breakdown();
@@ -1557,17 +1558,16 @@ fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
     let mut agent = Agent::new(
         Arc::new(MockLlmClient::new(vec![])),
         &cfg,
-        SharedExecutionMode::new(ExecutionMode::Auto),
+        ExecutionMode::Auto,
     );
     agent.inject_user_context("$ echo hi\nexit_code: 0\n--- stdout ---\nhi\n".to_string());
     let last = agent.messages().last().unwrap();
     assert_eq!(last.role, "user");
     assert!(last.text().unwrap().contains("$ echo hi"));
     assert!(agent.context_tokens() > 0);
-    let snap = agent.messages_snapshot();
-    let guard = snap.read().unwrap();
-    assert_eq!(guard.len(), agent.messages().len());
-    assert_eq!(guard.last().unwrap().role, "user");
+    let snap = agent.build_snapshot();
+    assert_eq!(snap.messages.len(), agent.messages().len());
+    assert_eq!(snap.messages.last().map(|m| m.role.as_str()), Some("user"));
 }
 
 #[test]
@@ -1614,7 +1614,7 @@ async fn bad_request_400_drops_poisoned_tail_and_recovers() {
 
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -1671,7 +1671,7 @@ async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
 
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
-    let mode = SharedExecutionMode::new(ExecutionMode::Auto);
+    let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     // Simulate a session restored from disk with a deep-JSON tool result
     // whose assistant round is already complete.
@@ -1767,8 +1767,8 @@ async fn tasks_tool_works_in_confirm_and_plan_modes_without_approval_and_persist
     cfg.compact_tokens = Some(100_000);
 
     // Start in Plan Mode, verify no PlanMode block and no RequestApproval even when switched to Confirm.
-    let mode = SharedExecutionMode::new(ExecutionMode::Plan);
-    let mut agent = Agent::new(client.clone(), &cfg, mode.clone());
+    let mode = ExecutionMode::Plan;
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
     agent.bind_task_session("sess-plan".to_string(), Some(store.clone()));
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1788,12 +1788,12 @@ async fn tasks_tool_works_in_confirm_and_plan_modes_without_approval_and_persist
     assert_eq!(on_disk, *agent.tasks());
 
     // Now switch to Confirm mode and complete step 2 without triggering RequestApproval.
-    mode.set(ExecutionMode::Confirm);
+    // switched to Confirm
     let confirm_client = Arc::new(MockLlmClient::new(vec![
         tasks_tool_response("c4", serde_json::json!({ "action": "done", "id": 2 }), 120),
         text_response("All done.", 140),
     ]));
-    let mut confirm_agent = Agent::new(confirm_client, &cfg, mode);
+    let mut confirm_agent = Agent::new(confirm_client, &cfg, ExecutionMode::Confirm);
     confirm_agent.bind_task_session("sess-plan".to_string(), Some(store.clone()));
     let (tx2, mut rx2) = mpsc::unbounded_channel();
     run_turn(&mut confirm_agent, "finish step 2", &tx2).await;
@@ -1822,7 +1822,7 @@ async fn tasks_tool_picks_up_external_disk_edits_between_turns() {
     ]));
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
-    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
     agent.bind_task_session("sess-ext".to_string(), Some(store.clone()));
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1863,7 +1863,7 @@ async fn tasks_only_turns_still_hit_idle_goal_rounds() {
     ]));
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
-    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let outcome = run_goal(
         &mut agent,
@@ -1890,11 +1890,7 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
     )]));
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
-    let mut agent = Agent::new(
-        client.clone(),
-        &cfg,
-        SharedExecutionMode::new(ExecutionMode::Auto),
-    );
+    let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
     agent.tasks = crate::tasks::TaskList {
         items: vec![
             crate::tasks::TaskItem {
@@ -2007,7 +2003,7 @@ async fn compaction_cooldown_prevents_loop_on_4k_window_and_context_pressure_hin
     let mut cfg = test_config();
     cfg.context_window = Some(4_096);
     cfg.compact_tokens = Some(3_276);
-    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "do task", &tx).await;
@@ -2048,7 +2044,7 @@ async fn opt_out_disables_tasks_tool_prompts_and_disk_writes_and_preserves_mcp_o
     ]));
     let mut cfg = Config::parse_from(["harness", "--no-tasks", "--no-stream"]);
     cfg.compact_tokens = Some(100_000);
-    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
     agent.bind_task_session("sess-off".to_string(), Some(store.clone()));
 
     assert!(!agent.tasks_enabled());
@@ -2094,7 +2090,7 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
     let client = Arc::new(MockLlmClient::new(vec![text_response("Recovered.", 100)]));
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
-    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
 
     // Pending assistant tool_call for `tasks`, then disable tasks mid-turn.
     agent.messages.push(Message::user("plan this"));
@@ -2155,7 +2151,7 @@ fn tool_inventory_matches_tool_definitions_and_prompt_when_enabled() {
     let agent = Agent::new(
         Arc::new(MockLlmClient::new(Vec::new())),
         &cfg,
-        SharedExecutionMode::new(ExecutionMode::Auto),
+        ExecutionMode::Auto,
     );
     let defs = crate::tool::tool_definitions_for(true);
     for kind in [
@@ -2201,12 +2197,8 @@ async fn run_turn_with_images_hydrates_attachments_and_compaction_strips_images(
     ]));
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
-    let mut agent = Agent::new(
-        client.clone(),
-        &cfg,
-        SharedExecutionMode::new(ExecutionMode::Auto),
-    )
-    .with_attachment_store(store);
+    let mut agent =
+        Agent::new(client.clone(), &cfg, ExecutionMode::Auto).with_attachment_store(store);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     super::run_turn_with_images(&mut agent, "What is this?", std::slice::from_ref(&att), &tx).await;
@@ -2272,12 +2264,8 @@ async fn python_attach_image_batches_image_into_trailing_user_message() {
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
     cfg.compact_tokens = Some(100_000);
-    let mut agent = Agent::new(
-        client.clone(),
-        &cfg,
-        SharedExecutionMode::new(ExecutionMode::Auto),
-    )
-    .with_attachment_store(store);
+    let mut agent =
+        Agent::new(client.clone(), &cfg, ExecutionMode::Auto).with_attachment_store(store);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "Inspect the plot", &tx).await;
@@ -2310,8 +2298,7 @@ async fn vision_unsupported_error_strips_images_and_surfaces_actionable_message(
     ))]));
     let mut cfg = test_config();
     cfg.model = Some("deepseek-chat".to_string());
-    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto))
-        .with_attachment_store(store);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto).with_attachment_store(store);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     super::run_turn_with_images(&mut agent, "What is this?", &[att], &tx).await;
@@ -2327,4 +2314,426 @@ async fn vision_unsupported_error_strips_images_and_surfaces_actionable_message(
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn usage_anchor_survives_turn_start_repair_and_falls_back_when_usage_omitted() {
+    let no_usage_resp = Ok(ChatCompletionResponse {
+        choices: vec![Choice {
+            message: Message::assistant("Done without usage."),
+        }],
+        usage: None,
+    });
+    let client = Arc::new(MockLlmClient::new(vec![
+        text_response("First reply.", 9_000),
+        no_usage_resp,
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "turn 1", &tx).await;
+    let _ = drain_events(&mut rx);
+    assert_eq!(agent.context_tokens(), 9_000);
+    assert!(agent.context_tokens_anchored);
+
+    // Start of turn 2 calls repair_dangling_tool_calls(); with valid pairing, anchor must hold.
+    run_turn(&mut agent, "turn 2", &tx).await;
+    let _ = drain_events(&mut rx);
+    assert!(
+        agent.context_tokens() > 9_000,
+        "turn 2 without usage should add delta on top of 9_000 anchor, got {}",
+        agent.context_tokens()
+    );
+}
+
+#[tokio::test]
+async fn inline_tool_output_offloads_oversized_result_at_return_time() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_big", "python3 -c 'print(\"A\" * 12000)'", 200),
+        text_response("Inspected offloaded summary.", 300),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    cfg.max_output_bytes = None;
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Run big output", &tx).await;
+    let _ = drain_events(&mut rx);
+
+    let tool_msg = agent
+        .messages()
+        .iter()
+        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("call_big"))
+        .and_then(Message::text)
+        .unwrap_or("");
+    assert!(
+        tool_msg.contains("tool output offloaded to "),
+        "expected inline offload marker, got: {tool_msg}"
+    );
+    assert!(
+        tool_msg.len() <= 4_500,
+        "offloaded message should stay compact, got {} bytes",
+        tool_msg.len()
+    );
+}
+
+#[tokio::test]
+async fn boundary_observation_masking_skips_llm_summarization() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        bash_tool_response("call_recent", "echo ok", 200),
+        text_response("Completed after boundary masking.", 300),
+    ]));
+    let mut cfg = test_config();
+    cfg.context_window = Some(4_096);
+    cfg.compact_tokens = Some(1_200);
+    cfg.compact_message_count = 0;
+    let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
+
+    let medium = "line of verbose test log output\n".repeat(80); // ~2.5 KiB (< 4 KiB aged offload threshold)
+    agent.load_messages(vec![
+        Message::system("sys".to_string()),
+        Message::user("Earlier task"),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "old_med_1".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("old_med_1", &medium),
+        Message::assistant("Noted."),
+        Message::user("Recent"),
+        Message::assistant("Recent reply."),
+    ]);
+    agent.recompute_context_tokens();
+    assert!(agent.context_tokens() >= 1_200);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Next step", &tx).await;
+    let events = drain_events(&mut rx);
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ContextCompacted { .. })),
+        "boundary masking should avoid LLM summarization"
+    );
+    let masked = agent
+        .messages()
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("old_med_1"))
+        .and_then(Message::text)
+        .unwrap_or("");
+    assert!(
+        masked.contains("[tool output masked:"),
+        "expected masking tombstone, got: {masked}"
+    );
+}
+
+#[tokio::test]
+async fn ephemeral_progress_nudge_rides_outbound_request_without_mutating_messages() {
+    let client = Arc::new(MockLlmClient::new(vec![text_response("Update sent.", 100)]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
+    agent.pending_ephemeral_nudge = Some(crate::agent::progress::REMINDER_TEXT);
+
+    let msgs = super::turn::build_messages_for_llm(&agent);
+    assert!(
+        msgs.last()
+            .and_then(Message::text)
+            .is_some_and(|t| t == crate::agent::progress::REMINDER_TEXT),
+        "nudge must ride outbound LLM request"
+    );
+    assert!(
+        !agent
+            .messages()
+            .iter()
+            .any(|m| m.text() == Some(crate::agent::progress::REMINDER_TEXT)),
+        "agent.messages must not contain synthetic nudge"
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "hello", &tx).await;
+    let _ = drain_events(&mut rx);
+    assert!(agent.pending_ephemeral_nudge.is_none());
+}
+
+#[tokio::test]
+async fn python_ipc_bridge_handles_code_and_tasks_without_spawning_cli() {
+    let store_dir = skill_test_dir("ipc_tasks");
+    let store = crate::tasks::TaskStore::in_dir(store_dir.clone());
+    let py_code = "\
+r = h.code.status()\n\
+print('CMD=' + r.command)\n\
+print('CODE_OK=' + str(r.ok))\n\
+ack = h.tasks.plan(['One', 'Two'])\n\
+print('TASK_ACK=' + ack.splitlines()[0])\n";
+
+    let client = Arc::new(MockLlmClient::new(vec![
+        tool_response(
+            "call_ipc_1",
+            "execute_code",
+            serde_json::json!({ "code": py_code }),
+            200,
+        ),
+        text_response("IPC works.", 250),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+    agent.bind_task_session("ipc-sess".to_string(), Some(store));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Use IPC", &tx).await;
+    let events = drain_events(&mut rx);
+
+    let tool_out = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolResult {
+                kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::ExecuteCode),
+                output,
+                ..
+            } => Some(output.stdout.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(tool_out.contains("CMD=ipc:code.status"), "got: {tool_out}");
+    assert!(tool_out.contains("CODE_OK=True"), "got: {tool_out}");
+    assert!(tool_out.contains("TASK_ACK="), "got: {tool_out}");
+    assert_eq!(agent.tasks().total(), 2);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::TasksUpdated(t) if t.total() == 2)));
+
+    let _ = fs::remove_dir_all(&store_dir);
+}
+
+#[tokio::test]
+async fn lazy_mcp_omits_mcp_schemas_by_default_and_exposes_via_h_mcp() {
+    use crate::mcp::{config::McpServerConfig, McpManager};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("harness_lazy_mcp_test_{}_{n}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let script = dir.join("server.py");
+    let _ = std::fs::write(
+        &script,
+        r#"import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake", "version": "1"}}}
+    elif m == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo", "description": "Echo input", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}}
+    elif m == "tools/call":
+        args = req.get("params", {}).get("arguments", {})
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "ipc_echo:" + str(args.get("text", ""))}], "isError": False}}
+    elif rid is not None:
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+    );
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let cfg_server = McpServerConfig {
+        name: "fake".to_string(),
+        source: crate::mcp::config::ConfigSource::Global,
+        spec: crate::mcp::config::McpServerSpec::Stdio {
+            command: python,
+            args: vec![script.to_string_lossy().into_owned()],
+            env: Default::default(),
+        },
+        workdir: None,
+        timeout_secs: 5,
+        requires_approval: false,
+        read_only: false,
+    };
+    let manager = Arc::new(McpManager::from_configs(vec![cfg_server]).await);
+
+    let py_code = "\
+hits = h.mcp.search('echo')\n\
+desc = h.mcp.describe('mcp_fake_echo')\n\
+res = h.mcp.call('mcp_fake_echo', text='world')\n\
+print('HITS=' + str(len(hits)) + ' SCHEMA=' + str('properties' in desc.get('input_schema', {})) + ' TEXT=' + res.get('text', ''))\n";
+    let client = Arc::new(MockLlmClient::new(vec![
+        tool_response(
+            "call_mcp_ipc",
+            "execute_code",
+            serde_json::json!({ "code": py_code }),
+            200,
+        ),
+        text_response("Done.", 240),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut lazy_agent = Agent::new(client, &cfg, ExecutionMode::Auto)
+        .with_mcp_manager(Arc::clone(&manager))
+        .await;
+    assert!(
+        !lazy_agent
+            .all_tool_definitions()
+            .await
+            .iter()
+            .any(|d| d.function.name == "mcp_fake_echo"),
+        "default lazy MCP must omit raw MCP schemas from tools[]"
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut lazy_agent, "Search and call MCP via IPC", &tx).await;
+    let events = drain_events(&mut rx);
+    let tool_out = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolResult {
+                kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::ExecuteCode),
+                output,
+                ..
+            } => Some(output.stdout.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(
+        tool_out.contains("HITS=1 SCHEMA=True TEXT=ipc_echo:world"),
+        "got: {tool_out}"
+    );
+
+    cfg.eager_mcp = true;
+    let eager_agent = Agent::new(
+        Arc::new(MockLlmClient::new(Vec::new())),
+        &cfg,
+        ExecutionMode::Auto,
+    )
+    .with_mcp_manager(manager)
+    .await;
+    assert!(eager_agent
+        .all_tool_definitions()
+        .await
+        .iter()
+        .any(|d| d.function.name == "mcp_fake_echo"));
+    eager_agent.mcp_shutdown_for_test().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn plan_mode_keeps_system_prompt_prefix_immutable() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        text_response("Plan ready.", 120),
+        text_response("Executed.", 200),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mode = ExecutionMode::Plan;
+    let mut agent = Agent::new(client.clone(), &cfg, mode);
+    let initial_sys = agent.system_prompt_text().to_string();
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Plan changes", &tx).await;
+    let _ = drain_events(&mut rx);
+
+    agent.set_execution_mode(ExecutionMode::Auto);
+    run_turn(&mut agent, "Execute changes", &tx).await;
+    let _ = drain_events(&mut rx);
+
+    let reqs = client.seen_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0][0].text(), Some(initial_sys.as_str()));
+    assert_eq!(reqs[1][0].text(), Some(initial_sys.as_str()));
+    assert!(reqs[0]
+        .iter()
+        .skip(1)
+        .any(|m| m.text().is_some_and(|t| t.contains("read-only Plan Mode"))));
+}
+
+#[tokio::test]
+async fn consolidate_tools_folds_tasks_and_skill_schemas_from_tools_list() {
+    let mut cfg = test_config();
+    cfg.consolidate_tools = true;
+    let agent = Agent::new(
+        Arc::new(MockLlmClient::new(Vec::new())),
+        &cfg,
+        ExecutionMode::Auto,
+    );
+    let defs = agent.all_tool_definitions().await;
+    let names: Vec<&str> = defs.iter().map(|d| d.function.name.as_str()).collect();
+    assert_eq!(names, vec!["bash", "execute_code"]);
+}
+
+#[tokio::test]
+async fn cooperative_cancellation_closes_in_flight_tool_calls_without_dangling() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        tool_response(
+            "call_cancel_1",
+            "bash",
+            serde_json::json!({"command": "sleep 10"}),
+            100,
+        ),
+        text_response("After cancel.", 150),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = AgentHandle::spawn(agent, tx);
+
+    let cancel = handle.submit_turn("run slow command".to_string(), Vec::new());
+
+    // Wait until the bash tool call has started, then trigger cooperative cancellation.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if tokio::time::Instant::now() > deadline {
+            panic!("timed out waiting for Executing/TurnFinished");
+        }
+        if let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .ok()
+            .flatten()
+        {
+            if matches!(ev, AgentEvent::Executing { .. }) {
+                cancel.cancel();
+            } else if matches!(ev, AgentEvent::TurnFinished) {
+                break;
+            }
+        }
+    }
+
+    let snap = handle.snapshot();
+    // Every assistant tool_call must have a matching tool response in history.
+    let mut pending_ids: Vec<String> = Vec::new();
+    for msg in &snap.messages {
+        if let Some(calls) = &msg.tool_calls {
+            for c in calls {
+                pending_ids.push(c.id.clone());
+            }
+        }
+        if msg.role == "tool" {
+            if let Some(id) = &msg.tool_call_id {
+                pending_ids.retain(|p| p != id);
+            }
+        }
+    }
+    assert!(
+        pending_ids.is_empty(),
+        "expected no dangling tool calls after cooperative cancellation, got {pending_ids:?}"
+    );
 }

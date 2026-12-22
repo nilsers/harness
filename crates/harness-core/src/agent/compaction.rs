@@ -19,6 +19,7 @@ use super::{Agent, AgentEvent};
 const MIN_RECENT_GROUPS: usize = 2;
 
 const AGED_TOOL_OUTPUT_MIN_BYTES: usize = 4 * 1024;
+const MASK_TOOL_OUTPUT_MIN_BYTES: usize = 256;
 
 const OFFLOAD_PREVIEW_BYTES: usize = 512;
 
@@ -560,7 +561,7 @@ fn cache_aligned_summary_messages(conversation: &[Message], shrunk: Vec<Message>
     out
 }
 
-fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> bool {
+fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> (bool, u64) {
     let groups = group_messages(messages);
     let recent_start = groups.len().saturating_sub(MIN_RECENT_GROUPS);
     let aged_limit = messages
@@ -577,6 +578,7 @@ fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> bool {
         + 1;
 
     let mut changed = false;
+    let mut saved_tokens = 0u64;
     let mut spill_idx = 0usize;
     for msg in messages.iter_mut().take(aged_limit) {
         if msg.role != "tool" {
@@ -588,14 +590,97 @@ fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> bool {
         if content.len() <= AGED_TOOL_OUTPUT_MIN_BYTES {
             continue;
         }
+        let before_tokens = estimate_message_tokens(msg);
         if let Some(path) = spill_tool_payload(&content, spill_label, &mut spill_idx) {
             msg.content = Some(MessageContent::Text(build_offloaded_preview(
                 &content, &path,
             )));
+            let after_tokens = estimate_message_tokens(msg);
+            saved_tokens = saved_tokens.saturating_add(before_tokens.saturating_sub(after_tokens));
             changed = true;
         }
     }
-    changed
+    (changed, saved_tokens)
+}
+
+fn mask_aged_tool_observations(messages: &mut [Message], spill_label: &str) -> (bool, u64) {
+    let groups = group_messages(messages);
+    let recent_start = groups.len().saturating_sub(MIN_RECENT_GROUPS);
+    let aged_limit = messages
+        .iter()
+        .scan(0usize, |count, msg| {
+            if msg.role != "tool" {
+                *count += 1;
+            }
+            Some(*count)
+        })
+        .take(recent_start)
+        .last()
+        .unwrap_or(0)
+        + 1;
+
+    let mut changed = false;
+    let mut saved_tokens = 0u64;
+    let mut spill_idx = 0usize;
+    for msg in messages.iter_mut().take(aged_limit) {
+        if msg.role != "tool" {
+            continue;
+        }
+        let Some(content) = msg.text().map(str::to_string) else {
+            continue;
+        };
+        if content.len() <= MASK_TOOL_OUTPUT_MIN_BYTES
+            || content.starts_with("[tool output masked:")
+        {
+            continue;
+        }
+        let before_tokens = estimate_message_tokens(msg);
+        let lines = content.lines().count();
+        let existing_path = extract_existing_spill_path(&content);
+        let tombstone = if let Some(path) = existing_path {
+            format!(
+                "[tool output masked: {} bytes, {} lines -> {path}]",
+                content.len(),
+                lines
+            )
+        } else if let Some(path) = spill_tool_payload(&content, spill_label, &mut spill_idx) {
+            format!(
+                "[tool output masked: {} bytes, {} lines -> {path}]",
+                content.len(),
+                lines
+            )
+        } else {
+            format!(
+                "[tool output masked: {} bytes, {} lines]",
+                content.len(),
+                lines
+            )
+        };
+        if tombstone.len() >= content.len() {
+            continue;
+        }
+        msg.content = Some(MessageContent::Text(tombstone));
+        let after_tokens = estimate_message_tokens(msg);
+        saved_tokens = saved_tokens.saturating_add(before_tokens.saturating_sub(after_tokens));
+        changed = true;
+    }
+    (changed, saved_tokens)
+}
+
+fn extract_existing_spill_path(content: &str) -> Option<&str> {
+    if let Some(after) = content.split("offloaded to ").nth(1) {
+        let path = after.split(" (").next()?.trim();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    if let Some(after) = content.split("[full output: ").nth(1) {
+        let path = after.split(']').next()?.trim();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn spill_tool_payload(content: &str, label: &str, spill_idx: &mut usize) -> Option<String> {
@@ -690,11 +775,14 @@ impl<C: LlmClient> Agent<C> {
         if !allow_fallback_trim && self.messages.len() <= 2 {
             return CompactionOutcome::Skipped;
         }
-        self.repair_dangling_tool_calls();
 
-        let mut offloaded = aged_tool_offload_pass(&mut self.messages, "aged-tool");
+        let (offloaded, saved) = aged_tool_offload_pass(&mut self.messages, "aged-tool");
         if offloaded {
-            self.recompute_context_tokens();
+            if self.context_tokens_anchored {
+                self.context_tokens = self.context_tokens.saturating_sub(saved);
+            } else {
+                self.recompute_context_tokens();
+            }
             debug_log::log(
                 "agent.compact",
                 &format!(
@@ -709,11 +797,37 @@ impl<C: LlmClient> Agent<C> {
                 context_tokens: self.context_tokens,
             });
             self.refresh_snapshot();
-            offloaded = self.context_tokens < self.budgets.compact_tokens;
+            if self.context_tokens < self.budgets.compact_tokens {
+                self.context_tokens_stale = false;
+                return CompactionOutcome::Skipped;
+            }
         }
-        if offloaded {
-            self.context_tokens_stale = false;
-            return CompactionOutcome::Skipped;
+
+        let (masked, masked_saved) = mask_aged_tool_observations(&mut self.messages, "masked-tool");
+        if masked {
+            if self.context_tokens_anchored {
+                self.context_tokens = self.context_tokens.saturating_sub(masked_saved);
+            } else {
+                self.recompute_context_tokens();
+            }
+            debug_log::log(
+                "agent.compact",
+                &format!(
+                    "boundary observation masking -> messages={} context_tokens={} compact_tokens={}",
+                    self.messages.len(),
+                    self.context_tokens,
+                    self.budgets.compact_tokens
+                ),
+            );
+            let _ = events.send(AgentEvent::ContextUpdated {
+                budgets: self.budgets,
+                context_tokens: self.context_tokens,
+            });
+            self.refresh_snapshot();
+            if self.context_tokens < self.budgets.compact_tokens {
+                self.context_tokens_stale = false;
+                return CompactionOutcome::Skipped;
+            }
         }
 
         let before = self.messages.len();
@@ -797,6 +911,7 @@ impl<C: LlmClient> Agent<C> {
             self.context_tokens = estimate_messages_tokens(&self.messages)
                 + estimate_tools_tokens(&self.current_tool_definitions);
             self.context_tokens_stale = false;
+            self.context_tokens_anchored = false;
             let after = self.messages.len();
             let _ = events.send(AgentEvent::ContextCompacted { before, after });
             let _ = events.send(AgentEvent::ContextUpdated {
@@ -825,6 +940,7 @@ impl<C: LlmClient> Agent<C> {
                 self.context_tokens = estimate_messages_tokens(&self.messages)
                     + estimate_tools_tokens(&self.current_tool_definitions);
                 self.context_tokens_stale = false;
+                self.context_tokens_anchored = false;
                 let after = self.messages.len();
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
                 let _ = events.send(AgentEvent::ContextUpdated {

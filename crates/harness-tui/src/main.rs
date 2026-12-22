@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::Parser;
 use std::sync::Arc;
 
-use harness_core::agent::{Agent, ExecutionMode, SharedExecutionMode};
+use harness_core::agent::{Agent, ExecutionMode};
 use harness_core::components::{runner::run_component, ComponentRegistry};
 use harness_core::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
 use harness_core::herdr::HerdrResumeDefaults;
@@ -75,22 +75,22 @@ async fn main() -> Result<()> {
     }
 
     if let Some(SubCommand::Upgrade(ref upgrade_args)) = config.command {
-        match harness_core::upgrade::run_upgrade(
+        match harness_tui::upgrade::run_upgrade(
             upgrade_args.check,
             upgrade_args.version.as_deref(),
             upgrade_args.force,
         )
         .await?
         {
-            harness_core::upgrade::UpgradeOutcome::AlreadyUpToDate { current, latest } => {
+            harness_tui::upgrade::UpgradeOutcome::AlreadyUpToDate { current, latest } => {
                 println!("harness v{current} is already up to date (latest: v{latest}).");
             }
-            harness_core::upgrade::UpgradeOutcome::UpdateAvailable { current, latest } => {
+            harness_tui::upgrade::UpgradeOutcome::UpdateAvailable { current, latest } => {
                 println!(
                     "Update available: v{latest} (current: v{current}). Run `harness upgrade` to install."
                 );
             }
-            harness_core::upgrade::UpgradeOutcome::Upgraded { from, to, exe_path } => {
+            harness_tui::upgrade::UpgradeOutcome::Upgraded { from, to, exe_path } => {
                 println!(
                     "Upgraded harness from v{from} to v{to} ({}).",
                     exe_path.display()
@@ -308,13 +308,13 @@ async fn main() -> Result<()> {
     let reasoning_effort = config.reasoning_effort.or(saved_prefs.reasoning_effort);
     let icon_mode = config.icons.or(saved_prefs.icon_mode).unwrap_or_default();
 
-    let mode = SharedExecutionMode::new(if config.yolo_mode() {
+    let mode = if config.yolo_mode() {
         ExecutionMode::Yolo
     } else if config.auto_approve() {
         ExecutionMode::Auto
     } else {
         ExecutionMode::Confirm
-    });
+    };
     let workdir_display = workdir.display().to_string();
 
     let client = Arc::new(OpenAiClient::new(
@@ -385,7 +385,7 @@ async fn main() -> Result<()> {
         );
     }
     if let Some(ref session) = initial_session {
-        agent.load_messages(session.messages.clone());
+        agent.load_session(session);
         agent.set_cumulative_tokens(session.usage.total_tokens);
     }
 

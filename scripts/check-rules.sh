@@ -42,8 +42,8 @@ echo "check-rules: verifying ui does not grow new crate::tui imports (freeze rat
 # ui depends on tui state types today; this ratchet freezes that coupling so
 # no NEW crate::tui import can be added to the ui layer. Lower the budget when
 # removing coupling; never raise it.
-UI_TUI_BUDGET=31
-UI_TUI_COUNT=$(rg -n '\bcrate::tui\b' "$TUI/ui" 2>/dev/null | wc -l | tr -d ' ')
+UI_TUI_BUDGET=0
+UI_TUI_COUNT=$( (rg -n '\bcrate::tui\b' "$TUI/ui" 2>/dev/null || true) | wc -l | tr -d ' ' )
 if [ "$UI_TUI_COUNT" -gt "$UI_TUI_BUDGET" ]; then
   echo "ERROR: ui crate::tui import count $UI_TUI_COUNT exceeds frozen budget $UI_TUI_BUDGET. Do not add new ui -> tui coupling."
   FAILED=1

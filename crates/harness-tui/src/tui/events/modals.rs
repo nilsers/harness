@@ -6,7 +6,7 @@ use harness_core::agent::ApprovalDecision;
 use harness_core::mcp::types::{ElicitKind, ElicitReply};
 use harness_core::session::TranscriptItem;
 
-use super::super::state::{AgentStatus, App, ScrollState, ToastLevel};
+use crate::state::{AgentStatus, App, ScrollState, ToastLevel};
 
 pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
     if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {

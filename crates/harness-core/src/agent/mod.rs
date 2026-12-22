@@ -1,7 +1,9 @@
 use crate::debug_log;
+pub(super) mod actor;
 pub(super) mod compaction;
 mod events;
 mod goal;
+mod ipc_host;
 mod loop_detector;
 mod mode;
 mod pairing;
@@ -14,11 +16,12 @@ mod turn;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::components::ComponentRegistry;
 use crate::config::prompt::append_tasks_section;
 use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
+use crate::domain_log::{OpenAiProjectionCache, SessionLog};
 use crate::hooks::HookRegistry;
 use crate::image::AttachmentStore;
 use crate::llm::{LlmClient, Message};
@@ -34,11 +37,13 @@ use crate::tool::{
     TASKS_TOOL_NAME,
 };
 use compaction::{estimate_tools_tokens, CompactionMode};
+use ipc_host::{AgentHostHandler, HostHandlerInit, HostTaskSync};
 use progress::ProgressTracker;
 
+pub use actor::{AgentHandle, AgentSnapshot, CancelToken};
 pub use events::AgentEvent;
 pub use goal::{collect_trail_entries, run_goal, run_goal_with_images, GoalInput};
-pub use mode::{ApprovalDecision, ExecutionMode, ModelSwitchOutcome, SharedExecutionMode};
+pub use mode::{ApprovalDecision, ExecutionMode, ModelSwitchOutcome};
 pub use turn::{run_turn, run_turn_with_images};
 
 pub struct Agent<C: LlmClient> {
@@ -54,6 +59,8 @@ pub struct Agent<C: LlmClient> {
     pub(super) progress_updates: bool,
     pub(super) tasks_enabled: bool,
     pub(super) budgets: ModelBudgets,
+    pub(super) log: SessionLog,
+    pub(super) wire_cache: OpenAiProjectionCache,
     pub(super) messages: Vec<Message>,
     pub(super) configured_system_prompt: String,
     pub(super) mcp_resources_context: String,
@@ -68,14 +75,23 @@ pub struct Agent<C: LlmClient> {
     pub(super) max_tokens: Option<u64>,
     pub(super) context_tokens: u64,
     pub(super) context_tokens_stale: bool,
+    pub(super) context_tokens_anchored: bool,
+    pub(super) pending_ephemeral_nudge: Option<&'static str>,
     pub(super) cumulative_tokens: u64,
     pub(super) stream: bool,
-    pub(super) mode: SharedExecutionMode,
-    pub(super) snapshot: Arc<RwLock<Arc<Vec<Message>>>>,
+    pub(super) mode_tx: watch::Sender<ExecutionMode>,
+    pub(super) mode_rx: watch::Receiver<ExecutionMode>,
+    pub(super) snapshot_tx: Option<watch::Sender<AgentSnapshot>>,
+    pub(super) cancel: CancelToken,
     pub(super) last_summary: Option<String>,
     pub(super) jobs: JobRegistry,
-    pub(super) skills: SkillRegistry,
+    pub(super) skills: Arc<SkillRegistry>,
     pub(super) mcp: Arc<McpManager>,
+    pub(super) eager_mcp: bool,
+    pub(super) consolidate_tools: bool,
+    pub(super) explicit_scip_index: Option<PathBuf>,
+    host_tasks_sync: Arc<tokio::sync::Mutex<HostTaskSync>>,
+    host_active_events: Arc<RwLock<Option<mpsc::UnboundedSender<AgentEvent>>>>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
     pub(super) warned_tool_schema_budget: bool,
     pub(super) progress: ProgressTracker,
@@ -94,9 +110,9 @@ impl<C: LlmClient> Agent<C> {
         (self.session_cost, self.cost_known)
     }
 
-    pub fn new(client: Arc<C>, config: &Config, mode: SharedExecutionMode) -> Self {
+    pub fn new(client: Arc<C>, config: &Config, mode: ExecutionMode) -> Self {
         let workdir = config.resolved_workdir();
-        let skills = SkillRegistry::load(&workdir);
+        let skills = Arc::new(SkillRegistry::load(&workdir));
         let configured_system_prompt = config.resolved_system_prompt();
         let tasks_enabled = !config.no_tasks;
         let workdir = workdir.canonicalize().unwrap_or(workdir);
@@ -117,6 +133,27 @@ impl<C: LlmClient> Agent<C> {
             explicit_max_output_bytes: config.max_output_bytes,
             model_compact_overrides: &model_compact_overrides,
         });
+        let host_tasks_sync = Arc::new(tokio::sync::Mutex::new(HostTaskSync {
+            tasks: TaskList::default(),
+            tasks_enabled,
+            task_store: None,
+            task_session_id: None,
+            task_file_stamp: None,
+            max_output_bytes: budgets.max_output_bytes,
+            context_window: budgets.context_window,
+            compact_tokens: budgets.compact_tokens,
+            context_tokens: 0,
+        }));
+        let (mode_tx, mode_rx) = watch::channel(mode);
+        let host_active_events = Arc::new(RwLock::new(None));
+        let current_tool_definitions = if config.consolidate_tools {
+            vec![
+                crate::tool::bash_tool_definition(),
+                crate::tool::execute_code_tool_definition(),
+            ]
+        } else {
+            tool_definitions_for(tasks_enabled)
+        };
         let mut agent = Self {
             client,
             model,
@@ -130,6 +167,8 @@ impl<C: LlmClient> Agent<C> {
             progress_updates: config.progress_updates,
             tasks_enabled,
             budgets,
+            log: SessionLog::new(),
+            wire_cache: OpenAiProjectionCache::default(),
             messages: Vec::new(),
             configured_system_prompt,
             mcp_resources_context: String::new(),
@@ -147,15 +186,26 @@ impl<C: LlmClient> Agent<C> {
             max_tokens: config.max_tokens,
             context_tokens: 0,
             context_tokens_stale: false,
+            context_tokens_anchored: false,
+            pending_ephemeral_nudge: None,
             cumulative_tokens: 0,
             stream: config.streaming_enabled(),
-            mode,
-            snapshot: Arc::new(RwLock::new(Arc::new(Vec::new()))),
+            mode_tx,
+            mode_rx,
+            snapshot_tx: None,
+            cancel: CancelToken::new(),
             last_summary: None,
             jobs: JobRegistry::new(),
             skills,
             mcp: Arc::new(McpManager::empty()),
-            current_tool_definitions: tool_definitions_for(tasks_enabled),
+            eager_mcp: config.eager_mcp,
+            consolidate_tools: config.consolidate_tools,
+            explicit_scip_index: std::env::var_os("HARNESS_SCIP_INDEX")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            host_tasks_sync,
+            host_active_events,
+            current_tool_definitions,
             warned_tool_schema_budget: false,
             progress: ProgressTracker::new(),
             tasks: TaskList::default(),
@@ -164,14 +214,38 @@ impl<C: LlmClient> Agent<C> {
             task_file_stamp: None,
             attachment_store: AttachmentStore::global().ok(),
         };
+        agent.refresh_python_host_bridge();
         agent.rebuild_system_prompt();
         agent
     }
 
+    fn refresh_python_host_bridge(&mut self) {
+        let handler = Arc::new(AgentHostHandler::new(HostHandlerInit {
+            workdir: self.workdir.clone(),
+            explicit_scip_index: self.explicit_scip_index.clone(),
+            mcp: Arc::clone(&self.mcp),
+            skills: Arc::clone(&self.skills),
+            mode_tx: self.mode_tx.clone(),
+            mode_rx: self.mode_rx.clone(),
+            hooks: self.hooks.clone(),
+            default_timeout: self.default_timeout,
+            max_output_bytes: self.budgets.max_output_bytes,
+            tasks_state: Arc::clone(&self.host_tasks_sync),
+            active_events: Arc::clone(&self.host_active_events),
+        }));
+        self.python.set_host_handler(handler);
+    }
+
     pub async fn with_mcp_manager(mut self, mcp: Arc<McpManager>) -> Self {
-        self.mcp_resources_context = mcp.resources_context().await;
-        self.mcp_prompts_context = mcp.prompts_context().await;
+        if self.eager_mcp {
+            self.mcp_resources_context = mcp.resources_context().await;
+            self.mcp_prompts_context = mcp.prompts_context().await;
+        } else {
+            self.mcp_resources_context = mcp.lazy_discovery_summary().await;
+            self.mcp_prompts_context.clear();
+        }
         self.mcp = mcp;
+        self.refresh_python_host_bridge();
         self.rebuild_system_prompt();
         self
     }
@@ -196,11 +270,11 @@ impl<C: LlmClient> Agent<C> {
 
     fn rebuild_system_prompt(&mut self) {
         self.system_prompt = self.build_system_prompt();
-        if self.messages.first().map(|m| m.role.as_str()) == Some("system") {
-            self.messages[0] = Message::system(self.system_prompt.clone());
-        } else {
+        if self.messages.is_empty() {
             self.messages
-                .insert(0, Message::system(self.system_prompt.clone()));
+                .push(Message::system(self.system_prompt.clone()));
+        } else if self.messages.len() == 1 && self.messages[0].role == "system" {
+            self.messages[0] = Message::system(self.system_prompt.clone());
         }
     }
 
@@ -216,8 +290,10 @@ impl<C: LlmClient> Agent<C> {
         self.rebuild_system_prompt();
         self.current_tool_definitions
             .retain(|def| def.function.name != TASKS_TOOL_NAME);
-        if enabled {
+        if enabled && !self.consolidate_tools {
             self.current_tool_definitions.push(tasks_tool_definition());
+            self.reload_bound_tasks();
+        } else if enabled {
             self.reload_bound_tasks();
         } else {
             self.tasks = TaskList::default();
@@ -304,8 +380,17 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub async fn all_tool_definitions(&self) -> Vec<crate::llm::ToolDefinition> {
-        let mut defs = tool_definitions_for(self.tasks_enabled);
-        defs.extend(self.mcp.tool_definitions().await);
+        let mut defs = if self.consolidate_tools {
+            vec![
+                crate::tool::bash_tool_definition(),
+                crate::tool::execute_code_tool_definition(),
+            ]
+        } else {
+            tool_definitions_for(self.tasks_enabled)
+        };
+        if self.eager_mcp {
+            defs.extend(self.mcp.tool_definitions().await);
+        }
         defs
     }
 
@@ -332,8 +417,24 @@ impl<C: LlmClient> Agent<C> {
             .filter(|s| !s.is_empty())
     }
 
-    pub fn messages_snapshot(&self) -> Arc<RwLock<Arc<Vec<Message>>>> {
-        Arc::clone(&self.snapshot)
+    pub fn build_snapshot(&self) -> AgentSnapshot {
+        AgentSnapshot {
+            model: self.model.clone(),
+            workdir: self.workdir.clone(),
+            default_timeout: self.default_timeout,
+            extra_path_dirs: self.extra_path_dirs(),
+            jobs_dir: self.jobs_dir(),
+            budgets: self.budgets,
+            context_tokens: self.context_tokens,
+            session_cost: self.session_cost,
+            reasoning_effort: self.reasoning_effort(),
+            system_prompt_text: self.system_prompt.clone(),
+            system_prompt_tokens: self.system_prompt_tokens(),
+            context_breakdown: self.context_breakdown(),
+            messages: self.messages.clone(),
+            message_count: self.messages.len(),
+            tasks: self.tasks.clone(),
+        }
     }
 
     pub fn jobs_dir(&self) -> PathBuf {
@@ -359,8 +460,8 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub(super) fn refresh_snapshot(&self) {
-        if let Ok(mut guard) = self.snapshot.write() {
-            *guard = Arc::new(self.messages.clone());
+        if let Some(ref tx) = self.snapshot_tx {
+            let _ = tx.send(self.build_snapshot());
         }
     }
 
@@ -418,8 +519,10 @@ impl<C: LlmClient> Agent<C> {
         let prev_window = self.budgets.context_window;
         self.budgets = self.budgets_for_model(&self.model);
         if self.context_tokens == 0 && self.messages.len() > 1 {
-            self.context_tokens = compaction::estimate_messages_tokens(&self.messages);
+            self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
+                + estimate_tools_tokens(&self.current_tool_definitions);
             self.context_tokens_stale = false;
+            self.context_tokens_anchored = false;
         } else if self.budgets.context_window != prev_window {
             self.context_tokens_stale = true;
         }
@@ -496,17 +599,22 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub fn execution_mode(&self) -> ExecutionMode {
-        self.mode.get()
+        *self.mode_rx.borrow()
     }
 
-    pub fn shared_mode(&self) -> SharedExecutionMode {
-        self.mode.clone()
+    pub fn set_execution_mode(&self, mode: ExecutionMode) {
+        let _ = self.mode_tx.send(mode);
     }
 
     pub fn clear_history(&mut self) {
         self.messages = vec![Message::system(self.system_prompt.clone())];
+        self.log = SessionLog::from_legacy_messages(&self.messages);
+        self.wire_cache.invalidate();
+        self.wire_cache.sync(&self.log);
         self.context_tokens = 0;
         self.context_tokens_stale = false;
+        self.context_tokens_anchored = false;
+        self.pending_ephemeral_nudge = None;
         self.cumulative_tokens = 0;
         self.last_summary = None;
         self.progress = ProgressTracker::new();
@@ -517,7 +625,9 @@ impl<C: LlmClient> Agent<C> {
 
     pub fn set_cumulative_tokens(&mut self, total: u64) {
         self.cumulative_tokens = total;
-        self.context_tokens = compaction::estimate_messages_tokens(&self.messages);
+        self.context_tokens_anchored = false;
+        self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
+            + estimate_tools_tokens(&self.current_tool_definitions);
     }
 
     pub fn reasoning_effort(&self) -> Option<ReasoningEffort> {
@@ -555,6 +665,21 @@ impl<C: LlmClient> Agent<C> {
         &self.messages
     }
 
+    pub fn session_log(&self) -> SessionLog {
+        SessionLog::from_legacy_messages(&self.messages)
+    }
+
+    pub fn load_session(&mut self, session: &crate::session::Session) {
+        if !session.log.is_empty() {
+            self.log = session.log.clone();
+            self.wire_cache.invalidate();
+            let projected = self.wire_cache.sync(&self.log).to_vec();
+            self.load_messages(projected);
+        } else {
+            self.load_messages(session.resolved_messages());
+        }
+    }
+
     pub fn system_prompt_tokens(&self) -> u64 {
         compaction::estimate_message_tokens(&Message::system(self.system_prompt.clone()))
     }
@@ -586,7 +711,13 @@ impl<C: LlmClient> Agent<C> {
                 .insert(0, Message::system(self.system_prompt.clone()));
         }
         self.recover_last_summary();
-        self.repair_dangling_tool_calls();
+        let changed = pairing::repair_tool_pairing(&mut self.messages);
+        if changed || self.context_tokens == 0 {
+            self.recount_context_tokens();
+        }
+        self.log = SessionLog::from_legacy_messages(&self.messages);
+        self.wire_cache.invalidate();
+        self.wire_cache.sync(&self.log);
         self.recompute_context_tokens();
     }
 
@@ -608,6 +739,7 @@ impl<C: LlmClient> Agent<C> {
         self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
             + estimate_tools_tokens(&self.current_tool_definitions);
         self.context_tokens_stale = false;
+        self.context_tokens_anchored = false;
     }
 
     pub async fn compact_conversation(

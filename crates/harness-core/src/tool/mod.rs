@@ -1,3 +1,4 @@
+pub mod ipc;
 pub mod jobs;
 #[cfg(test)]
 mod proptest;
@@ -5,12 +6,6 @@ mod python;
 pub(super) mod subprocess;
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-pub(crate) fn env_mutex() -> &'static std::sync::Mutex<()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    &LOCK
-}
 
 #[cfg(test)]
 pub(crate) fn async_env_mutex() -> &'static tokio::sync::Mutex<()> {
@@ -49,8 +44,9 @@ pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";
 pub const SKILL_TOOL_NAME: &str = "skill";
 pub const TASKS_TOOL_NAME: &str = "tasks";
-pub const MAX_TIMEOUT_SECS: u64 = 300;
+pub use harness_code::process::MAX_TIMEOUT_SECS;
 pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
+pub const DEFAULT_INLINE_TOOL_OUTPUT_BYTES: usize = 4_096;
 
 static SPILL_LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
 

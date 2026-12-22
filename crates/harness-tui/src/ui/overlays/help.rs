@@ -6,8 +6,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
+use crate::slash_commands::SLASH_COMMANDS;
+use crate::state::App;
 use crate::theme::Palette;
-use crate::tui::{App, SLASH_COMMANDS};
 
 use super::shared::{centered_rect, render_vertical_scrollbar};
 use crate::ui::muted_style;

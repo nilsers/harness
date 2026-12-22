@@ -2,20 +2,18 @@
 
 use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
-use harness_core::agent::{Agent, AgentEvent};
-use harness_core::llm::LlmClient;
+use harness_core::agent::{AgentEvent, AgentHandle};
 
 use harness_core::session::TranscriptItem;
 
-use super::super::state::{App, ToastLevel};
+use crate::state::{App, ToastLevel};
 
-pub(super) async fn handle_rename_keys<C: LlmClient + 'static>(
+pub(super) async fn handle_rename_keys(
     app: &mut App,
     key: KeyEvent,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) -> bool {
@@ -37,7 +35,7 @@ pub(super) async fn handle_rename_keys<C: LlmClient + 'static>(
                                 app.session.title = new_title.clone();
                             }
                             if active_task.is_none() {
-                                let snapshot = agent.lock().await.messages().to_vec();
+                                let snapshot = agent.snapshot().messages;
                                 app.persist_session(snapshot);
                             } else {
                                 app.refresh_recent_sessions();

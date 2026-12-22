@@ -342,6 +342,14 @@ def run_trial(harness_bin, case, tasks_enabled, base_url=None, resume_id=None, m
     iterations = sum(1 for e in events if e.get("type") == "goal_iteration")
     compactions = sum(1 for e in events if e.get("type") == "context_compacted")
     task_updates = [e for e in events if e.get("type") == "tasks_updated"]
+    usage_events = [e for e in events if e.get("type") == "usage_updated"]
+    prompt_tokens_list = [int(e.get("prompt_tokens", 0)) for e in usage_events]
+    cached_tokens_list = [int(e.get("cached_tokens", 0)) for e in usage_events]
+    total_prompt_tokens = sum(prompt_tokens_list)
+    total_cached_tokens = sum(cached_tokens_list)
+    total_completion_tokens = sum(int(e.get("completion_tokens", 0)) for e in usage_events)
+    median_prompt_tokens = round(statistics.median(prompt_tokens_list), 2) if prompt_tokens_list else 0
+    cache_hit_ratio = round(total_cached_tokens / total_prompt_tokens, 4) if total_prompt_tokens > 0 else 0.0
     tool_calls = sum(1 for e in events if e.get("type") == "executing")
     completed = any(e.get("type") == "goal_completed" for e in events)
     blocked = any(e.get("type") == "goal_blocked" for e in events)
@@ -356,6 +364,12 @@ def run_trial(harness_bin, case, tasks_enabled, base_url=None, resume_id=None, m
         "iterations": iterations,
         "compactions": compactions,
         "task_updates": len(task_updates),
+        "llm_calls": len(usage_events),
+        "total_prompt_tokens": total_prompt_tokens,
+        "median_prompt_tokens": median_prompt_tokens,
+        "total_cached_tokens": total_cached_tokens,
+        "cache_hit_ratio": cache_hit_ratio,
+        "total_completion_tokens": total_completion_tokens,
         "tool_calls": tool_calls,
         "completed": completed,
         "blocked": blocked,
@@ -483,6 +497,9 @@ def run_live_suite(harness_bin, cases, runs, report_path):
                 "secs_spread": summarize_spread([t["secs"] for t in trials]),
                 "compactions_spread": summarize_spread([t["compactions"] for t in trials]),
                 "task_updates_spread": summarize_spread([t["task_updates"] for t in trials]),
+                "median_prompt_tokens_spread": summarize_spread([t["median_prompt_tokens"] for t in trials]),
+                "total_prompt_tokens_spread": summarize_spread([t["total_prompt_tokens"] for t in trials]),
+                "cache_hit_ratio_spread": summarize_spread([t["cache_hit_ratio"] for t in trials]),
             }
         limiter = (
             f"context_window={case['context_window']}" if case.get("context_window")

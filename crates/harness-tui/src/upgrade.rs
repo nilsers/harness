@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::crypto::sha256_hex;
-use crate::debug_log;
+use harness_core::crypto::sha256_hex;
+use harness_core::debug_log;
 
 pub const GITHUB_REPO: &str = "nilsers/harness";
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;

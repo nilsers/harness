@@ -2,16 +2,13 @@
 //! and session actions (resume, rename, delete).
 
 use super::ActiveTask;
-use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tokio::sync::Mutex;
 
-use harness_core::agent::Agent;
-use harness_core::llm::LlmClient;
+use harness_core::agent::AgentHandle;
 use harness_core::session::Session;
 
-use super::super::state::{App, SkillModalView, SkillSelection, ToastLevel, UpgradeSelection};
+use crate::state::{App, SkillModalView, SkillSelection, ToastLevel, UpgradeSelection};
 
 use super::agent::load_selected_session;
 
@@ -29,7 +26,7 @@ pub(super) enum SessionPickerAction {
 }
 
 pub(super) fn handle_filter_keys(
-    sel: &mut super::super::state::FilterState,
+    sel: &mut crate::state::FilterState,
     selected_index: &mut usize,
     scroll_offset: &mut usize,
     key: &KeyEvent,
@@ -64,7 +61,7 @@ pub(super) fn handle_filter_keys(
 }
 
 pub(super) fn handle_session_picker_key(
-    picker: &mut Option<super::super::state::SessionSelection>,
+    picker: &mut Option<crate::state::SessionSelection>,
     key: KeyEvent,
 ) -> SessionPickerAction {
     let Some(sel) = picker.as_mut() else {
@@ -159,10 +156,10 @@ pub(super) fn handle_session_picker_key(
         _ => SessionPickerAction::None,
     }
 }
-pub(super) async fn apply_session_picker_action<C: LlmClient + 'static>(
+pub(super) async fn apply_session_picker_action(
     app: &mut App,
     action: SessionPickerAction,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &Option<ActiveTask>,
     is_sidebar: bool,
 ) {
@@ -219,11 +216,11 @@ fn delete_selected_session(app: &mut App, session_id: &str, is_sidebar: bool) {
     }
 }
 pub(super) fn handle_effort_picker_key(
-    picker: &mut Option<super::super::state::EffortSelection>,
+    picker: &mut Option<crate::state::EffortSelection>,
     key: KeyEvent,
 ) -> Option<Option<harness_core::config::ReasoningEffort>> {
     let sel = picker.as_mut()?;
-    let total = super::super::state::EFFORT_OPTIONS.len();
+    let total = crate::state::EFFORT_OPTIONS.len();
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             sel.selected_index = sel.selected_index.saturating_sub(1);
@@ -236,7 +233,7 @@ pub(super) fn handle_effort_picker_key(
             None
         }
         KeyCode::Enter => {
-            let chosen = super::super::state::EFFORT_OPTIONS
+            let chosen = crate::state::EFFORT_OPTIONS
                 .get(sel.selected_index)
                 .map(|(effort, _, _)| *effort);
             *picker = None;
@@ -250,7 +247,7 @@ pub(super) fn handle_effort_picker_key(
     }
 }
 pub(super) fn handle_model_picker_key(
-    picker: &mut Option<super::super::state::ModelSelection>,
+    picker: &mut Option<crate::state::ModelSelection>,
     key: KeyEvent,
 ) -> Option<String> {
     let sel = picker.as_mut()?;

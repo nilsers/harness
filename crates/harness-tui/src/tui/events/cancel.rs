@@ -1,22 +1,19 @@
-//! Ctrl+C / Esc-Esc cancel: abort the active turn and repair tool-call pairings.
+//! Ctrl+C / Esc-Esc cancel: signal cooperative cancellation for the active turn.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
-use harness_core::agent::{Agent, AgentEvent};
-use harness_core::llm::LlmClient;
+use harness_core::agent::AgentEvent;
 
-use super::super::state::{AgentStatus, App, ToastLevel};
 use super::ActiveTask;
+use crate::state::{AgentStatus, App, ToastLevel};
 
 pub const ESC_DOUBLE_PRESS_WINDOW: Duration = Duration::from_millis(800);
 
-pub(super) async fn handle_cancel_key<C: LlmClient + 'static>(
+pub(super) fn handle_cancel_key(
     app: &mut App,
     key: KeyEvent,
-    agent: &Arc<Mutex<Agent<C>>>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
@@ -30,7 +27,7 @@ pub(super) async fn handle_cancel_key<C: LlmClient + 'static>(
         && !app.has_blocking_modal()
         && app.session_sidebar.is_none()
         && app.rename_mode.is_none()
-        && !matches!(app.vim_mode, Some(crate::tui::state::VimMode::Normal));
+        && !matches!(app.vim_mode, Some(crate::state::VimMode::Normal));
     if !is_ctrl_c && !is_esc_cancel {
         return;
     }
@@ -64,17 +61,16 @@ pub(super) async fn handle_cancel_key<C: LlmClient + 'static>(
         app.tool_started_at = None;
         app.reasoning_started_at = None;
         app.stream_started_at = None;
-        if matches!(task, ActiveTask::Turn { .. }) {
-            let agent_clone = Arc::clone(agent);
-            let tx_clone = event_tx.clone();
-            *active_task = Some(ActiveTask::Turn {
-                handle: tokio::spawn(async move {
-                    let mut guard = agent_clone.lock().await;
-                    guard.repair_dangling_tool_calls();
-                    let _ = tx_clone.send(AgentEvent::AssistantMessageDone);
-                    let _ = tx_clone.send(AgentEvent::TurnFinished);
-                }),
-            });
+        match task {
+            ActiveTask::Turn { .. } => {
+                app.flush_streaming();
+                let _ = event_tx.send(AgentEvent::AssistantMessageDone);
+                // Keep Turn slot occupied until the actor finishes unwinding and emits TurnFinished.
+                *active_task = Some(task);
+            }
+            ActiveTask::Background { .. } => {
+                app.clear_live_tool_output();
+            }
         }
     } else if !app.input.is_empty() {
         app.input.clear();

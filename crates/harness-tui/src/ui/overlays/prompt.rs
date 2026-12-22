@@ -6,8 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::state::App;
 use crate::theme::Palette;
-use crate::tui::App;
 
 use super::shared::{centered_rect, render_vertical_scrollbar};
 use crate::ui::{format_compact_tokens, muted_style};

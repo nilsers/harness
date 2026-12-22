@@ -131,6 +131,23 @@ pub(super) fn json_event_payload(ev: &AgentEvent) -> Option<serde_json::Value> {
             }),
         },
         AgentEvent::AutoApproveChanged(_) => return None,
+        AgentEvent::UsageUpdated(usage) => serde_json::json!({
+            "type": "usage_updated",
+            "prompt_tokens": usage.prompt_tokens,
+            "completion_tokens": usage.completion_tokens,
+            "total_tokens": usage.total_tokens,
+            "cached_tokens": usage.cached_tokens(),
+            "reasoning_tokens": usage.reasoning_tokens(),
+        }),
+        AgentEvent::ContextUpdated {
+            budgets,
+            context_tokens,
+        } => serde_json::json!({
+            "type": "context_updated",
+            "context_tokens": context_tokens,
+            "context_window": budgets.context_window,
+            "compact_tokens": budgets.compact_tokens,
+        }),
         AgentEvent::TasksUpdated(tasks) => serde_json::json!({
             "type": "tasks_updated",
             "total": tasks.total(),
@@ -189,5 +206,26 @@ mod tests {
         assert_eq!(payload["remaining"], 2);
         assert_eq!(payload["current"], "Active step");
         assert_eq!(payload["items"].as_array().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn usage_updated_json_payload_reports_cache_and_reasoning_tokens() {
+        let usage = crate::llm::Usage {
+            prompt_tokens: 1200,
+            completion_tokens: 300,
+            total_tokens: 1500,
+            prompt_tokens_details: Some(crate::llm::PromptTokensDetails { cached_tokens: 800 }),
+            completion_tokens_details: Some(crate::llm::CompletionTokensDetails {
+                reasoning_tokens: 100,
+            }),
+        };
+        let payload = match json_event_payload(&AgentEvent::UsageUpdated(usage)) {
+            Some(v) => v,
+            None => panic!("expected usage_updated payload"),
+        };
+        assert_eq!(payload["type"], "usage_updated");
+        assert_eq!(payload["prompt_tokens"], 1200);
+        assert_eq!(payload["cached_tokens"], 800);
+        assert_eq!(payload["reasoning_tokens"], 100);
     }
 }

@@ -74,6 +74,13 @@ impl SkillSpec {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SkillSummary {
+    pub id: String,
+    pub description: String,
+    pub scope: &'static str,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SkillRegistry {
     skills: BTreeMap<String, SkillSpec>,
@@ -142,6 +149,18 @@ impl SkillRegistry {
         self.skills
             .get(skill_id)
             .filter(|skill| skill.name == skill_id && is_model_invokable(skill))
+    }
+
+    pub fn list_for_model(&self) -> Vec<SkillSummary> {
+        self.skills
+            .values()
+            .filter(|skill| is_model_invokable(skill))
+            .map(|skill| SkillSummary {
+                id: skill.name.clone(),
+                description: skill.description.clone(),
+                scope: skill.scope.as_str(),
+            })
+            .collect()
     }
 
     pub fn model_prompt(&self) -> String {

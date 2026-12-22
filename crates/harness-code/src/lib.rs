@@ -1,6 +1,11 @@
 //! Unified code intelligence: Tree-sitter structural queries (always fresh)
 //! with optional compiler-accurate SCIP upgrade when an index exists.
 
+#![forbid(unsafe_code)]
+
+pub mod crypto;
+pub mod process;
+
 pub mod files;
 pub mod format;
 pub mod model;
@@ -265,40 +270,23 @@ pub fn format_prompt_section(workdir: &Path, explicit_scip: Option<&Path>) -> Op
         Err(_) => false,
     };
     let mode_line = if has_scip {
-        "- Mode: `[scip]` compiler-accurate symbols when indexed; `[syntax-only]` Tree-sitter fallback elsewhere."
+        "Mode: `[scip]` compiler-accurate when indexed; `[syntax-only]` Tree-sitter fallback."
     } else {
-        "- Mode: `[syntax-only]` Tree-sitter structural queries (no SCIP index found)."
+        "Mode: `[syntax-only]` Tree-sitter structural queries (no SCIP index)."
     };
-    let mut out = String::from(
+    let mut out = format!(
         "# Code Navigation\n\
-Use `harness code` for structural code navigation instead of reading whole files:\n\
-- `harness code map [path]` — ranked repo map of definitions.\n\
-- `harness code outline <file>` — one file's definitions with line spans.\n\
-- `harness code show <file:symbol|file:line>` — exact AST slice.\n\
-- `harness code search <query>` — ranked definition search.\n\
-- `harness code def <file:line[:col]|symbol>` — definition lookup.\n\
-- `harness code refs <symbol> [--role def|read|write|import]` — cross-file references.\n\
-- `harness code impls <trait|type>` — implementations and type definitions.\n\
-- `harness code check <files>` — syntax diagnostics.\n",
+Use `h.code` in `execute_code` (or `harness code <map|outline|show|search|def|refs|impls|check>`) instead of reading whole files; run `refs` before editing touched symbols.\n\
+{mode_line}"
     );
     if !has_scip
         && scip::indexer::detect_indexers(workdir)
             .iter()
             .any(|indexer| indexer.available)
     {
-        out.push_str("\n\n- No SCIP index found, but an indexer binary is on `PATH`: run `harness code index` (pass `background: true` to the bash tool for large repos) to upgrade `[syntax-only]` to `[scip]`.");
+        out.push_str(
+            " Run `h.code.index()` or `harness code index` (with `background: true` for large repos) to build `[scip]`.",
+        );
     }
-    out.push_str(mode_line);
-    out.push_str(
-        "\n\
-- Add `--json` for machine-readable output; `--backend scip|treesitter` forces one tier.\n\
-- Results marked `[scip, stale]` come from an index older than the source files; \
-re-check the file before editing.\n\
-- Use `rg` for literal text search; code intelligence resolves symbols, not text.\
-\
-When changing code, run `harness code refs` on each symbol you touch to map callers, \
-implementors, and importers before editing; plan the change around the full impact, \
-not just the local file.",
-    );
     Some(out)
 }

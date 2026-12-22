@@ -14,11 +14,7 @@ update with your next tool call in the same response.";
 /// Prompt section appended to the system prompt when progress updates are enabled.
 pub const PROMPT_SECTION: &str = "\
 ## Progress updates\n\
-Before your first tool call, state in one sentence what you are about to do. While working, give short \
-updates at key moments: when you find something, change direction, or hit a blocker. Brief is good; \
-silent is not. One sentence per update is almost always enough. Share useful findings, decisions, and \
-next steps, not internal deliberation. Group related operations into one update rather than narrating \
-each tool call. Do not invent progress or repeat an update when nothing has changed.";
+Give brief one-sentence progress updates before starting and when findings, plan changes, or blockers occur.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reminder {

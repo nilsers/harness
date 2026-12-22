@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use super::model::{PositionEncoding, ScipIndex, ScipRange, SymbolRoles};
-use crate::code::files::{read_workspace_file, slice_utf8_safe};
-use crate::code::model::{LineSpan, SymbolKind};
+use crate::files::{read_workspace_file, slice_utf8_safe};
+use crate::model::{LineSpan, SymbolKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum SymbolKey {

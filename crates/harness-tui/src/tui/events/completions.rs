@@ -2,21 +2,19 @@
 
 use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
-use harness_core::agent::{Agent, AgentEvent};
-use harness_core::llm::LlmClient;
+use harness_core::agent::{AgentEvent, AgentHandle};
 
 use super::super::commands::{handle_slash_command, matching_slash_commands};
-use super::super::mention::find_mention;
-use super::super::state::App;
 use super::{apply_mention_completion, is_complete_slash_command, refresh_mention};
+use crate::mention::find_mention;
+use crate::state::App;
 
-pub(super) async fn handle_completion_keys<C: LlmClient + 'static>(
+pub(super) async fn handle_completion_keys(
     app: &mut App,
     key: KeyEvent,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) -> bool {

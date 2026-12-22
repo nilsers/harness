@@ -1,15 +1,14 @@
 use ratatui::layout::Rect;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::markdown::IconMode;
 use crate::theme::Theme;
-use harness_core::agent::{ExecutionMode, SharedExecutionMode};
+use harness_core::agent::{AgentHandle, ExecutionMode};
 use harness_core::config::ReasoningEffort;
 use harness_core::image::{AttachmentStore, ImageAttachment};
-use harness_core::llm::Message;
 use harness_core::prefs::PrefsStore;
 use harness_core::session::{Session, SessionStore, SessionSummary, TranscriptItem};
 
@@ -40,12 +39,11 @@ pub struct App {
     pub icon_mode: IconMode,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub mode: ExecutionMode,
-    pub shared_mode: SharedExecutionMode,
+    pub agent: Option<AgentHandle>,
     pub pre_plan_mode: ExecutionMode,
     pub debug_mode: bool,
     pub session: Session,
     pub session_store: Option<SessionStore>,
-    pub agent_snapshot: Option<Arc<RwLock<Arc<Vec<Message>>>>>,
     pub recent_sessions: Vec<SessionSummary>,
     pub prefs_store: Option<PrefsStore>,
     pub base_url: String,
@@ -146,9 +144,8 @@ pub struct App {
     pub should_quit: bool,
     pub upgrade_pending: bool,
     pub upgrade_selection: Option<UpgradeSelection>,
-    pub upgrade_rx: Option<
-        tokio::sync::oneshot::Receiver<anyhow::Result<harness_core::upgrade::UpgradeOutcome>>,
-    >,
+    pub upgrade_rx:
+        Option<tokio::sync::oneshot::Receiver<anyhow::Result<crate::upgrade::UpgradeOutcome>>>,
     pub model_list_rx: Option<tokio::sync::oneshot::Receiver<ModelListResult>>,
     pub title_rx: Option<tokio::sync::oneshot::Receiver<(String, String)>>,
 }

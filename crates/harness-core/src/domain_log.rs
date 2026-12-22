@@ -1,0 +1,412 @@
+//! Canonical append-only typed domain log for a conversation session.
+//!
+//! Assistant tool calls and their outcomes are paired at the type level,
+//! making dangling `tool_call_id`s unrepresentable inside core session state.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::image::ImageAttachment;
+use crate::llm::{FunctionCall, Message, MessageContent, ToolCall};
+use crate::session::TranscriptItem;
+use crate::tool::{ToolKind, ToolOutput, ToolRoute};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ToolOutcomeStatus {
+    Succeeded { text: String },
+    Failed { text: String },
+    Declined,
+    Cancelled,
+    Blocked { reason: String },
+}
+
+impl ToolOutcomeStatus {
+    pub fn as_wire_text(&self) -> &str {
+        match self {
+            Self::Succeeded { text } | Self::Failed { text } => text.as_str(),
+            Self::Declined => "Execution declined by user.",
+            Self::Cancelled => "Execution cancelled by user.",
+            Self::Blocked { reason } => reason.as_str(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolInvocationEntry {
+    pub call_id: String,
+    pub route: ToolRoute,
+    pub arguments: String,
+    pub outcome: ToolOutcomeStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LogEntry {
+    System {
+        content: String,
+    },
+    User {
+        content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageAttachment>,
+    },
+    Assistant {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<ToolInvocationEntry>,
+    },
+    Compaction {
+        summary: String,
+        before: usize,
+        after: usize,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionLog {
+    #[serde(default)]
+    entries: Vec<LogEntry>,
+}
+
+impl SessionLog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn entries(&self) -> &[LogEntry] {
+        &self.entries
+    }
+
+    pub fn append(&mut self, entry: LogEntry) {
+        self.entries.push(entry);
+    }
+
+    pub fn replace_with(&mut self, entries: Vec<LogEntry>) {
+        self.entries = entries;
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Upgrade a legacy OpenAI wire-format `Vec<Message>` into a typed `SessionLog`.
+    pub fn from_legacy_messages(messages: &[Message]) -> Self {
+        let mut tool_outputs: HashMap<&str, String> = HashMap::new();
+        for msg in messages {
+            if msg.role == "tool" {
+                if let Some(id) = msg.tool_call_id.as_deref() {
+                    tool_outputs.insert(id, msg.text_lossy().into_owned());
+                }
+            }
+        }
+
+        let mut entries = Vec::with_capacity(messages.len());
+        for msg in messages {
+            match msg.role.as_str() {
+                "system" => {
+                    entries.push(LogEntry::System {
+                        content: msg.text_lossy().into_owned(),
+                    });
+                }
+                "user" => {
+                    entries.push(LogEntry::User {
+                        content: msg.text_lossy().into_owned(),
+                        images: Vec::new(),
+                    });
+                }
+                "assistant" => {
+                    let text = msg
+                        .content
+                        .as_ref()
+                        .map(|c| c.text_lossy().into_owned())
+                        .filter(|t| !t.is_empty());
+                    let tool_calls = msg
+                        .tool_calls
+                        .as_ref()
+                        .map(|calls| {
+                            calls
+                                .iter()
+                                .map(|call| {
+                                    let route = ToolKind::from_name(&call.function.name)
+                                        .map(ToolRoute::Builtin)
+                                        .unwrap_or_else(|| {
+                                            ToolRoute::mcp(
+                                                call.function.name.clone(),
+                                                "mcp",
+                                                call.function.name.clone(),
+                                            )
+                                        });
+                                    let outcome = match tool_outputs.get(call.id.as_str()) {
+                                        Some(out) if out == "Execution declined by user." => {
+                                            ToolOutcomeStatus::Declined
+                                        }
+                                        Some(out) if out == "Execution cancelled by user." => {
+                                            ToolOutcomeStatus::Cancelled
+                                        }
+                                        Some(out) if out.starts_with("Blocked in Plan Mode:") => {
+                                            ToolOutcomeStatus::Blocked {
+                                                reason: out.clone(),
+                                            }
+                                        }
+                                        Some(out) if out.starts_with("Error:") => {
+                                            ToolOutcomeStatus::Failed { text: out.clone() }
+                                        }
+                                        Some(out) => {
+                                            ToolOutcomeStatus::Succeeded { text: out.clone() }
+                                        }
+                                        None => ToolOutcomeStatus::Cancelled,
+                                    };
+                                    ToolInvocationEntry {
+                                        call_id: call.id.clone(),
+                                        route,
+                                        arguments: call.function.arguments.clone(),
+                                        outcome,
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    entries.push(LogEntry::Assistant { text, tool_calls });
+                }
+                _ => {}
+            }
+        }
+        Self { entries }
+    }
+
+    /// Project the domain log into OpenAI ChatCompletions wire messages.
+    pub fn project_openai_messages(&self) -> Vec<Message> {
+        let mut out = Vec::new();
+        for entry in &self.entries {
+            project_entry_openai(entry, &mut out);
+        }
+        out
+    }
+
+    /// Project the domain log into UI transcript items.
+    pub fn project_transcript(&self) -> Vec<TranscriptItem> {
+        let mut out = Vec::new();
+        for entry in &self.entries {
+            match entry {
+                LogEntry::System { .. } => {}
+                LogEntry::User { content, images } => {
+                    if images.is_empty() {
+                        out.push(TranscriptItem::User(content.clone()));
+                    } else {
+                        out.push(TranscriptItem::UserWithImages {
+                            text: content.clone(),
+                            images: images.clone(),
+                        });
+                    }
+                }
+                LogEntry::Assistant { text, tool_calls } => {
+                    if let Some(t) = text {
+                        if !t.trim().is_empty() {
+                            out.push(TranscriptItem::Assistant(t.clone()));
+                        }
+                    }
+                    for call in tool_calls {
+                        match &call.outcome {
+                            ToolOutcomeStatus::Declined => out.push(TranscriptItem::ToolDeclined {
+                                kind: call.route.clone(),
+                                command: call.arguments.clone(),
+                            }),
+                            ToolOutcomeStatus::Blocked { reason } => {
+                                out.push(TranscriptItem::ToolBlocked {
+                                    kind: call.route.clone(),
+                                    command: call.arguments.clone(),
+                                    reason: reason.clone(),
+                                });
+                            }
+                            ToolOutcomeStatus::Succeeded { text } => {
+                                out.push(TranscriptItem::ToolResult {
+                                    kind: call.route.clone(),
+                                    command: call.arguments.clone(),
+                                    output: ToolOutput {
+                                        exit_code: Some(0),
+                                        timed_out: false,
+                                        stdout: text.clone(),
+                                        stderr: String::new(),
+                                    },
+                                    summary: None,
+                                    duration_ms: None,
+                                    images: Vec::new(),
+                                });
+                            }
+                            ToolOutcomeStatus::Failed { text } => {
+                                out.push(TranscriptItem::ToolResult {
+                                    kind: call.route.clone(),
+                                    command: call.arguments.clone(),
+                                    output: ToolOutput {
+                                        exit_code: Some(1),
+                                        timed_out: false,
+                                        stdout: String::new(),
+                                        stderr: text.clone(),
+                                    },
+                                    summary: None,
+                                    duration_ms: None,
+                                    images: Vec::new(),
+                                });
+                            }
+                            ToolOutcomeStatus::Cancelled => {
+                                out.push(TranscriptItem::ToolResult {
+                                    kind: call.route.clone(),
+                                    command: call.arguments.clone(),
+                                    output: ToolOutput {
+                                        exit_code: None,
+                                        timed_out: false,
+                                        stdout: String::new(),
+                                        stderr: "Execution cancelled by user.".to_string(),
+                                    },
+                                    summary: None,
+                                    duration_ms: None,
+                                    images: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                }
+                LogEntry::Compaction { before, after, .. } => {
+                    out.push(TranscriptItem::Compacted {
+                        before: *before,
+                        after: *after,
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
+fn project_entry_openai(entry: &LogEntry, out: &mut Vec<Message>) {
+    match entry {
+        LogEntry::System { content } => out.push(Message::system(content.clone())),
+        LogEntry::User { content, images } => {
+            out.push(Message::user_with_images(content.as_str(), images));
+        }
+        LogEntry::Assistant { text, tool_calls } => {
+            if tool_calls.is_empty() {
+                out.push(Message::assistant(text.as_deref().unwrap_or("")));
+            } else {
+                let wire_calls: Vec<ToolCall> = tool_calls
+                    .iter()
+                    .map(|c| ToolCall {
+                        id: c.call_id.clone(),
+                        kind: "function".to_string(),
+                        function: FunctionCall {
+                            name: c.route.display_name(),
+                            arguments: c.arguments.clone(),
+                        },
+                    })
+                    .collect();
+                out.push(Message {
+                    role: "assistant".to_string(),
+                    content: text.as_ref().map(|t| MessageContent::Text(t.clone())),
+                    tool_calls: Some(wire_calls),
+                    tool_call_id: None,
+                });
+                for call in tool_calls {
+                    out.push(Message::tool(
+                        call.call_id.clone(),
+                        call.outcome.as_wire_text(),
+                    ));
+                }
+            }
+        }
+        LogEntry::Compaction { summary, .. } => {
+            out.push(Message::user(format!(
+                "Conversation summary so far:\n{summary}"
+            )));
+        }
+    }
+}
+
+/// Incremental per-adapter cache of projected OpenAI wire messages.
+#[derive(Debug, Clone, Default)]
+pub struct OpenAiProjectionCache {
+    synced_len: usize,
+    messages: Vec<Message>,
+}
+
+impl OpenAiProjectionCache {
+    pub fn invalidate(&mut self) {
+        self.synced_len = 0;
+        self.messages.clear();
+    }
+
+    pub fn sync(&mut self, log: &SessionLog) -> &[Message] {
+        let entries = log.entries();
+        if entries.len() < self.synced_len {
+            self.invalidate();
+        }
+        for entry in &entries[self.synced_len..] {
+            project_entry_openai(entry, &mut self.messages);
+        }
+        self.synced_len = entries.len();
+        &self.messages
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_messages_upgrade_pairs_dangling_calls_and_caches_projection() {
+        let msgs = vec![
+            Message::system("sys"),
+            Message::user("run ls"),
+            Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls: Some(vec![
+                    ToolCall {
+                        id: "c1".to_string(),
+                        kind: "function".to_string(),
+                        function: FunctionCall {
+                            name: "bash".to_string(),
+                            arguments: r#"{"command":"ls"}"#.to_string(),
+                        },
+                    },
+                    ToolCall {
+                        id: "c2".to_string(),
+                        kind: "function".to_string(),
+                        function: FunctionCall {
+                            name: "bash".to_string(),
+                            arguments: r#"{"command":"pwd"}"#.to_string(),
+                        },
+                    },
+                ]),
+                tool_call_id: None,
+            },
+            Message::tool("c1", "Cargo.toml\n"),
+        ];
+
+        let mut log = SessionLog::from_legacy_messages(&msgs);
+        let mut cache = OpenAiProjectionCache::default();
+        let projected = cache.sync(&log);
+        // c2 had no tool response in legacy input -> paired as Cancelled automatically
+        assert_eq!(projected.len(), 5);
+        assert_eq!(projected[3].tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(projected[4].tool_call_id.as_deref(), Some("c2"));
+
+        log.append(LogEntry::User {
+            content: "next".to_string(),
+            images: Vec::new(),
+        });
+        let projected2 = cache.sync(&log);
+        assert_eq!(projected2.len(), 6);
+        assert_eq!(projected2[5].text(), Some("next"));
+    }
+}

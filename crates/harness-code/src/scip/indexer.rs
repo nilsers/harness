@@ -15,7 +15,7 @@ use super::manifest::{
     build_indexer_manifest, freshness_of, load_manifest, write_manifest, Manifest,
 };
 use super::model::decode_index;
-use crate::tool::MAX_TIMEOUT_SECS;
+use crate::process::MAX_TIMEOUT_SECS;
 
 /// Default indexer timeout in seconds.
 pub const DEFAULT_INDEX_TIMEOUT_SECS: u64 = 120;
@@ -303,7 +303,7 @@ async fn run_indexer_command(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::tool::subprocess::configure_sandboxed_command(&mut cmd);
+    crate::process::configure_sandboxed_command(&mut cmd);
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to spawn indexer `{command}`"))?;
@@ -311,11 +311,11 @@ async fn run_indexer_command(
     let status = match wait {
         Ok(Ok(status)) => status,
         Ok(Err(err)) => {
-            crate::tool::subprocess::kill_process_group(&mut child).await;
+            crate::process::kill_process_group(&mut child).await;
             return Err(err).context("indexer failed to start or produce output");
         }
         Err(_) => {
-            crate::tool::subprocess::kill_process_group(&mut child).await;
+            crate::process::kill_process_group(&mut child).await;
             anyhow::bail!(
                 "indexer `{command}` timed out after {clamped}s and its process group was killed"
             );
@@ -697,7 +697,7 @@ pub fn cache_needs_rebuild(workdir: &Path) -> bool {
 
 /// Whether any indexed document's source file is newer than its index file.
 fn sources_newer_than(workdir: &Path, indexes: &[CacheIndexInfo]) -> bool {
-    let ws = crate::code::CodeWorkspace::new(workdir.to_path_buf());
+    let ws = crate::CodeWorkspace::new(workdir.to_path_buf());
     match ws.scip_workspace() {
         Ok(Some(ws)) => ws
             .status()

@@ -3,8 +3,8 @@ use ratatui::text::{Line, Span};
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use crate::state::AgentStatus;
 use crate::theme::Palette;
-use crate::tui::AgentStatus;
 
 use super::format::{format_duration_ms, truncate_preview};
 use super::{muted_style, SPINNER_FRAMES};

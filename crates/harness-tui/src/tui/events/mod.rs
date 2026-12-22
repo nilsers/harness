@@ -1,30 +1,28 @@
 //! Key/mouse event dispatch and user-prompt launching.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
-
-use harness_core::agent::{run_turn_with_images, Agent, AgentEvent};
+use harness_core::agent::{AgentEvent, AgentHandle, CancelToken};
 use harness_core::image::{has_image_extension, resolve_image_path, ImageAttachment};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 pub(crate) enum ActiveTask {
-    Turn { handle: JoinHandle<()> },
-    Shell { handle: JoinHandle<()> },
+    Turn { cancel: CancelToken },
+    Background { handle: JoinHandle<()> },
 }
 
 impl ActiveTask {
     pub(crate) fn abort(&self) {
         match self {
-            ActiveTask::Turn { handle } | ActiveTask::Shell { handle } => handle.abort(),
+            ActiveTask::Turn { cancel } => cancel.cancel(),
+            ActiveTask::Background { handle } => handle.abort(),
         }
     }
 }
-use harness_core::llm::LlmClient;
 use harness_core::session::{build_session_title_prompt, TranscriptItem};
 
-use super::mention::{candidates_for, find_mention, MentionMatches};
-use super::state::{
+use crate::mention::{candidates_for, find_mention, MentionMatches};
+use crate::state::{
     AgentStatus, App, MouseClick, MouseSelection, SkillModalView, ToastLevel, VimMode,
 };
 
@@ -55,12 +53,12 @@ use modals::{
     handle_system_prompt_modal_key,
 };
 
-pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
+pub(super) fn dispatch_user_prompt(
     app: &mut App,
     input: String,
     images: Vec<ImageAttachment>,
-    agent: &Arc<Mutex<Agent<C>>>,
-    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    agent: &AgentHandle,
+    _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
     if let Some(ref mut pending) = app.pending_mcp_auth {
@@ -122,13 +120,8 @@ pub(super) fn dispatch_user_prompt<C: LlmClient + 'static>(
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
 
-    let agent_clone = Arc::clone(agent);
-    let tx_clone = event_tx.clone();
-    let handle = tokio::spawn(async move {
-        let mut guard = agent_clone.lock().await;
-        run_turn_with_images(&mut *guard, &input, &images, &tx_clone).await;
-    });
-    *active_task = Some(ActiveTask::Turn { handle });
+    let cancel = agent.submit_turn(input, images);
+    *active_task = Some(ActiveTask::Turn { cancel });
 }
 
 pub(crate) fn attach_image_from_path(
@@ -249,10 +242,10 @@ pub(crate) fn try_attach_dropped_image_paste(app: &mut App, pasted: &str) -> boo
     true
 }
 
-pub(super) async fn dispatch_user_shell<C: LlmClient + 'static>(
+pub(super) async fn dispatch_user_shell(
     app: &mut App,
     command: String,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
@@ -265,16 +258,14 @@ pub(super) async fn dispatch_user_shell<C: LlmClient + 'static>(
         harness_core::tool::ToolRoute::Builtin(harness_core::tool::ToolKind::Bash),
         command.clone(),
     ));
-    let (workdir, timeout_secs, max_output_bytes, extra_path_dirs, jobs_dir) = {
-        let guard = agent.lock().await;
-        (
-            guard.workdir().clone(),
-            guard.default_timeout(),
-            guard.budgets().max_output_bytes,
-            guard.extra_path_dirs(),
-            guard.jobs_dir(),
-        )
-    };
+    let snap = agent.snapshot();
+    let (workdir, timeout_secs, max_output_bytes, extra_path_dirs, jobs_dir) = (
+        snap.workdir,
+        snap.default_timeout,
+        snap.budgets.max_output_bytes,
+        snap.extra_path_dirs,
+        snap.jobs_dir,
+    );
     let tx_clone = event_tx.clone();
     let handle = tokio::spawn(async move {
         let started = std::time::Instant::now();
@@ -313,7 +304,7 @@ pub(super) async fn dispatch_user_shell<C: LlmClient + 'static>(
             duration_ms: started.elapsed().as_millis() as u64,
         });
     });
-    *active_task = Some(ActiveTask::Shell { handle });
+    *active_task = Some(ActiveTask::Background { handle });
 }
 
 fn looks_like_oauth_callback_paste(trimmed: &str) -> bool {
@@ -336,15 +327,15 @@ pub(super) fn is_complete_slash_command(input: &str) -> bool {
     name.len() > 1 && !name[1..].contains('/')
 }
 #[cfg(test)]
-pub(super) fn refresh_mention_for_test(app: &mut App) -> Option<MentionMatches> {
+pub(crate) fn refresh_mention_for_test(app: &mut App) -> Option<MentionMatches> {
     refresh_mention(app)
 }
 
 #[cfg(test)]
-pub(super) async fn handle_key_event_for_test(
+pub(crate) async fn handle_key_event_for_test(
     app: &mut App,
     key: crossterm::event::KeyEvent,
-    agent: &Arc<Mutex<harness_core::agent::Agent<crate::tui::tests::MockLlmClient>>>,
+    agent: &AgentHandle,
     tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
@@ -414,10 +405,10 @@ fn char_byte_index(chars: &[char], idx: usize) -> usize {
     chars[..idx].iter().map(|c| c.len_utf8()).sum()
 }
 
-pub(super) async fn handle_key_event<C: LlmClient + 'static>(
+pub(super) async fn handle_key_event(
     app: &mut App,
     key: KeyEvent,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
@@ -441,7 +432,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
         && app.session_sidebar.is_none()
         && app.rename_mode.is_none()
     {
-        handle_cancel_key(app, key, agent, event_tx, active_task).await;
+        handle_cancel_key(app, key, event_tx, active_task);
         return;
     }
 
@@ -457,7 +448,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
                 AgentStatus::Thinking | AgentStatus::Streaming | AgentStatus::Executing(_, _)
             ));
     if esc_may_cancel_turn {
-        handle_cancel_key(app, key, agent, event_tx, active_task).await;
+        handle_cancel_key(app, key, event_tx, active_task);
         return;
     }
 
@@ -492,7 +483,7 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
                 app.scroll_to_bottom();
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 tokio::spawn(async move {
-                    let result = harness_core::upgrade::run_upgrade(false, None, false).await;
+                    let result = crate::upgrade::run_upgrade(false, None, false).await;
                     let _ = tx.send(result);
                 });
                 app.upgrade_rx = Some(rx);
@@ -528,10 +519,10 @@ pub(super) async fn handle_key_event<C: LlmClient + 'static>(
     handle_main_key(app, key, agent, event_tx, active_task).await;
 }
 
-pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
+pub(super) async fn handle_mouse_event(
     app: &mut App,
     mouse: MouseEvent,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &Option<ActiveTask>,
 ) -> bool {
     match mouse.kind {
@@ -701,10 +692,7 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
 /// After a turn finishes, ask the model for a short session title when the
 /// session is still unset or prompt-derived. The call is fire-and-forget;
 /// failures are silent and the fallback title stays in place.
-pub(crate) fn maybe_generate_session_title<C: LlmClient + 'static>(
-    app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
-) {
+pub(crate) fn maybe_generate_session_title(app: &mut App, agent: &AgentHandle) {
     if !app.title_generating {
         return;
     }
@@ -715,16 +703,13 @@ pub(crate) fn maybe_generate_session_title<C: LlmClient + 'static>(
         .cloned()
         .unwrap_or_else(|| app.session.title.clone());
     let prompt = build_session_title_prompt(&seed);
-    let agent_clone = Arc::clone(agent);
+    let agent_clone = agent.clone();
     let store = app.session_store.clone();
     let session_id = app.session.id.clone();
     let (title_tx, title_rx) = tokio::sync::oneshot::channel();
     app.title_rx = Some(title_rx);
     tokio::spawn(async move {
-        let raw = {
-            let guard = agent_clone.lock().await;
-            guard.side_channel_completion(&prompt).await
-        };
+        let raw = agent_clone.side_channel_completion(prompt).await;
         let Some(raw) = raw else {
             return;
         };

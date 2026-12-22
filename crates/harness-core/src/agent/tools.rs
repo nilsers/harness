@@ -11,8 +11,10 @@ use crate::image::{ImageAttachment, MAX_IMAGES_PER_TURN};
 use crate::llm::{LlmClient, Message};
 use crate::mcp::types::ElicitExchange;
 use crate::tool::{
-    execute_bash_with_options, jobs, sanitize_terminal_output, truncate_output,
-    truncate_output_with_spill, BashExecOptions, ToolKind, ToolOutput, ToolRoute, MAX_TIMEOUT_SECS,
+    execute_bash_with_options, floor_char_boundary, jobs, next_spill_log_path,
+    sanitize_terminal_output, truncate_output, truncate_output_with_spill, BashExecOptions,
+    ToolKind, ToolOutput, ToolRoute, DEFAULT_INLINE_TOOL_OUTPUT_BYTES, MAX_SPILL_BYTES,
+    MAX_TIMEOUT_SECS,
 };
 
 use super::{Agent, AgentEvent};
@@ -128,6 +130,14 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
                 }
                 formatted.push_str(&image_notes.join("\n"));
             }
+            let formatted = if agent.explicit_max_output_bytes.is_some() {
+                formatted
+            } else {
+                let inline_cap = DEFAULT_INLINE_TOOL_OUTPUT_BYTES
+                    .min(max_output_bytes)
+                    .max(256);
+                offload_inline_tool_output(&formatted, inline_cap, &wire_name)
+            };
             debug_log::log(
                 "tool.result",
                 &format!(
@@ -251,20 +261,46 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                 extra_path_dirs: agent.components.extra_path_dirs().to_vec(),
                 chunk_tx: Some(chunk_tx),
                 jobs_dir: Some(agent.jobs.jobs_dir()),
-                kill_process_group_on_drop: false,
+                kill_process_group_on_drop: true,
             };
             let res = execute_bash_with_options(payload, &agent.workdir, opts).await;
             let _ = fwd_task.await;
             res
         }
-        ToolKind::ExecuteCode => agent
-            .python
-            .execute_with_images(payload, timeout, max_output_bytes)
-            .await
-            .map(|outcome| {
-                python_image_paths = outcome.attached_images;
-                outcome.output
-            }),
+        ToolKind::ExecuteCode => {
+            {
+                let mut sync = agent.host_tasks_sync.lock().await;
+                sync.tasks = agent.tasks.clone();
+                sync.tasks_enabled = agent.tasks_enabled;
+                sync.task_store = agent.task_store.clone();
+                sync.task_session_id = agent.task_session_id.clone();
+                sync.task_file_stamp = agent.task_file_stamp.clone();
+                sync.max_output_bytes = agent.budgets.max_output_bytes;
+                sync.context_window = agent.budgets.context_window;
+                sync.compact_tokens = agent.budgets.compact_tokens;
+                sync.context_tokens = agent.context_tokens;
+            }
+            if let Ok(mut guard) = agent.host_active_events.write() {
+                *guard = Some(events.clone());
+            }
+            let res = agent
+                .python
+                .execute_with_images(payload, timeout, max_output_bytes)
+                .await
+                .map(|outcome| {
+                    python_image_paths = outcome.attached_images;
+                    outcome.output
+                });
+            if let Ok(mut guard) = agent.host_active_events.write() {
+                *guard = None;
+            }
+            {
+                let sync = agent.host_tasks_sync.lock().await;
+                agent.tasks = sync.tasks.clone();
+                agent.task_file_stamp = sync.task_file_stamp.clone();
+            }
+            res
+        }
         ToolKind::Skill => {
             let output = match agent.skills.get_for_model(payload) {
                 Some(skill) => ToolOutput {
@@ -341,6 +377,15 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
                 }
                 formatted.push_str(&image_notes.join("\n"));
             }
+            let formatted = if agent.explicit_max_output_bytes.is_some() || kind == ToolKind::Skill
+            {
+                formatted
+            } else {
+                let inline_cap = DEFAULT_INLINE_TOOL_OUTPUT_BYTES
+                    .min(max_output_bytes)
+                    .max(256);
+                offload_inline_tool_output(&formatted, inline_cap, kind.name())
+            };
             if debug_log::is_enabled() {
                 debug_log::log(
                     "tool.result",
@@ -491,6 +536,60 @@ pub(super) fn notify_finished_jobs<C: LlmClient>(
             command: meta.command,
         });
     }
+}
+
+pub(super) fn offload_inline_tool_output(
+    formatted: &str,
+    inline_cap: usize,
+    label: &str,
+) -> String {
+    if formatted.len() <= inline_cap {
+        return formatted.to_string();
+    }
+    let lines = formatted.lines().count();
+    let Some(path) = next_spill_log_path(&format!("{label}-inline")) else {
+        return truncate_output(formatted, inline_cap);
+    };
+    let capped = if formatted.len() > MAX_SPILL_BYTES {
+        &formatted[..floor_char_boundary(formatted, MAX_SPILL_BYTES)]
+    } else {
+        formatted
+    };
+    if std::fs::write(&path, capped).is_err() {
+        return truncate_output(formatted, inline_cap);
+    }
+    let footer = format!(
+        "\n... [tool output offloaded to {} ({} bytes, {} lines); inspect slices via bash/execute_code]",
+        path.display(),
+        formatted.len(),
+        lines
+    );
+    let preview_budget = inline_cap.saturating_sub(footer.len());
+    if preview_budget < 128 {
+        return format!(
+            "[tool output offloaded to {} ({} bytes, {} lines); inspect slices via bash/execute_code]",
+            path.display(),
+            formatted.len(),
+            lines
+        );
+    }
+    let head_budget = preview_budget / 2;
+    let tail_budget = preview_budget - head_budget;
+    let head_end = floor_char_boundary(formatted, head_budget);
+    let mut tail_start =
+        floor_char_boundary(formatted, formatted.len().saturating_sub(tail_budget));
+    while tail_start < formatted.len() && !formatted.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if head_end >= tail_start {
+        return formatted.to_string();
+    }
+    format!(
+        "{}\n... [truncated middle]{}\n{}",
+        &formatted[..head_end],
+        footer,
+        &formatted[tail_start..]
+    )
 }
 
 pub(super) fn push_tool_message<C: LlmClient>(

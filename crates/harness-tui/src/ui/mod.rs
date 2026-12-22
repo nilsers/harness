@@ -19,8 +19,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
+use crate::slash_commands::matching_slash_commands;
+use crate::state::{AgentStatus, App, ToastLevel};
 use crate::theme::Palette;
-use crate::tui::{matching_slash_commands, AgentStatus, App, ToastLevel};
 use harness_core::agent::ExecutionMode;
 
 pub use cache::TranscriptRow;
@@ -154,7 +155,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             render_slash_autocomplete(frame, anchor, &matches, app.slash_selected, palette);
         } else if !app.mention_dismissed {
             if let Some((_, candidates)) = &app.mention_cache {
-                let mention = crate::tui::find_mention(&app.input, app.cursor);
+                let mention = crate::mention::find_mention(&app.input, app.cursor);
                 if mention.is_some() && !candidates.is_empty() {
                     let anchor = if queue_height > 0 {
                         chunks[5]
@@ -501,8 +502,8 @@ fn render_topbar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let mut spans = Vec::new();
     if let Some(mode) = app.vim_mode {
         let (label, color) = match mode {
-            crate::tui::VimMode::Normal => ("NORMAL", palette.yellow),
-            crate::tui::VimMode::Insert => ("INSERT", palette.green),
+            crate::state::VimMode::Normal => ("NORMAL", palette.yellow),
+            crate::state::VimMode::Insert => ("INSERT", palette.green),
         };
         spans.push(Span::styled(format!(" {label} "), badge_style(color)));
     }

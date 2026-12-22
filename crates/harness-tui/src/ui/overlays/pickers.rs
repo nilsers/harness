@@ -6,10 +6,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::theme::Palette;
-use crate::tui::{
+use crate::state::{
     EffortSelection, ModelSelection, SessionSelection, UpgradeSelection, EFFORT_OPTIONS,
 };
+use crate::theme::Palette;
 use harness_core::session::{format_date, Session};
 
 use super::shared::{centered_rect, nav_footer, render_vertical_scrollbar};

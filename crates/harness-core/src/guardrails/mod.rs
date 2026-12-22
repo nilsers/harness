@@ -55,44 +55,4 @@ pub fn classify_plan_mode_command(kind: ToolKind, payload: &str) -> PlanModeDeci
     plan_mode::classify_bash_plan_mode(&lower)
 }
 
-pub fn is_sensitive_env_var(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    const EXACT: &[&str] = &[
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "GH_TOKEN",
-        "GITHUB_TOKEN",
-        "GITLAB_TOKEN",
-        "NPM_TOKEN",
-        "PYPI_TOKEN",
-        "CARGO_REGISTRY_TOKEN",
-        "DOCKER_PASSWORD",
-        "DATABASE_URL",
-    ];
-    if EXACT.contains(&upper.as_str()) {
-        return true;
-    }
-    const SUFFIXES: &[&str] = &[
-        "_API_KEY",
-        "_SECRET",
-        "_SECRET_KEY",
-        "_ACCESS_TOKEN",
-        "_AUTH_TOKEN",
-        "_TOKEN",
-        "_PASSWORD",
-        "_PRIVATE_KEY",
-    ];
-    SUFFIXES.iter().any(|suffix| upper.ends_with(suffix))
-}
-
-pub fn sensitive_env_vars_to_scrub() -> Vec<String> {
-    std::env::vars_os()
-        .filter_map(|(k, _)| k.into_string().ok())
-        .filter(|name| is_sensitive_env_var(name))
-        .collect()
-}
+pub use harness_code::process::{is_sensitive_env_var, sensitive_env_vars_to_scrub};

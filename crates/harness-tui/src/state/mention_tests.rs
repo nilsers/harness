@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::super::events::{handle_key_event_for_test, refresh_mention_for_test};
 use super::*;
 use crate::theme::Theme;
+use crate::tui::events::{handle_key_event_for_test, refresh_mention_for_test};
 use clap::Parser;
 use harness_core::agent::ExecutionMode;
 use harness_core::config::Config;
@@ -13,18 +13,14 @@ fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
 }
 
 fn harness() -> (
-    Arc<tokio::sync::Mutex<harness_core::agent::Agent<super::super::tests::MockLlmClient>>>,
+    harness_core::agent::AgentHandle,
     tokio::sync::mpsc::UnboundedSender<harness_core::agent::AgentEvent>,
 ) {
-    use harness_core::agent::{Agent, ExecutionMode, SharedExecutionMode};
-    let client = Arc::new(super::super::tests::MockLlmClient);
+    use harness_core::agent::{Agent, AgentHandle, ExecutionMode};
+    let client = Arc::new(crate::tui::tests::MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
-    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
-        client,
-        &cfg,
-        SharedExecutionMode::new(ExecutionMode::Auto),
-    )));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     (agent, tx)
 }
 

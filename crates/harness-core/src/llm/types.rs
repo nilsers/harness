@@ -258,6 +258,12 @@ pub struct CompletionTokensDetails {
     pub reasoning_tokens: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct PromptTokensDetails {
+    #[serde(default)]
+    pub cached_tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Usage {
     #[serde(default)]
@@ -267,6 +273,8 @@ pub struct Usage {
     #[serde(default)]
     pub total_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens_details: Option<PromptTokensDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_tokens_details: Option<CompletionTokensDetails>,
 }
 
@@ -274,6 +282,12 @@ impl Usage {
     pub fn reasoning_tokens(&self) -> u64 {
         self.completion_tokens_details
             .map(|d| d.reasoning_tokens)
+            .unwrap_or(0)
+    }
+
+    pub fn cached_tokens(&self) -> u64 {
+        self.prompt_tokens_details
+            .map(|d| d.cached_tokens)
             .unwrap_or(0)
     }
 }

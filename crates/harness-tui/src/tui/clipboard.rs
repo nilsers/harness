@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use harness_core::session::TranscriptItem;
 use harness_core::tool::{ToolKind, ToolRoute};
 
-use super::state::{App, ToastLevel};
+use crate::state::{App, ToastLevel};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardPasteItem {

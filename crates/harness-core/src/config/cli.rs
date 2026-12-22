@@ -625,6 +625,24 @@ pub struct Config {
         help_heading = "MCP"
     )]
     pub mcp_servers: Option<String>,
+
+    /// Send all MCP tool JSON schemas on every turn instead of lazy discovery via `h.mcp`
+    #[arg(
+        long,
+        env = "HARNESS_EAGER_MCP",
+        default_value_t = false,
+        help_heading = "MCP"
+    )]
+    pub eager_mcp: bool,
+
+    /// Fold `tasks` and `skill` tool schemas into `execute_code` (`h.tasks`/`h.skills`)
+    #[arg(
+        long,
+        env = "HARNESS_CONSOLIDATE_TOOLS",
+        default_value_t = false,
+        help_heading = "Execution & Safety"
+    )]
+    pub consolidate_tools: bool,
 }
 
 /// Returns true if `url` points to a loopback/local address that typically does not require an API key.

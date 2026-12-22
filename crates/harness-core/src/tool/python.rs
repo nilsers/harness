@@ -5,10 +5,12 @@ use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use super::ipc::{HostIpcHandler, HostIpcServer};
 use super::subprocess::{configure_sandboxed_command, kill_process_group};
 use super::{spill_log_dir, truncate_output, ToolOutput, MAX_SPILL_BYTES, MAX_TIMEOUT_SECS};
 
@@ -49,6 +51,8 @@ fn harness_exe_env() -> std::ffi::OsString {
 pub struct PythonSession {
     workdir: PathBuf,
     worker: Option<PythonWorker>,
+    host_handler: Option<Arc<dyn HostIpcHandler>>,
+    ipc_server: Option<HostIpcServer>,
 }
 
 struct PythonWorker {
@@ -283,7 +287,15 @@ impl PythonSession {
         Self {
             workdir,
             worker: None,
+            host_handler: None,
+            ipc_server: None,
         }
+    }
+
+    pub fn set_host_handler(&mut self, handler: Arc<dyn HostIpcHandler>) {
+        self.host_handler = Some(handler);
+        self.ipc_server = None;
+        self.worker = None;
     }
 
     pub fn reset(&mut self) {
@@ -292,6 +304,11 @@ impl PythonSession {
 
     fn ensure_worker(&mut self) -> Result<&mut PythonWorker> {
         if self.worker.is_none() {
+            if self.ipc_server.is_none() {
+                if let Some(ref handler) = self.host_handler {
+                    self.ipc_server = Some(HostIpcServer::start(Arc::clone(handler))?);
+                }
+            }
             let mut cmd = Command::new("python3");
             cmd.args(["-u", "-c", PYTHON_DRIVER])
                 .env("HARNESS_API_SOURCE", HARNESS_API_PY)
@@ -301,6 +318,10 @@ impl PythonSession {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
+            if let Some(ref ipc) = self.ipc_server {
+                cmd.env("HARNESS_IPC_SOCKET", ipc.socket_path())
+                    .env("HARNESS_IPC_TOKEN", ipc.token());
+            }
             if let Some(dir) = harness_exe_dir() {
                 let existing = std::env::var_os("PATH").unwrap_or_default();
                 let dirs = std::env::split_paths(&existing)

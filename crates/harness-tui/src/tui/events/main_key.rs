@@ -2,22 +2,20 @@
 
 use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 
-use harness_core::agent::{Agent, AgentEvent};
-use harness_core::llm::LlmClient;
+use harness_core::agent::{AgentEvent, AgentHandle};
 
 use super::super::clipboard::CopyTarget;
-use super::super::state::{AgentStatus, App, QueuedPrompt, ScrollState, ToastLevel, VimMode};
 use super::modals::latest_collapsible_item;
 use super::{attach_from_clipboard, dispatch_user_prompt, dispatch_user_shell, refresh_mention};
+use crate::state::{AgentStatus, App, QueuedPrompt, ScrollState, ToastLevel, VimMode};
 use harness_core::session::TranscriptItem;
 
-pub(super) async fn handle_main_key<C: LlmClient + 'static>(
+pub(super) async fn handle_main_key(
     app: &mut App,
     key: KeyEvent,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {

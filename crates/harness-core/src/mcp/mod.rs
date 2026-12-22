@@ -29,6 +29,27 @@ pub use types::{
 
 pub const MAX_OPENAI_TOOL_NAME_LEN: usize = 64;
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct McpToolSearchHit {
+    pub wire_name: String,
+    pub server: String,
+    pub tool: String,
+    pub description: String,
+    pub read_only: bool,
+    pub requires_approval: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct McpToolDetail {
+    pub wire_name: String,
+    pub server: String,
+    pub tool: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub read_only: bool,
+    pub requires_approval: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct McpToolInfo {
     pub wire_name: String,
@@ -254,6 +275,87 @@ impl McpManager {
             .and_then(|g| g.by_wire.get(name).cloned())
     }
 
+    pub fn resolve_server_tool(&self, server: &str, tool: &str) -> Option<McpToolInfo> {
+        let wire_name = self.index.read().ok().and_then(|g| {
+            g.server_wire_tools
+                .get(&(server.to_string(), tool.to_string()))
+                .cloned()
+        })?;
+        self.resolve(&wire_name)
+    }
+
+    pub async fn search_tools(&self, query: &str, limit: usize) -> Vec<McpToolSearchHit> {
+        self.refresh_stale_servers().await;
+        let needle = query.trim().to_ascii_lowercase();
+        let cap = limit.clamp(1, 100);
+        let mut hits = Vec::new();
+        for server in &self.servers {
+            if !server.is_up() {
+                continue;
+            }
+            for tool in server.tools().await {
+                let wire_name = self
+                    .index
+                    .read()
+                    .ok()
+                    .and_then(|g| {
+                        g.server_wire_tools
+                            .get(&(server.name().to_string(), tool.name.clone()))
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| format!("mcp_{}_{}", server.name(), tool.name));
+                if !needle.is_empty() {
+                    let hay = format!(
+                        "{} {} {} {}",
+                        server.name(),
+                        tool.name,
+                        wire_name,
+                        tool.description
+                    )
+                    .to_ascii_lowercase();
+                    if !hay.contains(&needle) {
+                        continue;
+                    }
+                }
+                hits.push(McpToolSearchHit {
+                    wire_name,
+                    server: server.name().to_string(),
+                    tool: tool.name.clone(),
+                    description: tool.description.clone(),
+                    read_only: server.read_only(),
+                    requires_approval: server.requires_approval(),
+                });
+                if hits.len() >= cap {
+                    return hits;
+                }
+            }
+        }
+        hits
+    }
+
+    pub async fn describe_tool(&self, name: &str) -> Option<McpToolDetail> {
+        self.refresh_stale_servers().await;
+        let info = self.resolve(name).or_else(|| {
+            name.split_once('.')
+                .and_then(|(s, t)| self.resolve_server_tool(s, t))
+        })?;
+        let server = self.servers.iter().find(|s| s.name() == info.server)?;
+        let tool = server
+            .tools()
+            .await
+            .into_iter()
+            .find(|t| t.name == info.tool)?;
+        Some(McpToolDetail {
+            wire_name: info.wire_name,
+            server: info.server,
+            tool: info.tool,
+            description: tool.description,
+            input_schema: tool.input_schema,
+            read_only: info.read_only,
+            requires_approval: info.requires_approval,
+        })
+    }
+
     pub fn server_timeout_for(&self, wire_name: &str) -> Option<u64> {
         let info = self.resolve(wire_name)?;
         self.servers
@@ -452,6 +554,33 @@ impl McpManager {
     pub async fn read_prompt(&self, server: &str, name: &str) -> Result<Value> {
         let s = self.find_server(server)?;
         s.get_prompt(name).await
+    }
+
+    pub async fn lazy_discovery_summary(&self) -> String {
+        let mut tool_count = 0usize;
+        let mut resource_count = 0usize;
+        let mut prompt_count = 0usize;
+        let mut server_names = Vec::new();
+        for server in &self.servers {
+            if !server.is_up() {
+                continue;
+            }
+            server_names.push(server.name().to_string());
+            tool_count += server.tools().await.len();
+            resource_count += server.resources().await.len();
+            prompt_count += server.prompts().await.len();
+        }
+        if server_names.is_empty() || (tool_count == 0 && resource_count == 0 && prompt_count == 0)
+        {
+            return String::new();
+        }
+        format!(
+            "## MCP\nServers ({}): {} tools, {} resources, {} prompts available lazily via `h.mcp.search()` / `h.mcp.describe()` / `h.mcp.call()`.",
+            server_names.join(", "),
+            tool_count,
+            resource_count,
+            prompt_count
+        )
     }
 }
 

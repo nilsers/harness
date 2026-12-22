@@ -5,13 +5,13 @@ use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use tokio::sync::oneshot;
 
-use crate::theme::{Palette, Theme};
-use crate::tui::state::{ActiveGoal, QueuedPrompt};
-use crate::tui::{
-    handle_agent_event_for_test, AgentStatus, App, ModelSelection, MouseSelection, PendingApproval,
-    ScrollState, TranscriptItem, VimMode,
+use crate::state::{ActiveGoal, QueuedPrompt};
+use crate::state::{
+    AgentStatus, App, ModelSelection, MouseSelection, PendingApproval, ScrollState, VimMode,
 };
+use crate::theme::{Palette, Theme};
 use harness_core::agent::ExecutionMode;
+use harness_core::session::TranscriptItem;
 use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
 
 use super::render;
@@ -1058,7 +1058,7 @@ fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
 
 #[test]
 fn renders_session_sidebar_and_context_aware_footer() {
-    use crate::tui::SessionSelection;
+    use crate::state::SessionSelection;
     use harness_core::session::SessionSummary;
     use std::path::PathBuf;
 
@@ -1204,7 +1204,7 @@ fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
         duration_ms: Some(240),
     });
     app.toggle_item_expanded(0);
-    app.show_toast("Copied selection", crate::tui::ToastLevel::Success);
+    app.show_toast("Copied selection", crate::state::ToastLevel::Success);
     app.status =
         AgentStatus::Executing(ToolRoute::Builtin(ToolKind::Bash), "cargo test".to_string());
     app.push_live_tool_chunk("running 3 tests\ntest alpha ... ok\n");
@@ -1267,7 +1267,7 @@ fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
     assert!(rendered.contains("[Esc] Close"));
 
     app.show_system_prompt_modal = false;
-    app.session_sidebar = Some(crate::tui::SessionSelection::new(
+    app.session_sidebar = Some(crate::state::SessionSelection::new(
         vec![harness_core::session::SessionSummary {
             id: "1700000000-ab12".to_string(),
             title: "Narrow test".to_string(),
@@ -1351,7 +1351,7 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
         Theme::Ansi,
     );
     app.reasoning_effort = Some(harness_core::config::ReasoningEffort::Medium);
-    let sel = crate::tui::EffortSelection::new(app.reasoning_effort);
+    let sel = crate::state::EffortSelection::new(app.reasoning_effort);
     assert_eq!(sel.selected_index, 4); // default, none, minimal, low, medium
     app.effort_selection = Some(sel);
 
@@ -1458,7 +1458,7 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
 
 #[test]
 fn debug_command_appears_in_slash_autocomplete() {
-    assert!(crate::tui::matching_slash_commands("/de")
+    assert!(crate::slash_commands::matching_slash_commands("/de")
         .iter()
         .any(|c| c.name == "/debug"));
 }
@@ -1726,7 +1726,7 @@ fn headings_extend_full_width_for_dark_and_light_even_with_block_glyphs() {
 
 #[test]
 fn transcript_cache_invalidates_committed_and_streaming_on_icon_mode_change() {
-    assert!(crate::tui::matching_slash_commands("/ic")
+    assert!(crate::slash_commands::matching_slash_commands("/ic")
         .iter()
         .any(|c| c.name == "/icons"));
 
@@ -1777,8 +1777,8 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
         base_dir: std::path::PathBuf::from("/tmp"),
         disable_model_invocation: false,
     };
-    let mut sel = crate::tui::SkillSelection::new(vec![skill]);
-    sel.view = crate::tui::SkillModalView::Detail { scroll: 0 };
+    let mut sel = crate::state::SkillSelection::new(vec![skill]);
+    sel.view = crate::state::SkillModalView::Detail { scroll: 0 };
     app.skill_selection = Some(sel);
 
     let palette = Palette::dark();
@@ -1969,8 +1969,8 @@ fn stacks_multiple_toasts_bottom_up() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    app.show_toast("first", crate::tui::ToastLevel::Info);
-    app.show_toast("second", crate::tui::ToastLevel::Success);
+    app.show_toast("first", crate::state::ToastLevel::Info);
+    app.show_toast("second", crate::state::ToastLevel::Success);
 
     assert_eq!(app.toast_stack.len(), 2);
     assert!(app.toast.is_some());
@@ -2052,7 +2052,7 @@ fn narrow_terminal_shrinks_sidebar() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    app.session_sidebar = Some(crate::tui::SessionSelection::new(
+    app.session_sidebar = Some(crate::state::SessionSelection::new(
         vec![harness_core::session::SessionSummary {
             id: "1700000000-ab12".to_string(),
             title: "Wide sidebar test".to_string(),
@@ -2103,41 +2103,6 @@ fn truncate_preview_uses_display_width_for_wide_chars() {
     let width = ratatui::text::Span::raw(&preview).width();
     assert!(width <= 10, "preview width {width} exceeds 10: {preview}");
     assert!(preview.ends_with('…'));
-}
-
-#[test]
-fn renders_code_index_finished_toast_cleanly() {
-    let mut app = App::new(
-        "gpt-4o".to_string(),
-        "/tmp/test".to_string(),
-        false,
-        harness_core::agent::ExecutionMode::Auto,
-        Theme::Ansi,
-    );
-    app.code_indexing = true;
-
-    let mut active_task = None;
-    handle_agent_event_for_test(
-        &mut app,
-        harness_core::agent::AgentEvent::CodeIndexFinished {
-            result: Ok("SCIP index updated.".to_string()),
-        },
-        &mut active_task,
-    );
-    assert!(!app.code_indexing);
-
-    let mut terminal = match make_terminal(90, 22) {
-        Some(terminal) => terminal,
-        None => panic!("terminal"),
-    };
-    if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
-        panic!("draw");
-    }
-    let rendered = buffer_to_string(&terminal);
-    assert!(
-        rendered.contains("SCIP index updated"),
-        "toast not rendered:\n{rendered}"
-    );
 }
 
 fn approval_app() -> App {

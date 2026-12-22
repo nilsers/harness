@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::domain_log::SessionLog;
 use crate::image::ImageAttachment;
 use crate::llm::{Message, Usage};
 use crate::tool::{ToolOutput, ToolRoute};
@@ -81,7 +82,11 @@ pub struct Session {
     pub updated_at: u64,
     pub model: String,
     pub workdir: PathBuf,
+    #[serde(default)]
+    pub log: SessionLog,
+    #[serde(default)]
     pub messages: Vec<Message>,
+    #[serde(default)]
     pub transcript: Vec<TranscriptItem>,
     #[serde(default)]
     pub transcript_timestamps: Vec<u64>,
@@ -114,6 +119,7 @@ impl Session {
             updated_at: now,
             model,
             workdir,
+            log: SessionLog::new(),
             messages: Vec::new(),
             transcript: Vec::new(),
             transcript_timestamps: Vec::new(),
@@ -171,6 +177,19 @@ impl Session {
     pub fn set_manual_title(&mut self, title: String) {
         self.title = title;
         self.title_source = TitleSource::Manual;
+    }
+
+    pub fn resolved_messages(&self) -> Vec<Message> {
+        if !self.log.is_empty() {
+            self.log.project_openai_messages()
+        } else {
+            self.messages.clone()
+        }
+    }
+
+    pub fn sync_from_log(&mut self, log: &SessionLog) {
+        self.log = log.clone();
+        self.messages = log.project_openai_messages();
     }
 }
 
@@ -303,7 +322,7 @@ impl SessionStore {
                     updated_at: meta.updated_at,
                     model: meta.model,
                     workdir: meta.workdir,
-                    message_count: meta.messages.len(),
+                    message_count: meta.log.entries.len().max(meta.messages.len()),
                     total_tokens: meta.usage.total_tokens,
                 });
             }
@@ -360,6 +379,12 @@ impl SessionStore {
     }
 }
 
+#[derive(Deserialize, Default)]
+struct LogMeta {
+    #[serde(default)]
+    entries: Vec<serde::de::IgnoredAny>,
+}
+
 #[derive(Deserialize)]
 struct SessionMeta {
     id: String,
@@ -367,6 +392,8 @@ struct SessionMeta {
     updated_at: u64,
     model: String,
     workdir: PathBuf,
+    #[serde(default)]
+    log: LogMeta,
     #[serde(default)]
     messages: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
@@ -383,8 +410,12 @@ fn read_session_meta(path: &Path) -> Result<SessionMeta> {
 fn read_session_file(path: &Path) -> Result<Session> {
     let file = fs::File::open(path)
         .with_context(|| format!("Failed to open session file {}", path.display()))?;
-    serde_json::from_reader(std::io::BufReader::new(file))
-        .with_context(|| format!("Failed to parse session file {}", path.display()))
+    let mut session: Session = serde_json::from_reader(std::io::BufReader::new(file))
+        .with_context(|| format!("Failed to parse session file {}", path.display()))?;
+    if session.log.is_empty() && !session.messages.is_empty() {
+        session.log = SessionLog::from_legacy_messages(&session.messages);
+    }
+    Ok(session)
 }
 
 pub fn unix_now() -> u64 {
@@ -603,5 +634,44 @@ mod tests {
             }
             other => panic!("unexpected variant: {other:?}"),
         }
+    }
+
+    #[test]
+    fn legacy_session_file_upgrades_to_domain_log_and_projects_transcript() {
+        let dir = std::env::temp_dir().join(format!(
+            "harness_legacy_upgrade_{}",
+            generate_session_id(unix_now())
+        ));
+        let store = SessionStore::in_dir(dir.clone());
+        let id = "legacy-123".to_string();
+        let legacy_json = serde_json::json!({
+            "id": id,
+            "title": "Legacy session",
+            "created_at": 1_700_000_000u64,
+            "updated_at": 1_700_000_005u64,
+            "model": "gpt-4o",
+            "workdir": "/tmp/legacy",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "world"}
+            ],
+            "transcript": [],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        });
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(
+            dir.join("legacy-123.json"),
+            serde_json::to_string_pretty(&legacy_json).unwrap_or_else(|e| panic!("{e}")),
+        );
+
+        let loaded = store.load("legacy-123").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(loaded.log.len(), 3);
+        assert_eq!(loaded.resolved_messages().len(), 3);
+        let projected_ui = loaded.log.project_transcript();
+        assert_eq!(projected_ui.len(), 2);
+        let listed = store.list().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(listed[0].message_count, 3);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

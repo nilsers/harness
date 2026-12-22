@@ -1,0 +1,39 @@
+[package]
+name = "harness-code"
+version = "1.28.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Code intelligence (Tree-sitter + SCIP) and workspace primitives for harness"
+license = "MIT"
+repository = "https://github.com/nilsers/harness"
+readme = "../../README.md"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "time", "io-util"] }
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-c = "0.24.2"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-java = "0.23.5"
+tree-sitter-c-sharp = "0.25.0"
+tree-sitter-ruby = "0.23.1"
+tree-sitter-bash = "0.25.1"
+
+[lints.rust]
+unused_crate_dependencies = "allow"
+
+[lints.clippy]
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+unimplemented = "deny"

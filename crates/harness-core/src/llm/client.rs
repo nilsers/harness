@@ -232,9 +232,10 @@ impl LlmClient for OpenAiClient {
         tools: &[ToolDefinition],
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
+        let prepared = super::sanitize::prepare_outbound_messages(messages);
         let payload = ChatCompletionRequest {
             model: self.current_model(),
-            messages,
+            messages: &prepared,
             tools,
             stream: None,
             stream_options: None,
@@ -290,9 +291,10 @@ impl LlmClient for OpenAiClient {
         chunks: mpsc::UnboundedSender<StreamChunk>,
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
+        let prepared = super::sanitize::prepare_outbound_messages(messages);
         let payload = ChatCompletionRequest {
             model: self.current_model(),
-            messages,
+            messages: &prepared,
             tools,
             stream: Some(true),
             stream_options: Some(StreamOptions {

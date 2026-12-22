@@ -1,4 +1,4 @@
-use crate::tui::state::{App, MouseClick};
+use crate::state::{App, MouseClick};
 
 pub(super) fn classify_click(app: &mut App, col: u16, row: u16) -> MouseClick {
     let now = std::time::Instant::now();

@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
-use crate::tui::state::{App, VimMode};
+use crate::state::{App, VimMode};
 
 fn logical_line_start(input: &str, cursor: usize) -> usize {
     let chars: Vec<char> = input.chars().collect();

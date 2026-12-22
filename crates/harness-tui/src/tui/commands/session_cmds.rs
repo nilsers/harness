@@ -1,16 +1,13 @@
 //! Slash commands for session management and input history.
 
 use super::super::events::{load_selected_session, ActiveTask};
-use std::sync::Arc;
-use tokio::sync::Mutex;
 
-use harness_core::agent::Agent;
-use harness_core::llm::LlmClient;
+use harness_core::agent::AgentHandle;
 use harness_core::session::{Session, TranscriptItem};
 use harness_core::tasks::{TaskList, TaskStore};
 
 use super::super::clipboard::CopyTarget;
-use super::super::state::{App, SessionSelection, ToastLevel};
+use crate::state::{App, SessionSelection, ToastLevel};
 
 pub(super) fn sessions_cmd(app: &mut App) {
     app.toggle_session_sidebar();
@@ -25,9 +22,9 @@ pub(super) fn copy_cmd(app: &mut App, rest: &str) {
     app.copy_output(target);
 }
 
-pub(super) async fn resume_cmd<C: LlmClient + 'static>(
+pub(super) async fn resume_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -65,9 +62,9 @@ pub(super) async fn resume_cmd<C: LlmClient + 'static>(
     load_selected_session(app, rest, agent).await;
 }
 
-pub(super) async fn new_cmd<C: LlmClient + 'static>(
+pub(super) async fn new_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) {
     if active_task.is_some() {
@@ -75,11 +72,10 @@ pub(super) async fn new_cmd<C: LlmClient + 'static>(
         return;
     }
     app.session = Session::new(app.model.clone(), app.workdir.clone());
-    {
-        let mut guard = agent.lock().await;
-        guard.clear_history();
-        guard.bind_task_session(app.session.id.clone(), TaskStore::global().ok());
-    }
+    agent.clear_history().await;
+    agent
+        .bind_task_session(app.session.id.clone(), TaskStore::global().ok())
+        .await;
     app.tasks = TaskList::default();
     app.show_tasks_drawer = false;
     app.tasks_bar_area = None;
@@ -103,9 +99,9 @@ pub(super) async fn new_cmd<C: LlmClient + 'static>(
     )));
 }
 
-pub(super) async fn rename_cmd<C: LlmClient + 'static>(
+pub(super) async fn rename_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -119,7 +115,7 @@ pub(super) async fn rename_cmd<C: LlmClient + 'static>(
     app.session.set_manual_title(rest.to_string());
     app.session_dirty = true;
     if active_task.is_none() {
-        let snapshot = agent.lock().await.messages().to_vec();
+        let snapshot = agent.snapshot().messages;
         app.persist_session(snapshot);
     }
     app.push_transcript(TranscriptItem::System(format!(
@@ -129,20 +125,17 @@ pub(super) async fn rename_cmd<C: LlmClient + 'static>(
     app.scroll_to_bottom();
 }
 
-pub(super) async fn clear_cmd<C: LlmClient + 'static>(
+pub(super) async fn clear_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) {
     if active_task.is_some() {
         app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
         return;
     }
-    {
-        let mut guard = agent.lock().await;
-        guard.clear_tasks();
-        guard.clear_history();
-    }
+    agent.clear_tasks().await;
+    agent.clear_history().await;
     app.tasks = TaskList::default();
     app.show_tasks_drawer = false;
     app.tasks_bar_area = None;

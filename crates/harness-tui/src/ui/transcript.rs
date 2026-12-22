@@ -4,9 +4,9 @@ use ratatui::text::Span;
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::state::url::{find_urls, split_gutter, UrlHit};
+use crate::state::{AgentStatus, App, ScrollState};
 use crate::theme::Palette;
-use crate::tui::state::url::{find_urls, split_gutter, UrlHit};
-use crate::tui::{AgentStatus, App, ScrollState};
 
 use super::badge_style;
 use super::cache::{

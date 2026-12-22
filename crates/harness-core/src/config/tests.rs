@@ -90,6 +90,8 @@ fn no_agents_md_flag_disables_reading() {
         mlx: false,
         mcp_config: None,
         mcp_servers: None,
+        eager_mcp: false,
+        consolidate_tools: false,
         api_key: None,
         base_url: Some("http://localhost:8080/v1".to_string()),
         model: Some("test-model".to_string()),
@@ -560,4 +562,17 @@ fn parses_code_target_helpers() {
     assert_eq!(parse_locate_target("MyStruct"), None);
     assert_eq!(parse_locate_target("src/lib.rs:0"), None);
     assert_eq!(parse_locate_target("src/lib.rs:x"), None);
+}
+
+#[test]
+fn build_default_prompt_omits_code_navigation_in_minimal_mode() {
+    let dir = unique_tmp("code_nav_prompt");
+    std::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+
+    let prompt = crate::config::prompt::build_default_prompt(&dir, false, None, false, None);
+    assert!(prompt.contains("# Code Navigation"));
+    let minimal = crate::config::prompt::build_default_prompt(&dir, false, None, true, None);
+    assert!(!minimal.contains("# Code Navigation"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

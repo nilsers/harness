@@ -1,19 +1,18 @@
 //! Misc slash commands: help, debug, icons, auto-approve, jobs, quit.
 
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::markdown::IconMode;
-use harness_core::agent::{Agent, AgentEvent};
+use harness_core::agent::{AgentEvent, AgentHandle};
 use harness_core::debug_log;
-use harness_core::llm::LlmClient;
 use harness_core::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
 use harness_core::session::TranscriptItem;
 use harness_core::tasks::{TaskList, TaskStore};
 
 use super::super::events::{attach_from_clipboard, attach_image_from_path, ActiveTask};
-use super::super::state::{App, PendingMcpAuth, ToastLevel};
 use super::SLASH_COMMANDS;
+use crate::state::{App, PendingMcpAuth, ToastLevel};
 
 pub(super) fn help_cmd(app: &mut App) {
     let mut lines = vec!["Commands:".to_string()];
@@ -33,9 +32,9 @@ pub(super) fn help_cmd(app: &mut App) {
     app.scroll_to_bottom();
 }
 
-pub(super) async fn tasks_cmd<C: LlmClient + 'static>(
+pub(super) async fn tasks_cmd(
     app: &mut App,
-    agent: &Arc<Mutex<Agent<C>>>,
+    agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
 ) {
@@ -88,7 +87,7 @@ pub(super) async fn tasks_cmd<C: LlmClient + 'static>(
                 app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return;
             }
-            agent.lock().await.clear_tasks();
+            agent.clear_tasks().await;
             app.tasks = TaskList::default();
             app.show_tasks_drawer = false;
             app.tasks_bar_area = None;
@@ -112,13 +111,15 @@ pub(super) async fn tasks_cmd<C: LlmClient + 'static>(
                     return;
                 }
             }
-            let mut guard = agent.lock().await;
-            guard.set_tasks_enabled(enabled);
-            app.tasks_enabled = enabled;
-            app.system_prompt_text = guard.system_prompt_text().to_string();
-            app.system_prompt_tokens = guard.system_prompt_tokens();
-            app.context_tokens = guard.context_tokens();
-            app.tasks = guard.tasks().clone();
+            if let Some((sys_text, sys_tokens, ctx_tokens, tasks)) =
+                agent.set_tasks_enabled(enabled).await
+            {
+                app.tasks_enabled = enabled;
+                app.system_prompt_text = sys_text;
+                app.system_prompt_tokens = sys_tokens;
+                app.context_tokens = ctx_tokens;
+                app.tasks = tasks;
+            }
             if !enabled {
                 app.show_tasks_drawer = false;
                 app.tasks_bar_area = None;
@@ -547,7 +548,7 @@ pub(super) fn vim_cmd(app: &mut App, rest: &str) {
         }
     };
     app.vim_mode = if enabled {
-        Some(crate::tui::state::VimMode::Insert)
+        Some(crate::state::VimMode::Insert)
     } else {
         None
     };
@@ -655,14 +656,14 @@ pub(super) fn yolo_cmd(app: &mut App, rest: &str) {
     };
     if enable {
         app.mode = harness_core::agent::ExecutionMode::Yolo;
-        app.shared_mode.set(app.mode);
+        app.sync_mode();
         let msg = "Mode: YOLO (no guardrails — all commands execute automatically)";
         app.push_transcript(TranscriptItem::System(msg.to_string()));
         app.scroll_to_bottom();
         app.show_toast(msg, ToastLevel::Warning);
     } else {
         app.mode = harness_core::agent::ExecutionMode::Auto;
-        app.shared_mode.set(app.mode);
+        app.sync_mode();
         let msg = "Mode: AUTO (guardrails active — high-risk commands prompt)";
         app.push_transcript(TranscriptItem::System(msg.to_string()));
         app.scroll_to_bottom();

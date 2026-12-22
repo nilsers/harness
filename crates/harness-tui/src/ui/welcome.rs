@@ -4,8 +4,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::state::App;
 use crate::theme::Palette;
-use crate::tui::App;
 use harness_core::agent::ExecutionMode;
 
 use super::format::truncate_preview;
