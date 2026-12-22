@@ -112,6 +112,22 @@ pub enum McpServerStatus {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum McpHttpAuthKind {
+    StaticHeader,
+    OAuth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum McpTransportInfo {
+    Stdio { command: String, args: Vec<String> },
+    Http { url: String, auth: McpHttpAuthKind },
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ServerHealth {
     Up,

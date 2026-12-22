@@ -1,6 +1,7 @@
 pub mod client;
 pub mod config;
 pub mod http;
+pub mod inventory;
 pub mod oauth;
 mod stdio;
 #[cfg(test)]
@@ -18,13 +19,18 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::tool::{BASH_TOOL_NAME, PYTHON_TOOL_NAME};
 use client::McpServer;
-use config::{load_mcp_configs, McpServerConfig};
+use config::{load_mcp_configs_with_skipped, McpServerConfig};
 use oauth::{CredentialStore, TrustStore};
 use types::McpServerStatus;
 
+pub use config::{ConfigSource, McpSkipReason, SkippedMcpServer};
+pub use inventory::{
+    format_mcp_inventory, McpInventory, McpListFormatOptions, McpPromptSummary, McpResourceSummary,
+    McpServerDetail, McpServerStateKind, McpToolSummary,
+};
 pub use types::{
-    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpImageContent, McpPrompt,
-    McpResource, McpToolCallResult as ToolCallResult,
+    ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpHttpAuthKind, McpImageContent,
+    McpPrompt, McpResource, McpToolCallResult as ToolCallResult, McpTransportInfo,
 };
 
 pub const MAX_OPENAI_TOOL_NAME_LEN: usize = 64;
@@ -78,6 +84,8 @@ struct ToolIndex {
 
 pub struct McpManager {
     servers: Vec<Arc<McpServer>>,
+    skipped: Vec<SkippedMcpServer>,
+    env_filter: Option<String>,
     index: RwLock<ToolIndex>,
 }
 
@@ -105,8 +113,19 @@ impl McpManager {
         cred_store: Arc<CredentialStore>,
         trust_store: Arc<TrustStore>,
     ) -> Result<Self> {
-        let configs = load_mcp_configs(workdir, override_path, env_filter)?;
-        Ok(Self::from_configs_with_stores(configs, cred_store, trust_store).await)
+        let (configs, skipped) = load_mcp_configs_with_skipped(workdir, override_path, env_filter)?;
+        let normalized_filter = env_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Ok(Self::from_configs_with_stores_and_skipped(
+            configs,
+            skipped,
+            normalized_filter,
+            cred_store,
+            trust_store,
+        )
+        .await)
     }
 
     #[cfg(test)]
@@ -126,18 +145,40 @@ impl McpManager {
         cred_store: Arc<CredentialStore>,
         trust_store: Arc<TrustStore>,
     ) -> Self {
+        Self::from_configs_with_stores_and_skipped(
+            configs,
+            Vec::new(),
+            None,
+            cred_store,
+            trust_store,
+        )
+        .await
+    }
+
+    async fn from_configs_with_stores_and_skipped(
+        configs: Vec<McpServerConfig>,
+        skipped: Vec<SkippedMcpServer>,
+        env_filter: Option<String>,
+        cred_store: Arc<CredentialStore>,
+        trust_store: Arc<TrustStore>,
+    ) -> Self {
         let mut servers = join_all(configs.into_iter().map(|cfg| {
             McpServer::start_with_trust(cfg, Arc::clone(&cred_store), Arc::clone(&trust_store))
         }))
         .await;
         servers.sort_by(|a, b| a.name().cmp(b.name()));
-        Self::from_started_servers(servers).await
+        let mut manager = Self::from_started_servers(servers).await;
+        manager.skipped = skipped;
+        manager.env_filter = env_filter;
+        manager
     }
 
     pub async fn from_started_servers(mut servers: Vec<Arc<McpServer>>) -> Self {
         servers.sort_by(|a, b| a.name().cmp(b.name()));
         let manager = Self {
             servers,
+            skipped: Vec::new(),
+            env_filter: None,
             index: RwLock::new(ToolIndex::default()),
         };
         manager.rebuild_index().await;
@@ -147,6 +188,8 @@ impl McpManager {
     pub fn empty() -> Self {
         Self {
             servers: Vec::new(),
+            skipped: Vec::new(),
+            env_filter: None,
             index: RwLock::new(ToolIndex::default()),
         }
     }
@@ -228,6 +271,14 @@ impl McpManager {
     pub async fn untrust_server(&self, server_name: &str) -> Result<bool> {
         let server = self.find_server(server_name)?;
         server.untrust().await
+    }
+
+    /// Reconnect a trusted server and refresh the tool index.
+    pub async fn reconnect_server(&self, server_name: &str) -> Result<usize> {
+        let server = self.find_server(server_name)?;
+        let count = server.reconnect_if_trusted().await?;
+        self.rebuild_index().await;
+        Ok(count)
     }
 
     fn find_server(&self, server_name: &str) -> Result<&Arc<McpServer>> {
@@ -475,6 +526,84 @@ impl McpManager {
             });
         }
         out
+    }
+
+    /// Return a rich, secret-redacted inventory of active and skipped MCP servers.
+    pub async fn inventory(&self) -> McpInventory {
+        let mut servers = Vec::with_capacity(self.servers.len());
+        for server in &self.servers {
+            let tools_raw = server.tools().await;
+            let resources_raw = server.resources().await;
+            let prompts_raw = server.prompts().await;
+            let raw_status = server.status_async().await;
+            let (state, status_detail) = match raw_status {
+                McpServerStatus::Up { .. } => (McpServerStateKind::Up, None),
+                McpServerStatus::NeedsSignIn { reason } => {
+                    (McpServerStateKind::NeedsSignIn, Some(reason))
+                }
+                McpServerStatus::AwaitingTrust { reason } => {
+                    (McpServerStateKind::AwaitingTrust, Some(reason))
+                }
+                McpServerStatus::Down { error } => (McpServerStateKind::Down, Some(error)),
+            };
+            let tools = tools_raw
+                .into_iter()
+                .map(|t| {
+                    let wire_name = self
+                        .index
+                        .read()
+                        .ok()
+                        .and_then(|g| {
+                            g.server_wire_tools
+                                .get(&(server.name().to_string(), t.name.clone()))
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| t.name.clone());
+                    McpToolSummary {
+                        name: t.name,
+                        wire_name,
+                        description: t.description,
+                    }
+                })
+                .collect();
+            let resources = resources_raw
+                .into_iter()
+                .map(|r| McpResourceSummary {
+                    uri: r.uri,
+                    name: r.name,
+                    description: r.description,
+                    mime_type: r.mime_type,
+                })
+                .collect();
+            let prompts = prompts_raw
+                .into_iter()
+                .map(|p| McpPromptSummary {
+                    name: p.name,
+                    description: p.description,
+                    arguments: inventory::prompt_argument_names(&p.arguments),
+                })
+                .collect();
+            servers.push(McpServerDetail {
+                name: server.name().to_string(),
+                state,
+                status_detail,
+                source: server.source(),
+                transport: server.transport_info(),
+                timeout_secs: server.timeout_secs(),
+                requires_approval: server.requires_approval(),
+                read_only: server.read_only(),
+                protocol_version: server.protocol_version(),
+                tools,
+                resources,
+                prompts,
+                stderr_tail: server.stderr_tail_lines(),
+            });
+        }
+        McpInventory {
+            servers,
+            skipped: self.skipped.clone(),
+            env_filter: self.env_filter.clone(),
+        }
     }
 
     pub async fn shutdown(&self) {

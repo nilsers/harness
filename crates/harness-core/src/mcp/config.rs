@@ -31,6 +31,49 @@ impl ConfigSource {
     pub fn trusted_by_default(self) -> bool {
         matches!(self, ConfigSource::Global)
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConfigSource::Global => "global",
+            ConfigSource::Project => "project",
+            ConfigSource::Override => "override",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum McpSkipReason {
+    Disabled,
+    EnvFiltered,
+}
+
+impl McpSkipReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::EnvFiltered => "filtered",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct SkippedMcpServer {
+    pub name: String,
+    pub source: ConfigSource,
+    pub reason: McpSkipReason,
+}
+
+impl SkippedMcpServer {
+    pub fn new(name: impl Into<String>, source: ConfigSource, reason: McpSkipReason) -> Self {
+        Self {
+            name: name.into(),
+            source,
+            reason,
+        }
+    }
 }
 
 /// Stable fingerprint of a server entry (name, source, transport settings).
@@ -238,11 +281,19 @@ pub fn load_mcp_configs(
     override_path: Option<&Path>,
     env_filter: Option<&str>,
 ) -> Result<Vec<McpServerConfig>> {
+    load_mcp_configs_with_skipped(workdir, override_path, env_filter).map(|(c, _)| c)
+}
+
+pub fn load_mcp_configs_with_skipped(
+    workdir: &Path,
+    override_path: Option<&Path>,
+    env_filter: Option<&str>,
+) -> Result<(Vec<McpServerConfig>, Vec<SkippedMcpServer>)> {
     let home =
         home_dir().ok_or_else(|| anyhow::anyhow!("HOME is not set; cannot locate MCP config"))?;
     let global = home.join(MCP_CONFIG_FILE);
     let project = workdir.join(MCP_CONFIG_FILE);
-    load_mcp_configs_from_paths(
+    load_mcp_configs_from_paths_with_skipped(
         Some(workdir),
         Some(global.as_path()),
         Some(project.as_path()),
@@ -258,21 +309,60 @@ pub fn load_mcp_configs_from_paths(
     override_path: Option<&Path>,
     env_filter: Option<&str>,
 ) -> Result<Vec<McpServerConfig>> {
+    load_mcp_configs_from_paths_with_skipped(
+        workdir,
+        global_path,
+        project_path,
+        override_path,
+        env_filter,
+    )
+    .map(|(c, _)| c)
+}
+
+pub fn load_mcp_configs_from_paths_with_skipped(
+    workdir: Option<&Path>,
+    global_path: Option<&Path>,
+    project_path: Option<&Path>,
+    override_path: Option<&Path>,
+    env_filter: Option<&str>,
+) -> Result<(Vec<McpServerConfig>, Vec<SkippedMcpServer>)> {
     let mut merged: BTreeMap<String, McpServerConfig> = BTreeMap::new();
+    let mut disabled: BTreeMap<String, ConfigSource> = BTreeMap::new();
 
     if let Some(global) = global_path {
         if global.is_file() {
-            load_file_into(global, ConfigSource::Global, workdir, false, &mut merged)?;
+            load_file_into_with_disabled(
+                global,
+                ConfigSource::Global,
+                workdir,
+                false,
+                &mut merged,
+                &mut disabled,
+            )?;
         }
     }
     if let Some(project) = project_path {
         if project.is_file() {
-            load_file_into(project, ConfigSource::Project, workdir, false, &mut merged)?;
+            load_file_into_with_disabled(
+                project,
+                ConfigSource::Project,
+                workdir,
+                false,
+                &mut merged,
+                &mut disabled,
+            )?;
         }
     }
     if let Some(extra) = override_path {
-        load_file_into(extra, ConfigSource::Override, workdir, true, &mut merged)
-            .with_context(|| format!("failed to load MCP config {}", extra.display()))?;
+        load_file_into_with_disabled(
+            extra,
+            ConfigSource::Override,
+            workdir,
+            true,
+            &mut merged,
+            &mut disabled,
+        )
+        .with_context(|| format!("failed to load MCP config {}", extra.display()))?;
     }
 
     let only: Option<Vec<String>> = env_filter
@@ -284,19 +374,52 @@ pub fn load_mcp_configs_from_paths(
         })
         .filter(|v: &Vec<String>| !v.is_empty());
 
-    let mut configs: Vec<McpServerConfig> = merged.into_values().collect();
-    if let Some(only) = only {
-        configs.retain(|c| only.iter().any(|name| name == &c.name));
+    let mut skipped: Vec<SkippedMcpServer> = disabled
+        .into_iter()
+        .map(|(name, source)| SkippedMcpServer {
+            name,
+            source,
+            reason: McpSkipReason::Disabled,
+        })
+        .collect();
+
+    let mut configs: Vec<McpServerConfig> = Vec::with_capacity(merged.len());
+    for cfg in merged.into_values() {
+        if let Some(ref only) = only {
+            if !only.iter().any(|name| name == &cfg.name) {
+                skipped.push(SkippedMcpServer {
+                    name: cfg.name,
+                    source: cfg.source,
+                    reason: McpSkipReason::EnvFiltered,
+                });
+                continue;
+            }
+        }
+        configs.push(cfg);
     }
-    Ok(configs)
+    skipped.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((configs, skipped))
 }
 
+#[cfg(test)]
 fn load_file_into(
     path: &Path,
     source: ConfigSource,
     workdir: Option<&Path>,
     require_exists: bool,
     out: &mut BTreeMap<String, McpServerConfig>,
+) -> Result<()> {
+    let mut disabled = BTreeMap::new();
+    load_file_into_with_disabled(path, source, workdir, require_exists, out, &mut disabled)
+}
+
+fn load_file_into_with_disabled(
+    path: &Path,
+    source: ConfigSource,
+    workdir: Option<&Path>,
+    require_exists: bool,
+    out: &mut BTreeMap<String, McpServerConfig>,
+    disabled: &mut BTreeMap<String, ConfigSource>,
 ) -> Result<()> {
     if !path.is_file() {
         if require_exists {
@@ -312,8 +435,10 @@ fn load_file_into(
     for (name, entry) in parsed.mcp_servers {
         if entry.disabled {
             out.remove(&name);
+            disabled.insert(name, source);
             continue;
         }
+        disabled.remove(&name);
         let has_cmd = entry
             .command
             .as_deref()
@@ -635,6 +760,66 @@ mod tests {
         let mut merged = BTreeMap::new();
         load_file_into(&path, ConfigSource::Project, None, true, &mut merged).unwrap();
         assert!(merged.contains_key("srv"));
+    }
+
+    #[test]
+    fn load_with_skipped_reports_disabled_and_env_filtered_entries() {
+        let dir = tempfile_dir("mcp_config_skipped");
+        let global = dir.join("global.json");
+        let project = dir.join("project.json");
+        if let Err(err) = std::fs::write(
+            &global,
+            r#"{"mcpServers": {
+                "alpha": {"command": "echo"},
+                "beta": {"command": "echo"},
+                "off_global": {"command": "echo", "disabled": true}
+            }}"#,
+        ) {
+            panic!("write global: {err}");
+        }
+        if let Err(err) = std::fs::write(
+            &project,
+            r#"{"mcpServers": {
+                "beta": {"disabled": true},
+                "gamma": {"command": "echo"}
+            }}"#,
+        ) {
+            panic!("write project: {err}");
+        }
+
+        let (configs, skipped) = match load_mcp_configs_from_paths_with_skipped(
+            Some(&dir),
+            Some(&global),
+            Some(&project),
+            None,
+            Some("alpha"),
+        ) {
+            Ok(res) => res,
+            Err(err) => panic!("load configs: {err}"),
+        };
+
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].name, "alpha");
+        assert_eq!(
+            skipped,
+            vec![
+                SkippedMcpServer {
+                    name: "beta".to_string(),
+                    source: ConfigSource::Project,
+                    reason: McpSkipReason::Disabled,
+                },
+                SkippedMcpServer {
+                    name: "gamma".to_string(),
+                    source: ConfigSource::Project,
+                    reason: McpSkipReason::EnvFiltered,
+                },
+                SkippedMcpServer {
+                    name: "off_global".to_string(),
+                    source: ConfigSource::Global,
+                    reason: McpSkipReason::Disabled,
+                },
+            ]
+        );
     }
 
     fn tempfile_dir(name: &str) -> PathBuf {

@@ -305,6 +305,27 @@ fn parses_mcp_trust_and_untrust_subcommands() {
 }
 
 #[test]
+fn parses_mcp_list_flags_and_server_filter() {
+    let list_cfg =
+        Config::parse_from(["harness", "mcp", "list", "playwright", "--tools", "--json"]);
+    match list_cfg.command {
+        Some(SubCommand::Mcp(McpArgs {
+            command:
+                Some(McpCommands::List {
+                    server,
+                    tools,
+                    json,
+                }),
+        })) => {
+            assert_eq!(server.as_deref(), Some("playwright"));
+            assert!(tools);
+            assert!(json);
+        }
+        other => panic!("Expected Mcp List subcommand, got {other:?}"),
+    }
+}
+
+#[test]
 fn parses_no_agents_md_cli_flag() {
     let default_cfg = Config::parse_from(["harness"]);
     assert!(default_cfg.agents_md);

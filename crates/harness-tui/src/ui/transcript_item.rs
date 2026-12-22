@@ -503,6 +503,8 @@ pub(super) fn append_transcript_item(
                     || l.starts_with("+++ ")
                     || l.starts_with("--- ")
             });
+            let looks_like_mcp_list =
+                text.starts_with("MCP servers (") || text.starts_with("MCP server: ");
             for (idx, l) in text.lines().enumerate() {
                 let prefix = if idx == 0 { "⚡ " } else { "   " };
                 if looks_like_diff
@@ -515,6 +517,8 @@ pub(super) fn append_transcript_item(
                         Span::styled(prefix, muted_style()),
                         highlight_diff_line(l, palette),
                     ]));
+                } else if looks_like_mcp_list {
+                    lines.push(highlight_mcp_list_line(prefix, idx, l, palette));
                 } else {
                     lines.push(Line::from(Span::styled(
                         format!("{prefix}{l}"),
@@ -867,6 +871,100 @@ fn summarize_mcp_args(raw_json: &str) -> String {
         parts.push(rendered);
     }
     parts.join(", ")
+}
+
+fn highlight_mcp_list_line(
+    prefix: &str,
+    idx: usize,
+    line: &str,
+    palette: &Palette,
+) -> Line<'static> {
+    let prefix_span = Span::styled(prefix.to_string(), muted_style());
+    if idx == 0 && (line.starts_with("MCP servers (") || line.starts_with("MCP server: ")) {
+        return highlight_mcp_status_spans(prefix_span, line, palette, true);
+    }
+
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("Error:") {
+        return Line::from(vec![
+            prefix_span,
+            Span::styled(line.to_string(), Style::default().fg(palette.red)),
+        ]);
+    }
+    if trimmed.starts_with("Action:") {
+        return Line::from(vec![
+            prefix_span,
+            Span::styled(line.to_string(), Style::default().fg(palette.yellow)),
+        ]);
+    }
+    if trimmed.starts_with("Tip:") || trimmed.starts_with("Active sign-in:") {
+        return Line::from(vec![
+            prefix_span,
+            Span::styled(line.to_string(), Style::default().fg(palette.cyan)),
+        ]);
+    }
+    if trimmed.starts_with("Tools (")
+        || trimmed.starts_with("Resources (")
+        || trimmed.starts_with("Prompts (")
+        || trimmed == "Recent stderr:"
+    {
+        return Line::from(vec![
+            prefix_span,
+            Span::styled(
+                line.to_string(),
+                Style::default()
+                    .fg(palette.cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]);
+    }
+
+    highlight_mcp_status_spans(prefix_span, line, palette, false)
+}
+
+fn highlight_mcp_status_spans(
+    prefix_span: Span<'static>,
+    line: &str,
+    palette: &Palette,
+    bold_base: bool,
+) -> Line<'static> {
+    let badges = [
+        ("[up]", palette.green),
+        ("[needs sign-in]", palette.yellow),
+        ("[awaiting trust]", palette.yellow),
+        ("[down]", palette.red),
+    ];
+    let base_style = if bold_base {
+        Style::default()
+            .fg(palette.cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        muted_style()
+    };
+    for (tag, color) in badges {
+        if let Some(pos) = line.find(tag) {
+            let (before, rest) = line.split_at(pos);
+            let after = &rest[tag.len()..];
+            let head_style = if bold_base {
+                base_style
+            } else {
+                Style::default().add_modifier(Modifier::BOLD)
+            };
+            return Line::from(vec![
+                prefix_span,
+                Span::styled(before.to_string(), head_style),
+                Span::styled(
+                    tag.to_string(),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(after.to_string(), muted_style()),
+            ]);
+        }
+    }
+    Line::from(vec![
+        prefix_span,
+        Span::styled(line.to_string(), base_style),
+    ])
 }
 
 fn strip_leading_cd(cmd: &str) -> &str {

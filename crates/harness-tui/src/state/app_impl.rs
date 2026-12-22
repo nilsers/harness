@@ -152,6 +152,7 @@ impl App {
             should_quit: false,
             upgrade_pending: false,
             skill_selection: None,
+            mcp_selection: None,
             upgrade_selection: None,
             upgrade_rx: None,
             model_list_rx: None,
@@ -257,10 +258,10 @@ impl App {
         }
     }
 
-    pub async fn mcp_reports(&self) -> Vec<harness_core::mcp::McpServerReport> {
+    pub async fn mcp_inventory(&self) -> harness_core::mcp::McpInventory {
         match &self.mcp {
-            Some(mgr) => mgr.server_details().await,
-            None => Vec::new(),
+            Some(mgr) => mgr.inventory().await,
+            None => harness_core::mcp::McpInventory::empty(),
         }
     }
 
@@ -405,6 +406,7 @@ impl App {
             || self.session_selection.is_some()
             || self.upgrade_selection.is_some()
             || self.skill_selection.is_some()
+            || self.mcp_selection.is_some()
     }
 
     pub(crate) fn rect_contains(r: Rect, col: u16, row: u16) -> bool {

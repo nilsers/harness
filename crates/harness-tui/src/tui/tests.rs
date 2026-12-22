@@ -2170,3 +2170,111 @@ fn renders_code_index_finished_toast_cleanly() {
         "toast not rendered:\n{rendered}"
     );
 }
+
+#[tokio::test]
+async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::mpsc;
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
+    let mut active_task = None;
+
+    // `/mcp` opens interactive modal even with no servers configured
+    super::commands::handle_slash_command(&mut app, "/mcp", &agent, &tx, &mut active_task).await;
+    assert!(app.mcp_selection.is_some());
+    assert!(app.has_blocking_modal());
+
+    // Populate modal with sample inventory to test filtering, detail view, and Esc close
+    if let Some(ref mut sel) = app.mcp_selection {
+        let mut alpha = harness_core::mcp::McpServerDetail::new(
+            "alpha",
+            harness_core::mcp::McpServerStateKind::Up,
+            harness_core::mcp::ConfigSource::Global,
+            harness_core::mcp::McpTransportInfo::Stdio {
+                command: "echo".to_string(),
+                args: Vec::new(),
+            },
+        );
+        alpha.protocol_version = Some("2025-03-26".to_string());
+        let mut beta = harness_core::mcp::McpServerDetail::new(
+            "beta",
+            harness_core::mcp::McpServerStateKind::Down,
+            harness_core::mcp::ConfigSource::Project,
+            harness_core::mcp::McpTransportInfo::Stdio {
+                command: "false".to_string(),
+                args: Vec::new(),
+            },
+        );
+        beta.status_detail = Some("boom".to_string());
+        sel.inventory.servers.push(alpha);
+        sel.inventory.servers.push(beta);
+    }
+
+    // `j` moves to beta, `Enter` opens Detail view, `Esc` returns to List, `Esc` closes modal
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(
+        app.mcp_selection.as_ref().map(|s| s.selected_index),
+        Some(1)
+    );
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(matches!(
+        app.mcp_selection.as_ref().map(|s| s.view),
+        Some(crate::state::McpModalView::Detail { .. })
+    ));
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(matches!(
+        app.mcp_selection.as_ref().map(|s| s.view),
+        Some(crate::state::McpModalView::List)
+    ));
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.mcp_selection.is_none());
+
+    // `/mcp list` pushes summary to transcript
+    super::commands::handle_slash_command(&mut app, "/mcp list", &agent, &tx, &mut active_task)
+        .await;
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::System(s) if s.contains("No MCP servers configured")
+    )));
+}

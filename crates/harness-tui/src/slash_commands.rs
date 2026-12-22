@@ -123,8 +123,8 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         name: "/mcp",
-        args: "[list | login|logout|trust|untrust <name> | callback <url> | cancel]",
-        description: "List MCP servers, sign in/out, or manage trust",
+        args: "[list [<name>|--tools] | inspect|login|logout|trust|untrust|reconnect <name> | callback <url> | cancel]",
+        description: "Browse MCP servers, inspect tools, sign in/out, or manage trust",
         takes_args: true,
     },
     SlashCommandSpec {

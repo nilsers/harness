@@ -8,8 +8,9 @@ use harness_core::agent::{AgentEvent, AgentHandle};
 
 use super::super::commands::apply_model_switch_to_app;
 use super::pickers::{
-    apply_session_picker_action, handle_effort_picker_key, handle_model_picker_key,
-    handle_session_picker_key, handle_skill_picker_key, SkillPickerAction,
+    apply_session_picker_action, handle_effort_picker_key, handle_mcp_picker_key,
+    handle_model_picker_key, handle_session_picker_key, handle_skill_picker_key, McpPickerAction,
+    SkillPickerAction,
 };
 use crate::state::{App, ToastLevel};
 
@@ -17,7 +18,7 @@ pub(super) async fn handle_picker_keys(
     app: &mut App,
     key: KeyEvent,
     agent: &AgentHandle,
-    _event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) -> bool {
     if app.effort_selection.is_some() {
@@ -95,5 +96,135 @@ pub(super) async fn handle_picker_keys(
         }
         return true;
     }
+
+    if app.mcp_selection.is_some() {
+        let action = handle_mcp_picker_key(&mut app.mcp_selection, key);
+        apply_mcp_picker_action(app, action, event_tx).await;
+        return true;
+    }
     false
+}
+
+async fn apply_mcp_picker_action(
+    app: &mut App,
+    action: McpPickerAction,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+) {
+    match action {
+        McpPickerAction::None => {}
+        McpPickerAction::Refresh => {
+            refresh_mcp_modal(app).await;
+            let count = app
+                .mcp_selection
+                .as_ref()
+                .map(|s| s.inventory.servers.len())
+                .unwrap_or(0);
+            app.show_toast(format!("Refreshed {count} MCP server(s)"), ToastLevel::Info);
+        }
+        McpPickerAction::LoginToggle(name) => {
+            let server_info = app
+                .mcp_selection
+                .as_ref()
+                .and_then(|s| s.inventory.find_server(&name))
+                .map(|d| (d.state, d.transport.clone()));
+            let Some((state, transport)) = server_info else {
+                return;
+            };
+            let is_oauth = matches!(
+                transport,
+                harness_core::mcp::McpTransportInfo::Http {
+                    auth: harness_core::mcp::McpHttpAuthKind::OAuth,
+                    ..
+                }
+            );
+            if !is_oauth {
+                app.show_toast(
+                    format!("MCP '{name}' does not use OAuth"),
+                    ToastLevel::Warning,
+                );
+                return;
+            }
+            if state == harness_core::mcp::McpServerStateKind::Up {
+                let Some(mgr) = app.mcp.clone() else {
+                    return;
+                };
+                match mgr.logout_server(&name).await {
+                    Ok(true) => app.show_toast(format!("Signed out of '{name}'"), ToastLevel::Info),
+                    Ok(false) => app.show_toast(
+                        format!("No stored OAuth credentials for '{name}'"),
+                        ToastLevel::Info,
+                    ),
+                    Err(err) => app.show_toast(format!("{err:#}"), ToastLevel::Warning),
+                }
+                refresh_mcp_modal(app).await;
+            } else {
+                app.mcp_selection = None;
+                crate::tui::commands::misc_cmds::start_mcp_login(app, &name, true, event_tx);
+            }
+        }
+        McpPickerAction::TrustToggle(name) => {
+            let Some(mgr) = app.mcp.clone() else {
+                return;
+            };
+            let server_info = app
+                .mcp_selection
+                .as_ref()
+                .and_then(|s| s.inventory.find_server(&name))
+                .map(|d| (d.state, d.source));
+            let Some((state, source)) = server_info else {
+                return;
+            };
+            if source.trusted_by_default() {
+                app.show_toast(
+                    format!("'{name}' is in global config and already trusted"),
+                    ToastLevel::Info,
+                );
+                return;
+            }
+            if state == harness_core::mcp::McpServerStateKind::AwaitingTrust {
+                match mgr.trust_server(&name).await {
+                    Ok(tools) => app.show_toast(
+                        format!("Trusted '{name}' ({tools} tools)"),
+                        ToastLevel::Success,
+                    ),
+                    Err(err) => app.show_toast(format!("{err:#}"), ToastLevel::Warning),
+                }
+            } else {
+                match mgr.untrust_server(&name).await {
+                    Ok(true) => {
+                        app.show_toast(format!("Removed trust for '{name}'"), ToastLevel::Info)
+                    }
+                    Ok(false) => app.show_toast(
+                        format!("No trust record stored for '{name}'"),
+                        ToastLevel::Info,
+                    ),
+                    Err(err) => app.show_toast(format!("{err:#}"), ToastLevel::Warning),
+                }
+            }
+            refresh_mcp_modal(app).await;
+        }
+        McpPickerAction::Reconnect(name) => {
+            let Some(mgr) = app.mcp.clone() else {
+                return;
+            };
+            match mgr.reconnect_server(&name).await {
+                Ok(tools) => app.show_toast(
+                    format!("Reconnected '{name}' ({tools} tools)"),
+                    ToastLevel::Success,
+                ),
+                Err(err) => app.show_toast(format!("{err:#}"), ToastLevel::Warning),
+            }
+            refresh_mcp_modal(app).await;
+        }
+    }
+}
+
+async fn refresh_mcp_modal(app: &mut App) {
+    let inv = app.mcp_inventory().await;
+    let active_sign_in = app.pending_mcp_auth.as_ref().map(|p| p.server_name.clone());
+    if let Some(ref mut sel) = app.mcp_selection {
+        sel.inventory = inv;
+        sel.active_sign_in = active_sign_in;
+        sel.clamp_selection();
+    }
 }

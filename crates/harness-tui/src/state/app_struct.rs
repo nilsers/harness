@@ -13,7 +13,8 @@ use harness_core::prefs::PrefsStore;
 use harness_core::session::{Session, SessionStore, SessionSummary, TranscriptItem};
 
 use super::selection::{
-    EffortSelection, ModelSelection, SessionSelection, SkillSelection, UpgradeSelection,
+    EffortSelection, McpSelection, ModelSelection, SessionSelection, SkillSelection,
+    UpgradeSelection,
 };
 use super::url::UrlHit;
 use super::{
@@ -141,6 +142,7 @@ pub struct App {
     pub sidebar_item_rects: Vec<(Rect, usize)>,
     pub collapsible_header_rows: Vec<(u16, usize)>,
     pub skill_selection: Option<SkillSelection>,
+    pub mcp_selection: Option<McpSelection>,
     pub should_quit: bool,
     pub upgrade_pending: bool,
     pub upgrade_selection: Option<UpgradeSelection>,

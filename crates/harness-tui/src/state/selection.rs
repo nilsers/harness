@@ -1,4 +1,5 @@
 use harness_core::config::ReasoningEffort;
+use harness_core::mcp::{McpInventory, McpServerDetail};
 use harness_core::model_limits::ModelBudgets;
 use harness_core::session::SessionSummary;
 
@@ -244,6 +245,60 @@ impl SkillSelection {
 
     pub fn clamp_selection(&mut self) {
         let len = self.filtered_skills().len();
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpModalView {
+    List,
+    Detail { scroll: u16 },
+}
+
+pub struct McpSelection {
+    pub inventory: McpInventory,
+    pub active_sign_in: Option<String>,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub filter: FilterState,
+    pub view: McpModalView,
+}
+
+impl McpSelection {
+    pub fn new(inventory: McpInventory, active_sign_in: Option<String>) -> Self {
+        Self {
+            inventory,
+            active_sign_in,
+            selected_index: 0,
+            scroll_offset: 0,
+            filter: FilterState::default(),
+            view: McpModalView::List,
+        }
+    }
+
+    pub fn filtered_servers(&self) -> Vec<&McpServerDetail> {
+        let needle = self.filter.text.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.inventory.servers.iter().collect();
+        }
+        self.inventory
+            .servers
+            .iter()
+            .filter(|s| {
+                s.name.to_ascii_lowercase().contains(&needle)
+                    || s.state.label().contains(&needle)
+                    || s.source.as_str().contains(&needle)
+                    || s.transport_label().to_ascii_lowercase().contains(&needle)
+                    || s.tools.iter().any(|t| {
+                        t.name.to_ascii_lowercase().contains(&needle)
+                            || t.description.to_ascii_lowercase().contains(&needle)
+                    })
+            })
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_servers().len();
         clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
     }
 }

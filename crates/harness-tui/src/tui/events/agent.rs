@@ -260,6 +260,11 @@ Press Enter or 'u' in the popup to upgrade.",
             {
                 app.pending_mcp_auth = None;
             }
+            if let Some(ref mut sel) = app.mcp_selection {
+                if sel.active_sign_in.as_deref() == Some(name.as_str()) {
+                    sel.active_sign_in = None;
+                }
+            }
             match result {
                 Ok(tool_count) => {
                     let tool_word = if tool_count == 1 { "tool" } else { "tools" };

@@ -147,69 +147,10 @@ pub(super) async fn mcp_cmd(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
     let trimmed = rest.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("list") {
-        let reports = app.mcp_reports().await;
-        if reports.is_empty() {
-            app.push_transcript(TranscriptItem::System(
-                "No MCP servers configured. Add entries to ~/.harness/mcp.json or .harness/mcp.json."
-                    .to_string(),
-            ));
-            app.scroll_to_bottom();
-            return;
-        }
-        let mut lines = vec!["MCP servers:".to_string()];
-        let mut sign_in_count = 0usize;
-        let mut awaiting_trust = false;
-        for report in &reports {
-            if report.awaiting_trust {
-                awaiting_trust = true;
-            }
-            if report.needs_sign_in {
-                sign_in_count += 1;
-            }
-            let mut flags = Vec::new();
-            if report.requires_approval {
-                flags.push("requires-approval");
-            }
-            if report.read_only {
-                flags.push("read-only");
-            }
-            if report.awaiting_trust {
-                flags.push("awaiting-trust");
-            }
-            let flag_suffix = if flags.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", flags.join(", "))
-            };
-            lines.push(format!(
-                "  {} — {}{flag_suffix}",
-                report.name, report.status
-            ));
-            for tool in &report.tools {
-                lines.push(format!("    {tool}"));
-            }
-        }
-        if sign_in_count > 0 {
-            lines.push(
-                "  Tip: use `/mcp login <name>` (or `harness mcp login <name>`) to sign in."
-                    .to_string(),
-            );
-        }
-        if awaiting_trust {
-            lines.push(
-                "  Tip: use `/mcp trust <name>` to allow a project-scope server to launch."
-                    .to_string(),
-            );
-        }
-        if let Some(ref pending) = app.pending_mcp_auth {
-            lines.push(format!(
-                "  Active sign-in: '{}' (paste redirect URL, `/mcp callback <url>`, or `/mcp cancel`)",
-                pending.server_name
-            ));
-        }
-        app.push_transcript(TranscriptItem::System(lines.join("\n")));
-        app.scroll_to_bottom();
+    if trimmed.is_empty() {
+        let inv = app.mcp_inventory().await;
+        let active_sign_in = app.pending_mcp_auth.as_ref().map(|p| p.server_name.clone());
+        app.mcp_selection = Some(crate::state::McpSelection::new(inv, active_sign_in));
         return;
     }
 
@@ -220,14 +161,55 @@ pub(super) async fn mcp_cmd(
     let sub_arg = sub_rest.trim();
 
     match sub_lower.as_str() {
-        "login" => {
-            let Some(ref mgr) = app.mcp.clone() else {
+        "list" => {
+            let mut show_tools = false;
+            let mut server_filter: Option<&str> = None;
+            for tok in sub_arg.split_whitespace() {
+                if tok == "--tools" {
+                    show_tools = true;
+                } else if server_filter.is_none() {
+                    server_filter = Some(tok);
+                }
+            }
+            let inv = app.mcp_inventory().await;
+            let mut output = harness_core::mcp::format_mcp_inventory(
+                &inv,
+                harness_core::mcp::McpListFormatOptions {
+                    cli_mode: false,
+                    show_tools,
+                    server_filter,
+                },
+            );
+            if let Some(ref pending) = app.pending_mcp_auth {
+                output.push_str(&format!(
+                    "\n  Active sign-in: '{}' (paste redirect URL, `/mcp callback <url>`, or `/mcp cancel`)",
+                    pending.server_name
+                ));
+            }
+            app.push_transcript(TranscriptItem::System(output));
+            app.scroll_to_bottom();
+        }
+        "inspect" | "show" => {
+            if sub_arg.is_empty() {
                 app.push_transcript(TranscriptItem::Error(
-                    "MCP manager is not initialized.".to_string(),
+                    "Usage: /mcp inspect <server-name>".to_string(),
                 ));
                 app.scroll_to_bottom();
                 return;
-            };
+            }
+            let inv = app.mcp_inventory().await;
+            let output = harness_core::mcp::format_mcp_inventory(
+                &inv,
+                harness_core::mcp::McpListFormatOptions {
+                    cli_mode: false,
+                    show_tools: true,
+                    server_filter: Some(sub_arg),
+                },
+            );
+            app.push_transcript(TranscriptItem::System(output));
+            app.scroll_to_bottom();
+        }
+        "login" => {
             let mut open_browser = true;
             let mut name_opt: Option<&str> = None;
             for tok in sub_arg.split_whitespace() {
@@ -244,56 +226,7 @@ pub(super) async fn mcp_cmd(
                 app.scroll_to_bottom();
                 return;
             };
-            if let Some(ref pending) = app.pending_mcp_auth {
-                app.push_transcript(TranscriptItem::Error(format!(
-                    "Already signing in to '{}'. Complete it or run `/mcp cancel` first.",
-                    pending.server_name
-                )));
-                app.scroll_to_bottom();
-                return;
-            }
-
-            let name_owned = server_name.to_string();
-            let (paste_tx, paste_rx) = oneshot::channel::<String>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-            let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
-
-            app.pending_mcp_auth = Some(PendingMcpAuth {
-                server_name: name_owned.clone(),
-                paste_tx: Some(paste_tx),
-                cancel_tx: Some(cancel_tx),
-            });
-            app.push_transcript(TranscriptItem::System(format!(
-                "Signing in to '{name_owned}'… open your browser (or paste the redirect URL here; `/mcp cancel` to abort)."
-            )));
-            app.scroll_to_bottom();
-
-            let progress_event_tx = event_tx.clone();
-            tokio::spawn(async move {
-                while let Some(msg) = progress_rx.recv().await {
-                    let _ = progress_event_tx.send(AgentEvent::Message(msg));
-                }
-            });
-
-            let mgr_clone = Arc::clone(mgr);
-            let done_tx = event_tx.clone();
-            tokio::spawn(async move {
-                let res = mgr_clone
-                    .login_server(
-                        &name_owned,
-                        open_browser,
-                        DEFAULT_CALLBACK_TIMEOUT,
-                        Some(progress_tx),
-                        Some(paste_rx),
-                        Some(cancel_rx),
-                    )
-                    .await
-                    .map_err(|e| format!("{e:#}"));
-                let _ = done_tx.send(AgentEvent::McpAuthFinished {
-                    name: name_owned,
-                    result: res,
-                });
-            });
+            start_mcp_login(app, server_name, open_browser, event_tx);
         }
         "logout" => {
             if sub_arg.is_empty() {
@@ -389,6 +322,35 @@ pub(super) async fn mcp_cmd(
             }
             app.scroll_to_bottom();
         }
+        "reconnect" => {
+            if sub_arg.is_empty() {
+                app.push_transcript(TranscriptItem::Error(
+                    "Usage: /mcp reconnect <server-name>".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            }
+            let Some(ref mgr) = app.mcp.clone() else {
+                app.push_transcript(TranscriptItem::Error(
+                    "MCP manager is not initialized.".to_string(),
+                ));
+                app.scroll_to_bottom();
+                return;
+            };
+            match mgr.reconnect_server(sub_arg).await {
+                Ok(tool_count) => {
+                    let msg = format!(
+                        "Reconnected MCP server '{sub_arg}' ({tool_count} tools available)."
+                    );
+                    app.push_transcript(TranscriptItem::System(msg.clone()));
+                    app.show_toast(msg, ToastLevel::Success);
+                }
+                Err(err) => {
+                    app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
+                }
+            }
+            app.scroll_to_bottom();
+        }
         "callback" => {
             if sub_arg.is_empty() {
                 app.push_transcript(TranscriptItem::Error(
@@ -437,12 +399,77 @@ pub(super) async fn mcp_cmd(
         }
         _ => {
             app.push_transcript(TranscriptItem::Error(
-                "Usage: /mcp [list | login <name> [--no-browser] | logout <name> | trust <name> | untrust <name> | callback <url> | cancel]"
+                "Usage: /mcp [list [<name>|--tools] | inspect <name> | login <name> [--no-browser] | logout <name> | trust <name> | untrust <name> | reconnect <name> | callback <url> | cancel]"
                     .to_string(),
             ));
             app.scroll_to_bottom();
         }
     }
+}
+
+pub(crate) fn start_mcp_login(
+    app: &mut App,
+    server_name: &str,
+    open_browser: bool,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+) {
+    let Some(ref mgr) = app.mcp.clone() else {
+        app.push_transcript(TranscriptItem::Error(
+            "MCP manager is not initialized.".to_string(),
+        ));
+        app.scroll_to_bottom();
+        return;
+    };
+    if let Some(ref pending) = app.pending_mcp_auth {
+        app.push_transcript(TranscriptItem::Error(format!(
+            "Already signing in to '{}'. Complete it or run `/mcp cancel` first.",
+            pending.server_name
+        )));
+        app.scroll_to_bottom();
+        return;
+    }
+
+    let name_owned = server_name.to_string();
+    let (paste_tx, paste_rx) = oneshot::channel::<String>();
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
+
+    app.pending_mcp_auth = Some(PendingMcpAuth {
+        server_name: name_owned.clone(),
+        paste_tx: Some(paste_tx),
+        cancel_tx: Some(cancel_tx),
+    });
+    app.push_transcript(TranscriptItem::System(format!(
+        "Signing in to '{name_owned}'… open your browser (or paste the redirect URL here; `/mcp cancel` to abort)."
+    )));
+    app.scroll_to_bottom();
+
+    let progress_event_tx = event_tx.clone();
+    tokio::spawn(async move {
+        while let Some(msg) = progress_rx.recv().await {
+            let _ = progress_event_tx.send(AgentEvent::Message(msg));
+        }
+    });
+
+    let mgr_clone = Arc::clone(mgr);
+    let done_tx = event_tx.clone();
+    tokio::spawn(async move {
+        let res = mgr_clone
+            .login_server(
+                &name_owned,
+                open_browser,
+                DEFAULT_CALLBACK_TIMEOUT,
+                Some(progress_tx),
+                Some(paste_rx),
+                Some(cancel_rx),
+            )
+            .await
+            .map_err(|e| format!("{e:#}"));
+        let _ = done_tx.send(AgentEvent::McpAuthFinished {
+            name: name_owned,
+            result: res,
+        });
+    });
 }
 
 pub(super) fn debug_cmd(app: &mut App, rest: &str) {

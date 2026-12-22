@@ -305,7 +305,16 @@ pub struct McpArgs {
 #[derive(Debug, Clone, Subcommand)]
 pub enum McpCommands {
     /// List configured MCP servers and their status
-    List,
+    List {
+        /// Optional server name to inspect in detail
+        server: Option<String>,
+        /// Show tools, resources, prompts, and recent stderr for all servers
+        #[arg(long, default_value_t = false)]
+        tools: bool,
+        /// Emit machine-readable JSON inventory
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     /// Sign in to an HTTP OAuth MCP server
     Login {
         /// Server name defined in mcp.json

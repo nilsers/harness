@@ -2163,6 +2163,38 @@ fn renders_overlays_at_extreme_terminal_sizes_without_panic() {
         if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
             panic!("draw help {w}x{h}");
         }
+
+        let mut app = App::new(
+            "gpt-4o".to_string(),
+            "/tmp/test".to_string(),
+            false,
+            ExecutionMode::Auto,
+            Theme::Ansi,
+        );
+        let mut inv = harness_core::mcp::McpInventory::empty();
+        inv.servers.push(harness_core::mcp::McpServerDetail::new(
+            "srv",
+            harness_core::mcp::McpServerStateKind::Down,
+            harness_core::mcp::ConfigSource::Project,
+            harness_core::mcp::McpTransportInfo::Stdio {
+                command: "false".to_string(),
+                args: Vec::new(),
+            },
+        ));
+        app.mcp_selection = Some(crate::state::McpSelection::new(inv, None));
+        let mut terminal = match make_terminal(w, h) {
+            Some(terminal) => terminal,
+            None => panic!("terminal {w}x{h}"),
+        };
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw mcp list {w}x{h}");
+        }
+        if let Some(ref mut sel) = app.mcp_selection {
+            sel.view = crate::state::McpModalView::Detail { scroll: 0 };
+        }
+        if draw_checked(&mut terminal, &mut app, &Palette::ansi()).is_err() {
+            panic!("draw mcp detail {w}x{h}");
+        }
     }
 }
 
@@ -2405,4 +2437,154 @@ fn renders_attachment_chip_bar_and_multimodal_transcript_badges() {
     assert!(rendered.contains("Check this layout"));
     assert!(rendered.contains("[image 1] shot.png"));
     assert!(rendered.contains("[image] shot.png"));
+}
+
+#[test]
+fn renders_mcp_selection_modal_list_and_detail() {
+    use crate::state::{McpModalView, McpSelection};
+    use harness_core::mcp::{
+        ConfigSource, McpHttpAuthKind, McpInventory, McpPromptSummary, McpResourceSummary,
+        McpServerDetail, McpServerStateKind, McpSkipReason, McpToolSummary, McpTransportInfo,
+        SkippedMcpServer,
+    };
+
+    let mut playwright = McpServerDetail::new(
+        "playwright",
+        McpServerStateKind::Up,
+        ConfigSource::Global,
+        McpTransportInfo::Stdio {
+            command: "npx".to_string(),
+            args: vec!["@playwright/mcp".to_string()],
+        },
+    );
+    playwright.read_only = true;
+    playwright.protocol_version = Some("2025-03-26".to_string());
+    playwright.tools = vec![McpToolSummary::new(
+        "snap",
+        "mcp_playwright_snap",
+        "Capture 日本語 snapshot",
+    )];
+    playwright.resources = vec![McpResourceSummary::new(
+        "console://logs",
+        "logs",
+        "Console logs",
+        "text/plain",
+    )];
+    playwright.prompts = vec![McpPromptSummary::new(
+        "debug",
+        "Debug page",
+        vec!["url".to_string()],
+    )];
+
+    let mut remote = McpServerDetail::new(
+        "remote",
+        McpServerStateKind::NeedsSignIn,
+        ConfigSource::Project,
+        McpTransportInfo::Http {
+            url: "https://mcp.example.com/mcp".to_string(),
+            auth: McpHttpAuthKind::OAuth,
+        },
+    );
+    remote.status_detail = Some("OAuth needed".to_string());
+    remote.requires_approval = true;
+
+    let mut inv = McpInventory::empty();
+    inv.servers = vec![playwright, remote];
+    inv.skipped = vec![SkippedMcpServer::new(
+        "legacy",
+        ConfigSource::Global,
+        McpSkipReason::Disabled,
+    )];
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.mcp_selection = Some(McpSelection::new(inv, Some("remote".to_string())));
+
+    let mut term = match make_terminal(100, 26) {
+        Some(t) => t,
+        None => panic!("terminal"),
+    };
+    let list_rendered = draw_to_string(&mut term, &mut app, &Palette::ansi());
+    assert!(list_rendered.contains("MCP Servers"));
+    assert!(list_rendered.contains("playwright"));
+    assert!(list_rendered.contains("[up]"));
+    assert!(list_rendered.contains("remote"));
+    assert!(list_rendered.contains("[needs sign-in]"));
+    assert!(list_rendered.contains("Skipped (1): legacy (disabled)"));
+    assert!(list_rendered.contains("Active sign-in: 'remote'"));
+
+    if let Some(ref mut sel) = app.mcp_selection {
+        sel.view = McpModalView::Detail { scroll: 0 };
+    }
+    let detail_rendered = draw_to_string(&mut term, &mut app, &Palette::ansi());
+    assert!(detail_rendered.contains("MCP: playwright [up]"));
+    assert!(detail_rendered.contains("Tools (1)"));
+    assert!(
+        detail_rendered.contains("Capture")
+            && detail_rendered.contains(
+                "日本語"
+                    .chars()
+                    .next()
+                    .map(|c| c.to_string())
+                    .unwrap_or_default()
+                    .as_str()
+            )
+    );
+    assert!(detail_rendered.contains("snapshot"));
+    assert!(detail_rendered.contains("Resources (1)"));
+    assert!(detail_rendered.contains("Prompts (1)"));
+}
+
+#[test]
+fn renders_colorized_mcp_list_transcript_item() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    app.transcript.push(TranscriptItem::System(
+        "MCP servers (2 active: 1 up, 1 down · 3 tools)\n  srv_a  [up]  stdio (true) · global\n  srv_b  [down]  stdio (false) · project\n         Error: exit 1\n  Tip: use `/mcp` for interactive browser."
+            .to_string(),
+    ));
+
+    let mut term = match make_terminal(96, 20) {
+        Some(t) => t,
+        None => panic!("terminal"),
+    };
+    let palette = Palette::ansi();
+    let rendered = draw_to_string(&mut term, &mut app, &palette);
+    assert!(rendered.contains("MCP servers (2 active"));
+    assert!(rendered.contains("[up]"));
+    assert!(rendered.contains("[down]"));
+
+    let buf = term.backend().buffer();
+    let mut saw_green_up = false;
+    let mut saw_red_down = false;
+    for y in 0..buf.area.height {
+        let mut row_text = String::new();
+        for x in 0..buf.area.width {
+            row_text.push_str(buf[(x, y)].symbol());
+        }
+        if let Some(col) = row_text.find("[up]") {
+            let cell_x = row_text[..col].chars().count() as u16;
+            if buf[(cell_x, y)].fg == palette.green {
+                saw_green_up = true;
+            }
+        }
+        if let Some(col) = row_text.find("[down]") {
+            let cell_x = row_text[..col].chars().count() as u16;
+            if buf[(cell_x, y)].fg == palette.red {
+                saw_red_down = true;
+            }
+        }
+    }
+    assert!(saw_green_up, "expected [up] styled green");
+    assert!(saw_red_down, "expected [down] styled red");
 }

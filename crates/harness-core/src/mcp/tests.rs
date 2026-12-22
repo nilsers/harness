@@ -1447,3 +1447,64 @@ async fn http_legacy_server_falls_back_to_initialize_handshake() {
     }
     manager.shutdown().await;
 }
+
+#[tokio::test]
+async fn inventory_exposes_redacted_transport_tools_and_skipped_servers() {
+    let dir = std::env::temp_dir().join(format!("harness_mcp_inv_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(err) = std::fs::create_dir_all(dir.join(".harness")) {
+        panic!("mkdir: {err}");
+    }
+    let override_file = dir.join("override.json");
+    if let Err(err) = std::fs::write(
+        &override_file,
+        r#"{
+  "mcpServers": {
+    "untrusted_srv": {
+      "command": "echo",
+      "args": ["hello"],
+      "env": { "SECRET_TOKEN": "super_secret_value" },
+      "requires_approval": true,
+      "read_only": true
+    },
+    "disabled_srv": {
+      "command": "true",
+      "disabled": true
+    }
+  }
+}"#,
+    ) {
+        panic!("write override: {err}");
+    }
+    let cred_store = CredentialStore::with_path(dir.join("auth.json"));
+    let trust_store = TrustStore::with_path(dir.join("trust.json"));
+    let manager = match McpManager::from_config_with_trust(
+        &dir,
+        Some(&override_file),
+        None,
+        cred_store,
+        trust_store,
+    )
+    .await
+    {
+        Ok(m) => m,
+        Err(err) => panic!("load manager: {err}"),
+    };
+
+    let inv = manager.inventory().await;
+    assert_eq!(inv.servers.len(), 1);
+    let srv = &inv.servers[0];
+    assert_eq!(srv.name, "untrusted_srv");
+    assert_eq!(srv.state, crate::mcp::McpServerStateKind::AwaitingTrust);
+    assert_eq!(srv.source, ConfigSource::Override);
+    assert!(srv.requires_approval);
+    assert!(srv.read_only);
+    let serialized = serde_json::to_string(&inv).unwrap_or_default();
+    assert!(!serialized.contains("super_secret_value"));
+    assert_eq!(inv.skipped.len(), 1);
+    assert_eq!(inv.skipped[0].name, "disabled_srv");
+    assert_eq!(inv.skipped[0].reason, crate::mcp::McpSkipReason::Disabled);
+
+    manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

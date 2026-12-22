@@ -689,6 +689,35 @@ impl McpServer {
         &self.config.name
     }
 
+    pub fn source(&self) -> super::super::config::ConfigSource {
+        self.config.source
+    }
+
+    pub fn transport_info(&self) -> super::super::types::McpTransportInfo {
+        match &self.config.spec {
+            McpServerSpec::Stdio { command, args, .. } => {
+                super::super::types::McpTransportInfo::Stdio {
+                    command: command.clone(),
+                    args: args.clone(),
+                }
+            }
+            McpServerSpec::Http { url, auth, .. } => super::super::types::McpTransportInfo::Http {
+                url: url.clone(),
+                auth: match auth {
+                    HttpAuth::StaticHeader => super::super::types::McpHttpAuthKind::StaticHeader,
+                    HttpAuth::OAuth => super::super::types::McpHttpAuthKind::OAuth,
+                },
+            },
+        }
+    }
+
+    pub fn stderr_tail_lines(&self) -> Vec<String> {
+        self.stderr_tail
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub fn timeout_secs(&self) -> u64 {
         self.config.timeout_secs
     }

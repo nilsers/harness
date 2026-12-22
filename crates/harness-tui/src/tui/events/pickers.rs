@@ -8,7 +8,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use harness_core::agent::AgentHandle;
 use harness_core::session::Session;
 
-use crate::state::{App, SkillModalView, SkillSelection, ToastLevel, UpgradeSelection};
+use crate::state::{
+    App, McpModalView, McpSelection, SkillModalView, SkillSelection, ToastLevel, UpgradeSelection,
+};
 
 use super::agent::load_selected_session;
 
@@ -16,6 +18,14 @@ pub(super) enum SkillPickerAction {
     None,
     Reload,
     Select(String),
+}
+
+pub(super) enum McpPickerAction {
+    None,
+    Refresh,
+    LoginToggle(String),
+    TrustToggle(String),
+    Reconnect(String),
 }
 
 pub(super) enum SessionPickerAction {
@@ -405,6 +415,114 @@ pub(super) fn handle_skill_picker_key(
         },
     }
 }
+pub(super) fn handle_mcp_picker_key(
+    picker: &mut Option<McpSelection>,
+    key: KeyEvent,
+) -> McpPickerAction {
+    let Some(sel) = picker.as_mut() else {
+        return McpPickerAction::None;
+    };
+
+    if sel.filter.active {
+        let len = sel.filtered_servers().len();
+        handle_filter_keys(
+            &mut sel.filter,
+            &mut sel.selected_index,
+            &mut sel.scroll_offset,
+            &key,
+            len,
+        );
+        sel.clamp_selection();
+        return McpPickerAction::None;
+    }
+
+    let selected_name = sel
+        .filtered_servers()
+        .get(sel.selected_index)
+        .map(|s| s.name.clone());
+
+    match sel.view {
+        McpModalView::List => {
+            let filtered_len = sel.filtered_servers().len();
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    sel.selected_index = sel.selected_index.saturating_sub(1);
+                    McpPickerAction::None
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if sel.selected_index + 1 < filtered_len {
+                        sel.selected_index += 1;
+                    }
+                    McpPickerAction::None
+                }
+                KeyCode::Char('/') => {
+                    sel.filter.active = true;
+                    McpPickerAction::None
+                }
+                KeyCode::Char('R') => McpPickerAction::Refresh,
+                KeyCode::Char('r') => selected_name
+                    .map(McpPickerAction::Reconnect)
+                    .unwrap_or(McpPickerAction::None),
+                KeyCode::Char('l') => selected_name
+                    .map(McpPickerAction::LoginToggle)
+                    .unwrap_or(McpPickerAction::None),
+                KeyCode::Char('t') => selected_name
+                    .map(McpPickerAction::TrustToggle)
+                    .unwrap_or(McpPickerAction::None),
+                KeyCode::Enter | KeyCode::Char('v') | KeyCode::Char(' ') => {
+                    if filtered_len > 0 {
+                        sel.view = McpModalView::Detail { scroll: 0 };
+                    }
+                    McpPickerAction::None
+                }
+                KeyCode::Esc => {
+                    if !sel.filter.text.is_empty() {
+                        sel.filter.clear();
+                        sel.clamp_selection();
+                    } else {
+                        *picker = None;
+                    }
+                    McpPickerAction::None
+                }
+                _ => McpPickerAction::None,
+            }
+        }
+        McpModalView::Detail { ref mut scroll } => match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                *scroll = scroll.saturating_sub(1);
+                McpPickerAction::None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                *scroll = scroll.saturating_add(1);
+                McpPickerAction::None
+            }
+            KeyCode::PageUp => {
+                *scroll = scroll.saturating_sub(5);
+                McpPickerAction::None
+            }
+            KeyCode::PageDown => {
+                *scroll = scroll.saturating_add(5);
+                McpPickerAction::None
+            }
+            KeyCode::Char('R') => McpPickerAction::Refresh,
+            KeyCode::Char('r') => selected_name
+                .map(McpPickerAction::Reconnect)
+                .unwrap_or(McpPickerAction::None),
+            KeyCode::Char('l') => selected_name
+                .map(McpPickerAction::LoginToggle)
+                .unwrap_or(McpPickerAction::None),
+            KeyCode::Char('t') => selected_name
+                .map(McpPickerAction::TrustToggle)
+                .unwrap_or(McpPickerAction::None),
+            KeyCode::Esc | KeyCode::Char('q') => {
+                sel.view = McpModalView::List;
+                McpPickerAction::None
+            }
+            _ => McpPickerAction::None,
+        },
+    }
+}
+
 pub(super) fn handle_upgrade_selection_key(
     picker: &mut Option<UpgradeSelection>,
     key: KeyEvent,

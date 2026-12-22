@@ -18,8 +18,17 @@ pub async fn run_mcp_subcommand(
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::sync::oneshot;
 
-    match mcp_args.command.as_ref().unwrap_or(&McpCommands::List) {
-        McpCommands::List => {
+    let default_list = McpCommands::List {
+        server: None,
+        tools: false,
+        json: false,
+    };
+    match mcp_args.command.as_ref().unwrap_or(&default_list) {
+        McpCommands::List {
+            server,
+            tools,
+            json,
+        } => {
             let manager = match McpManager::from_config_with_store(
                 workdir,
                 override_path,
@@ -34,33 +43,61 @@ pub async fn run_mcp_subcommand(
                     return 1;
                 }
             };
-            let reports = manager.server_details().await;
-            if reports.is_empty() {
-                println!(
-                    "No MCP servers configured. Add entries to ~/.harness/mcp.json or .harness/mcp.json."
-                );
-            } else {
-                for r in &reports {
-                    let mut flags = Vec::new();
-                    if r.requires_approval {
-                        flags.push("requires-approval");
-                    }
-                    if r.read_only {
-                        flags.push("read-only");
-                    }
-                    let flag_suffix = if flags.is_empty() {
-                        String::new()
+            let inv = manager.inventory().await;
+            let mut exit_code = 0;
+            if *json {
+                if let Some(target) = server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(detail) = inv.find_server(target) {
+                        match serde_json::to_string_pretty(detail) {
+                            Ok(s) => println!("{s}"),
+                            Err(err) => {
+                                eprintln!("Failed to serialize MCP server '{target}': {err}");
+                                exit_code = 1;
+                            }
+                        }
+                    } else if let Some(skipped) = inv.find_skipped(target) {
+                        match serde_json::to_string_pretty(skipped) {
+                            Ok(s) => println!("{s}"),
+                            Err(err) => {
+                                eprintln!("Failed to serialize MCP server '{target}': {err}");
+                                exit_code = 1;
+                            }
+                        }
                     } else {
-                        format!(" ({})", flags.join(", "))
-                    };
-                    println!("{} — {}{flag_suffix}", r.name, r.status);
-                    for tool in &r.tools {
-                        println!("  {tool}");
+                        eprintln!("MCP server '{target}' not found.");
+                        exit_code = 1;
                     }
+                } else {
+                    match serde_json::to_string_pretty(&inv) {
+                        Ok(s) => println!("{s}"),
+                        Err(err) => {
+                            eprintln!("Failed to serialize MCP inventory: {err}");
+                            exit_code = 1;
+                        }
+                    }
+                }
+            } else {
+                let text = crate::mcp::format_mcp_inventory(
+                    &inv,
+                    crate::mcp::McpListFormatOptions {
+                        cli_mode: true,
+                        show_tools: *tools,
+                        server_filter: server.as_deref(),
+                    },
+                );
+                if let Some(target) = server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if inv.find_server(target).is_none() && inv.find_skipped(target).is_none() {
+                        eprintln!("{text}");
+                        exit_code = 1;
+                    } else {
+                        println!("{text}");
+                    }
+                } else {
+                    println!("{text}");
                 }
             }
             manager.shutdown().await;
-            0
+            exit_code
         }
         McpCommands::Login {
             name,
@@ -415,4 +452,78 @@ fn emit_code_text(text: &str, _json: bool, max_output_bytes: usize) -> i32 {
 fn emit_code_err(err: &str) -> i32 {
     eprintln!("code error: {err}");
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{McpArgs, McpCommands};
+    use crate::mcp::oauth::CredentialStore;
+
+    #[tokio::test]
+    async fn mcp_list_subcommand_handles_json_and_missing_server() {
+        let dir = std::env::temp_dir().join(format!("harness_cli_mcp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            panic!("mkdir: {err}");
+        }
+        let override_file = dir.join("mcp.json");
+        if let Err(err) = std::fs::write(
+            &override_file,
+            r#"{"mcpServers": {"disabled_one": {"command": "true", "disabled": true}}}"#,
+        ) {
+            panic!("write: {err}");
+        }
+        let cred_store = CredentialStore::with_path(dir.join("auth.json"));
+
+        let ok_code = run_mcp_subcommand(
+            &McpArgs {
+                command: Some(McpCommands::List {
+                    server: None,
+                    tools: false,
+                    json: true,
+                }),
+            },
+            &dir,
+            Some(&override_file),
+            None,
+            Arc::clone(&cred_store),
+        )
+        .await;
+        assert_eq!(ok_code, 0);
+
+        let skipped_code = run_mcp_subcommand(
+            &McpArgs {
+                command: Some(McpCommands::List {
+                    server: Some("disabled_one".to_string()),
+                    tools: false,
+                    json: false,
+                }),
+            },
+            &dir,
+            Some(&override_file),
+            None,
+            Arc::clone(&cred_store),
+        )
+        .await;
+        assert_eq!(skipped_code, 0);
+
+        let missing_code = run_mcp_subcommand(
+            &McpArgs {
+                command: Some(McpCommands::List {
+                    server: Some("missing_srv".to_string()),
+                    tools: false,
+                    json: false,
+                }),
+            },
+            &dir,
+            Some(&override_file),
+            None,
+            cred_store,
+        )
+        .await;
+        assert_eq!(missing_code, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

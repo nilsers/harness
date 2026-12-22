@@ -30,9 +30,9 @@ pub(crate) use input::compute_visual_input_lines;
 use input::{input_prefix, render_input};
 use overlays::{
     render_approval_modal, render_effort_selection, render_elicitation_modal, render_help_overlay,
-    render_mention_autocomplete, render_model_selection, render_session_selection,
-    render_session_sidebar, render_skill_selection, render_slash_autocomplete,
-    render_system_prompt_modal, render_upgrade_selection,
+    render_mcp_selection, render_mention_autocomplete, render_model_selection,
+    render_session_selection, render_session_sidebar, render_skill_selection,
+    render_slash_autocomplete, render_system_prompt_modal, render_upgrade_selection,
 };
 use tasks::{
     render_tasks_bar, render_tasks_drawer, tasks_bar_height, tasks_drawer_height, TasksBarProps,
@@ -226,6 +226,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     }
     if let Some(ref mut sel) = app.skill_selection {
         render_skill_selection(frame, area, sel, palette, app.icon_mode);
+    }
+    if let Some(ref mut sel) = app.mcp_selection {
+        render_mcp_selection(frame, area, sel, palette);
     }
     if app.show_help_modal {
         render_help_overlay(frame, area, app, palette);

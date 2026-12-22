@@ -3,6 +3,7 @@
 mod approval;
 mod elicitation;
 mod help;
+mod mcp;
 mod pickers;
 mod prompt;
 pub(super) mod shared;
@@ -22,6 +23,7 @@ use crate::ui::{badge_style, muted_style};
 pub(super) use approval::render_approval_modal;
 pub(super) use elicitation::render_elicitation_modal;
 pub(super) use help::render_help_overlay;
+pub(super) use mcp::render_mcp_selection;
 pub(super) use pickers::{
     render_effort_selection, render_model_selection, render_session_selection,
     render_upgrade_selection,
