@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - The TUI chrome is minimal: the top bar shows only a custom session title and the Vim mode, and hides itself when both are absent; the status footer keeps mode, context usage, and model, plus goal/job badges only while a goal or background job runs, and drops working directory, branch, token breakdown, cost, debug, effort, and MLX markers; the input box drops character and token estimates and keeps the `Ln x/y` indicator [11d7900] (tests green, `topbar_shows_only_custom_title_and_vim_mode`, `footer_is_compact_and_keeps_summary_with_shortcuts`, `input_meta_omits_character_and_token_estimates`, `./scripts/check.sh` all stages passed)
 
+## [Unreleased]
+
 ## [1.23.0] – 2026-12-21
 
 ### Added
