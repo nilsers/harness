@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Write clipboard copies via OSC 52 (`format_osc52`, `write_osc52`) when running in Rex (`REX_BLOCK` or `TERM_PROGRAM=rex`) or SSH sessions and as a fallback when host clipboard utilities fail [#e6c38a8] (`osc::tests::osc52_encodes_utf8_and_writes_bel_terminated_sequence`, `browser::tests::detects_rex_session_from_rex_block_or_term_program`, `tui::tests::copy_to_clipboard_uses_osc52_for_remote_and_fallback`)
+- Add `--no-mouse` (`HARNESS_NO_MOUSE`) CLI flag and `/mouse [on|off]` TUI command to toggle terminal mouse capture so the terminal client can handle selection and copy natively [#e6c38a8] (`config::tests::parses_no_mouse_cli_flag`, `tui::tests::mouse_slash_command_toggles_capture_and_clears_selection`)
+
+### Fixed
+
+- Route bracketed `Event::Paste` into the `/mcp` filter input and show remote paste guidance when `Ctrl+V` finds no host clipboard image in Rex or SSH sessions [#e6c38a8] (`./scripts/check.sh` all stages passed)
+
 ## [2.1.0] – 2026-12-22
 
 ### Added
