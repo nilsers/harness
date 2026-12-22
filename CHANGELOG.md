@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- The status footer shows the active reasoning effort as a badge (`EFFORT:<level>`) after the execution-mode tag, so the per-model effort set through `/effort` is visible without opening the picker [de64057] (tests green, `footer_is_compact_and_keeps_summary_with_shortcuts`, `./scripts/check.sh` all stages passed)
+
 ## [1.24.0] – 2026-12-22
 
 ### Changed
