@@ -122,9 +122,8 @@ fn footer_is_compact_and_keeps_summary_with_shortcuts() {
     let last = lines.len() - 1;
     let footer = lines[last - 1];
     assert!(footer.contains("(auto)") && footer.contains("25%") && footer.contains("100k"));
-    assert!(footer.contains("gpt-4o"));
+    assert!(footer.contains("gpt-4o • high"));
     assert!(!footer.contains("tmp/test") && !footer.contains("main"));
-    assert!(footer.contains("EFFORT:HIGH"));
     assert!(!footer.contains("debug") && !footer.contains("$") && !footer.contains("mlx"));
     assert!(!footer.contains("chars") && !footer.contains("tok") && !footer.contains("~5"));
 

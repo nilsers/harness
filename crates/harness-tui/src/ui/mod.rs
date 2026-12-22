@@ -482,14 +482,6 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
     };
     left_spans.push(Span::styled(mode_tag, mode_style));
 
-    if let Some(effort) = app.reasoning_effort {
-        left_spans.push(Span::raw(" "));
-        left_spans.push(Span::styled(
-            format!(" EFFORT:{} ", effort.as_str().to_uppercase()),
-            badge_style(palette.cyan),
-        ));
-    }
-
     let used_context = app.active_context_tokens();
     let window_limit = if app.context_window > 0 {
         app.context_window
@@ -520,7 +512,11 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         ));
     }
 
-    let right_text = format!("{} ", app.model);
+    let mut right_parts = vec![app.model.clone()];
+    if let Some(effort) = app.reasoning_effort {
+        right_parts.push(effort.as_str().to_string());
+    }
+    let right_text = format!("{} ", right_parts.join(" • "));
     let left_w = spans_width(&left_spans);
     let right_budget = total_w.saturating_sub(left_w + 1);
     let right_w = if right_budget >= 5 {
