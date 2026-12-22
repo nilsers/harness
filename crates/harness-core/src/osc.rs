@@ -86,6 +86,19 @@ pub enum OscStatus {
     Clear,
 }
 
+/// Format an OSC 52 clipboard write sequence for the system clipboard (`c`).
+pub fn format_osc52(text: &str) -> String {
+    let encoded = base64_encode(text.as_bytes());
+    format!("\x1b]52;c;{encoded}\x07")
+}
+
+/// Write an OSC 52 clipboard sequence and flush the terminal stream.
+pub fn write_osc52<W: Write>(writer: &mut W, text: &str) -> std::io::Result<()> {
+    let seq = format_osc52(text);
+    writer.write_all(seq.as_bytes())?;
+    writer.flush()
+}
+
 /// Format an OSC 7501 (Program Status Protocol) escape sequence.
 pub fn format_osc7501(status: &OscStatus) -> String {
     let mut body = match status {
@@ -531,5 +544,15 @@ mod tests {
         reporter.report(&mut buf, &["harness".to_string(), "x".repeat(2500)], None);
         let out = String::from_utf8(buf).unwrap();
         assert!(out.contains(":clear=1:mac="));
+    }
+
+    #[test]
+    fn osc52_encodes_utf8_and_writes_bel_terminated_sequence() {
+        let mut buf = Vec::new();
+        if let Err(err) = write_osc52(&mut buf, "héllo\nworld") {
+            panic!("write_osc52 failed: {err}");
+        }
+        let expected_b64 = base64_encode("héllo\nworld".as_bytes());
+        assert_eq!(buf, format!("\x1b]52;c;{expected_b64}\x07").into_bytes());
     }
 }

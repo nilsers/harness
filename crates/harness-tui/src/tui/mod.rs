@@ -81,6 +81,7 @@ pub struct TuiOptions {
     /// Periodic freshness re-check interval in seconds; 0 disables.
     pub scip_auto_interval: u64,
     pub tasks_enabled: bool,
+    pub mouse_capture: bool,
     pub initial_images: Vec<harness_core::image::ImageAttachment>,
 }
 
@@ -89,15 +90,13 @@ struct TerminalGuard {
 }
 
 impl TerminalGuard {
-    fn enter() -> Result<Self> {
+    fn enter(mouse_capture: bool) -> Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(
-            stdout,
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste
-        )?;
+        execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+        if mouse_capture {
+            execute!(stdout, EnableMouseCapture)?;
+        }
         if supports_keyboard_enhancement().unwrap_or(false) {
             let _ = execute!(
                 stdout,
@@ -147,7 +146,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
 
 async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
     install_panic_hook();
-    let mut guard = TerminalGuard::enter()?;
+    let mut guard = TerminalGuard::enter(opts.mouse_capture)?;
     let mut app = App::new(
         opts.model,
         opts.workdir_display,
@@ -157,6 +156,8 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
     );
     app.icon_mode = opts.icon_mode;
     app.tasks_enabled = opts.tasks_enabled;
+    app.mouse_capture = opts.mouse_capture;
+    let mut applied_mouse_capture = opts.mouse_capture;
     agent.set_tasks_enabled(opts.tasks_enabled);
     app.jobs_dir = Some(agent.jobs_dir());
     app.mcp = Some(opts.mcp);
@@ -258,6 +259,17 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
             break;
         }
 
+        if app.mouse_capture != applied_mouse_capture {
+            if app.mouse_capture {
+                let _ = execute!(guard.terminal.backend_mut(), EnableMouseCapture);
+            } else {
+                app.selection = None;
+                let _ = execute!(guard.terminal.backend_mut(), DisableMouseCapture);
+            }
+            applied_mouse_capture = app.mouse_capture;
+            needs_redraw = true;
+        }
+
         if needs_redraw {
             let palette = crate::theme::palette_for(app.theme);
             guard.terminal.draw(|f| ui::render(f, &mut app, &palette))?;
@@ -323,6 +335,12 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                                 needs_redraw = true;
                             }
                         } else if let Some(ref mut sel) = app.skill_selection {
+                            if sel.filter.active {
+                                sel.filter.text.push_str(&single);
+                                sel.clamp_selection();
+                                needs_redraw = true;
+                            }
+                        } else if let Some(ref mut sel) = app.mcp_selection {
                             if sel.filter.active {
                                 sel.filter.text.push_str(&single);
                                 sel.clamp_selection();

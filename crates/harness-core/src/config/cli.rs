@@ -617,6 +617,16 @@ pub struct Config {
     )]
     pub no_update_check: bool,
 
+    /// Disable terminal mouse capture so the terminal handles selection and copy natively
+    #[arg(
+        long,
+        env = "HARNESS_NO_MOUSE",
+        hide_env_values = true,
+        default_value_t = false,
+        help_heading = "Appearance & Logging"
+    )]
+    pub no_mouse: bool,
+
     /// Path to an additional MCP server config file (merged on top of ~/.harness/mcp.json and .harness/mcp.json)
     #[arg(
         long,

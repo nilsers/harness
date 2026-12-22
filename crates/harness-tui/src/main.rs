@@ -482,6 +482,7 @@ async fn main() -> Result<()> {
             scip_auto_index: config.scip_auto,
             scip_auto_interval: config.scip_auto_interval,
             tasks_enabled,
+            mouse_capture: !config.no_mouse,
             initial_images,
         },
     )

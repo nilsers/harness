@@ -201,7 +201,14 @@ pub(crate) fn attach_from_clipboard(app: &mut App) {
             }
         }
         Ok(None) => {
-            app.show_toast("Clipboard does not contain an image", ToastLevel::Info);
+            if harness_core::browser::is_remote_terminal_session() {
+                app.show_toast(
+                    "No host clipboard image — paste text with Cmd+V / Ctrl+Shift+V or attach with /image <path>",
+                    ToastLevel::Info,
+                );
+            } else {
+                app.show_toast("Clipboard does not contain an image", ToastLevel::Info);
+            }
         }
         Err(err) => {
             app.show_toast(

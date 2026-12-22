@@ -206,6 +206,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: false,
     },
     SlashCommandSpec {
+        name: "/mouse",
+        args: "[on|off]",
+        description: "Toggle mouse capture (off lets the terminal select/copy natively)",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/quit",
         args: "",
         description: "Quit harness",

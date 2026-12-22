@@ -149,6 +149,7 @@ impl App {
             sidebar_area: None,
             sidebar_item_rects: Vec::new(),
             collapsible_header_rows: Vec::new(),
+            mouse_capture: true,
             should_quit: false,
             upgrade_pending: false,
             skill_selection: None,

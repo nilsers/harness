@@ -38,3 +38,47 @@ pub fn try_open_browser(url: &str) -> bool {
 pub fn is_ssh_session() -> bool {
     std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some()
 }
+
+pub fn is_rex_session() -> bool {
+    is_rex_env(|k| std::env::var_os(k))
+}
+
+pub fn is_rex_env<F>(mut get: F) -> bool
+where
+    F: FnMut(&str) -> Option<std::ffi::OsString>,
+{
+    if get("REX_BLOCK").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    get("TERM_PROGRAM")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("rex"))
+}
+
+pub fn is_remote_terminal_session() -> bool {
+    is_ssh_session() || is_rex_session()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_rex_env;
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+
+    #[test]
+    fn detects_rex_session_from_rex_block_or_term_program() {
+        let mut vars: HashMap<&str, &str> = HashMap::new();
+        assert!(!is_rex_env(|k| vars.get(k).map(OsString::from)));
+
+        vars.insert("REX_BLOCK", "block:123");
+        assert!(is_rex_env(|k| vars.get(k).map(OsString::from)));
+
+        vars.clear();
+        vars.insert("REX_BLOCK", "");
+        vars.insert("TERM_PROGRAM", "Rex");
+        assert!(is_rex_env(|k| vars.get(k).map(OsString::from)));
+
+        vars.insert("TERM_PROGRAM", "iTerm.app");
+        assert!(!is_rex_env(|k| vars.get(k).map(OsString::from)));
+    }
+}

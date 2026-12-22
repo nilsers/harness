@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -182,6 +182,49 @@ impl App {
 }
 
 fn copy_to_clipboard(text: &str) -> Result<()> {
+    let stdout = std::io::stdout();
+    let prefer_osc52 = harness_core::browser::is_remote_terminal_session();
+    if stdout.is_terminal() {
+        let mut handle = stdout.lock();
+        return copy_to_clipboard_with_osc52(
+            text,
+            prefer_osc52,
+            Some(&mut handle),
+            run_local_clipboard,
+        );
+    }
+    copy_to_clipboard_with_osc52::<std::io::Sink>(text, prefer_osc52, None, run_local_clipboard)
+}
+
+pub(crate) fn copy_to_clipboard_with_osc52<W: Write>(
+    text: &str,
+    prefer_osc52: bool,
+    osc52_writer: Option<&mut W>,
+    run_local: impl FnOnce(&str) -> Result<()>,
+) -> Result<()> {
+    if prefer_osc52 {
+        if let Some(writer) = osc52_writer {
+            if harness_core::osc::write_osc52(writer, text).is_ok() {
+                return Ok(());
+            }
+        }
+        return run_local(text);
+    }
+
+    match run_local(text) {
+        Ok(()) => Ok(()),
+        Err(local_err) => {
+            if let Some(writer) = osc52_writer {
+                if harness_core::osc::write_osc52(writer, text).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(local_err)
+        }
+    }
+}
+
+fn run_local_clipboard(text: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let candidates: &[(&str, &[&str])] = &[("pbcopy", &[])];
 

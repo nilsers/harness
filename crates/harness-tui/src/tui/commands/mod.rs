@@ -130,6 +130,9 @@ pub(super) async fn handle_slash_command(
         "/paste" => {
             image_cmd(app, "paste");
         }
+        "/mouse" => {
+            mouse_cmd(app, rest);
+        }
         "/quit" | "/exit" => {
             quit_cmd(app);
         }

@@ -594,6 +594,35 @@ pub(super) fn vim_cmd(app: &mut App, rest: &str) {
     app.show_toast(msg, ToastLevel::Info);
 }
 
+pub(super) fn mouse_cmd(app: &mut App, rest: &str) {
+    let arg = rest.trim().to_ascii_lowercase();
+    let enabled = match arg.as_str() {
+        "" => !app.mouse_capture,
+        "on" | "true" => true,
+        "off" | "false" => false,
+        other => {
+            app.push_transcript(TranscriptItem::Error(format!(
+                "Unknown argument '{other}' (use `/mouse on` or `/mouse off`)."
+            )));
+            app.scroll_to_bottom();
+            return;
+        }
+    };
+    app.mouse_capture = enabled;
+    if !enabled {
+        app.selection = None;
+    }
+    let msg = if enabled {
+        "Mouse capture ON (click/drag/scroll in harness)".to_string()
+    } else {
+        "Mouse capture OFF (terminal handles selection/copy natively; use PgUp/PgDn to scroll)"
+            .to_string()
+    };
+    app.push_transcript(TranscriptItem::System(msg.clone()));
+    app.scroll_to_bottom();
+    app.show_toast(msg, ToastLevel::Info);
+}
+
 pub(super) fn icons_cmd(app: &mut App, rest: &str) {
     let arg = rest.trim();
     if arg.is_empty() {

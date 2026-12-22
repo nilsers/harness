@@ -2278,3 +2278,93 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
         TranscriptItem::System(s) if s.contains("No MCP servers configured")
     )));
 }
+
+#[test]
+fn copy_to_clipboard_uses_osc52_for_remote_and_fallback() {
+    let mut osc_buf = Vec::new();
+    let mut local_called = false;
+    let res = super::clipboard::copy_to_clipboard_with_osc52(
+        "remote text",
+        true,
+        Some(&mut osc_buf),
+        |_| {
+            local_called = true;
+            Ok(())
+        },
+    );
+    assert!(res.is_ok());
+    assert!(
+        !local_called,
+        "remote mode must prefer OSC 52 over local pbcopy/xclip"
+    );
+    assert_eq!(
+        osc_buf,
+        harness_core::osc::format_osc52("remote text").into_bytes()
+    );
+
+    let mut osc_buf_local = Vec::new();
+    let mut local_called = false;
+    let res_local = super::clipboard::copy_to_clipboard_with_osc52(
+        "local text",
+        false,
+        Some(&mut osc_buf_local),
+        |_| {
+            local_called = true;
+            Ok(())
+        },
+    );
+    assert!(res_local.is_ok());
+    assert!(local_called);
+    assert!(osc_buf_local.is_empty());
+
+    let mut osc_buf_fallback = Vec::new();
+    let res_fallback = super::clipboard::copy_to_clipboard_with_osc52(
+        "fallback text",
+        false,
+        Some(&mut osc_buf_fallback),
+        |_| Err(anyhow::anyhow!("no xclip")),
+    );
+    assert!(res_fallback.is_ok());
+    assert_eq!(
+        osc_buf_fallback,
+        harness_core::osc::format_osc52("fallback text").into_bytes()
+    );
+}
+
+#[tokio::test]
+async fn mouse_slash_command_toggles_capture_and_clears_selection() {
+    use tokio::sync::mpsc;
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
+    let mut active_task = None;
+    assert!(app.mouse_capture);
+    app.selection = Some(MouseSelection {
+        anchor: (1, 1),
+        focus: (4, 1),
+    });
+
+    super::commands::handle_slash_command(&mut app, "/mouse off", &agent, &tx, &mut active_task)
+        .await;
+    assert!(!app.mouse_capture);
+    assert!(app.selection.is_none());
+
+    super::commands::handle_slash_command(&mut app, "/mouse", &agent, &tx, &mut active_task).await;
+    assert!(app.mouse_capture);
+
+    super::commands::handle_slash_command(&mut app, "/mouse bogus", &agent, &tx, &mut active_task)
+        .await;
+    assert!(app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::Error(msg) if msg.contains("Unknown argument 'bogus'")
+    )));
+}

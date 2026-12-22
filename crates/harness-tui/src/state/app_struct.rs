@@ -143,6 +143,7 @@ pub struct App {
     pub collapsible_header_rows: Vec<(u16, usize)>,
     pub skill_selection: Option<SkillSelection>,
     pub mcp_selection: Option<McpSelection>,
+    pub mouse_capture: bool,
     pub should_quit: bool,
     pub upgrade_pending: bool,
     pub upgrade_selection: Option<UpgradeSelection>,

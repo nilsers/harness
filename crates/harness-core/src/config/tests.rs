@@ -128,6 +128,7 @@ fn no_agents_md_flag_disables_reading() {
         debug: false,
         debug_log: None,
         no_update_check: false,
+        no_mouse: false,
         scip_auto_interval: 0,
     };
     let prompt = cfg.resolved_system_prompt();
@@ -332,6 +333,15 @@ fn parses_no_agents_md_cli_flag() {
 
     let disabled_cfg = Config::parse_from(["harness", "--no-agents-md"]);
     assert!(!disabled_cfg.agents_md);
+}
+
+#[test]
+fn parses_no_mouse_cli_flag() {
+    let default_cfg = Config::parse_from(["harness"]);
+    assert!(!default_cfg.no_mouse);
+
+    let disabled_cfg = Config::parse_from(["harness", "--no-mouse"]);
+    assert!(disabled_cfg.no_mouse);
 }
 
 #[test]
