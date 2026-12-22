@@ -37,6 +37,7 @@ pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, pale
                 "  Interactive Coding Agent",
                 Style::default().add_modifier(Modifier::BOLD),
             ),
+            Span::styled(format!(" v{}", env!("CARGO_PKG_VERSION")), muted_style()),
         ]),
         Line::raw(""),
         Line::from(vec![

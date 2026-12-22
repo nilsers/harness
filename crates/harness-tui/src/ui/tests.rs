@@ -1148,6 +1148,7 @@ fn renders_welcome_card_when_transcript_is_empty() {
         .unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Interactive Coding Agent"));
+    assert!(rendered.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
     assert!(rendered.contains("Quick Shortcuts"));
     assert!(rendered.contains("Message Harness…"));
 }
