@@ -1,6 +1,6 @@
 [package]
 name = "harness-core"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 rust-version = "1.90"
 description = "Core agent runtime for the harness AI agent harness: LLM clients, tools, sessions, and headless drivers"
@@ -13,7 +13,7 @@ anyhow = "1"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false }
-harness_code = { path = "../harness-code", version = "2.2.0", package = "harness-code" }
+harness_code = { path = "../harness-code", version = "2.3.0", package = "harness-code" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 nix = { version = "0.30", default-features = false, features = ["signal", "process"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
