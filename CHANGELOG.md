@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Save the selected model as `model` in `~/.harness/prefs.json` and restore it at startup when no explicit model is provided [#2f29d5b] (`prefs::tests::saves_and_loads_model_per_endpoint_and_effort`, `tui::tests::effort_selection_survives_model_switches_and_persists_per_model`, `./scripts/check.sh` all stages passed)
+- Save the selected model as `model` in `~/.harness/prefs.json` and restore it at startup when no explicit model is provided [#9be38f9] (`prefs::tests::saves_and_loads_model_per_endpoint_and_effort`, `tui::tests::effort_selection_survives_model_switches_and_persists_per_model`, `./scripts/check.sh` all stages passed)
 
 ## [2.2.0] – 2026-12-22
 
