@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The status footer shows the active reasoning effort as a muted suffix after the model name (`gpt-4o • high`) instead of a cyan `EFFORT:<level>` badge on the left, restoring the 1.23.0 layout [f2dd6e8] (tests green, `footer_is_compact_and_keeps_summary_with_shortcuts`, `./scripts/check.sh` all stages passed)
+
 ## [1.25.0] – 2026-12-22
 
 ### Added
