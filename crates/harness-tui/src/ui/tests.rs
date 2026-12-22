@@ -124,12 +124,8 @@ fn footer_is_compact_and_keeps_summary_with_shortcuts() {
     assert!(footer.contains("(auto)") && footer.contains("25%") && footer.contains("100k"));
     assert!(footer.contains("gpt-4o"));
     assert!(!footer.contains("tmp/test") && !footer.contains("main"));
-    assert!(
-        !footer.contains("debug")
-            && !footer.contains("$")
-            && !footer.contains("high")
-            && !footer.contains("mlx")
-    );
+    assert!(footer.contains("EFFORT:HIGH"));
+    assert!(!footer.contains("debug") && !footer.contains("$") && !footer.contains("mlx"));
     assert!(!footer.contains("chars") && !footer.contains("tok") && !footer.contains("~5"));
 
     app.active_jobs = 0;

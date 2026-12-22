@@ -482,6 +482,14 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
     };
     left_spans.push(Span::styled(mode_tag, mode_style));
 
+    if let Some(effort) = app.reasoning_effort {
+        left_spans.push(Span::raw(" "));
+        left_spans.push(Span::styled(
+            format!(" EFFORT:{} ", effort.as_str().to_uppercase()),
+            badge_style(palette.cyan),
+        ));
+    }
+
     let used_context = app.active_context_tokens();
     let window_limit = if app.context_window > 0 {
         app.context_window
