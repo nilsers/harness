@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::{
-    execute_bash, execute_code, sanitize_terminal_output, tool_definitions, truncate_output,
-    PythonSession, ToolOutput,
+    execute_bash, execute_code, sanitize_terminal_output, tool_definitions, tool_definitions_for,
+    truncate_output, PythonSession, ToolOutput,
 };
 
 #[tokio::test]
@@ -92,13 +92,19 @@ fn truncates_large_output_preserving_head_and_tail() {
 #[test]
 fn tool_definitions_expose_bash_execute_code_and_skill() {
     let defs = tool_definitions();
-    assert_eq!(defs.len(), 3);
+    assert_eq!(defs.len(), 4);
     assert_eq!(defs[0].function.name, "bash");
     assert_eq!(defs[0].function.parameters["required"][0], "command");
     assert_eq!(defs[1].function.name, "execute_code");
     assert_eq!(defs[1].function.parameters["required"][0], "code");
     assert_eq!(defs[2].function.name, "skill");
     assert_eq!(defs[2].function.parameters["required"][0], "skill_id");
+    assert_eq!(defs[3].function.name, "tasks");
+    assert_eq!(defs[3].function.parameters["required"][0], "action");
+
+    let no_tasks = tool_definitions_for(false);
+    assert_eq!(no_tasks.len(), 3);
+    assert!(!no_tasks.iter().any(|d| d.function.name == "tasks"));
 }
 
 #[tokio::test]

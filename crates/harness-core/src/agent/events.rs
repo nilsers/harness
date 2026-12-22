@@ -61,6 +61,7 @@ pub enum AgentEvent {
         context_tokens: u64,
     },
     AutoApproveChanged(bool),
+    TasksUpdated(crate::tasks::TaskList),
     ProgressNudge {
         reminder: progress::Reminder,
         sent: usize,

@@ -17,6 +17,7 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 use crate::components::ComponentRegistry;
+use crate::config::prompt::append_tasks_section;
 use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
 use crate::hooks::HookRegistry;
 use crate::llm::{LlmClient, Message};
@@ -26,7 +27,11 @@ use crate::model_limits::{
     MIN_CONTEXT_WINDOW,
 };
 use crate::skills::SkillRegistry;
-use crate::tool::{tool_definitions, JobRegistry, PythonSession, ToolKind, ToolRoute};
+use crate::tasks::{FileStamp, TaskList, TaskStore};
+use crate::tool::{
+    tasks_tool_definition, tool_definitions_for, JobRegistry, PythonSession, ToolKind, ToolRoute,
+    TASKS_TOOL_NAME,
+};
 use compaction::{estimate_tools_tokens, CompactionMode};
 use progress::ProgressTracker;
 
@@ -46,8 +51,12 @@ pub struct Agent<C: LlmClient> {
     pub(super) model_compact_overrides: Vec<(String, u64)>,
     pub(super) explicit_max_output_bytes: Option<usize>,
     pub(super) progress_updates: bool,
+    pub(super) tasks_enabled: bool,
     pub(super) budgets: ModelBudgets,
     pub(super) messages: Vec<Message>,
+    pub(super) configured_system_prompt: String,
+    pub(super) mcp_resources_context: String,
+    pub(super) mcp_prompts_context: String,
     pub(super) system_prompt: String,
     pub(super) workdir: PathBuf,
     pub(super) components: ComponentRegistry,
@@ -72,6 +81,10 @@ pub struct Agent<C: LlmClient> {
     pub(super) hooks: HookRegistry,
     pub(super) session_cost: f64,
     pub(super) cost_known: bool,
+    pub(super) tasks: TaskList,
+    pub(super) task_store: Option<TaskStore>,
+    pub(super) task_session_id: Option<String>,
+    pub(super) task_file_stamp: Option<FileStamp>,
 }
 
 impl<C: LlmClient> Agent<C> {
@@ -82,15 +95,8 @@ impl<C: LlmClient> Agent<C> {
     pub fn new(client: Arc<C>, config: &Config, mode: SharedExecutionMode) -> Self {
         let workdir = config.resolved_workdir();
         let skills = SkillRegistry::load(&workdir);
-        let system_prompt = append_progress_section(
-            format!(
-                "{}{}",
-                config.resolved_system_prompt(),
-                skills.model_prompt()
-            ),
-            config.progress_updates,
-        );
-        let messages = vec![Message::system(system_prompt.clone())];
+        let configured_system_prompt = config.resolved_system_prompt();
+        let tasks_enabled = !config.no_tasks;
         let workdir = workdir.canonicalize().unwrap_or(workdir);
         let components = ComponentRegistry::load(&workdir);
         let model = client
@@ -109,7 +115,7 @@ impl<C: LlmClient> Agent<C> {
             explicit_max_output_bytes: config.max_output_bytes,
             model_compact_overrides: &model_compact_overrides,
         });
-        Self {
+        let mut agent = Self {
             client,
             model,
             is_mlx: config.mlx,
@@ -120,9 +126,13 @@ impl<C: LlmClient> Agent<C> {
             model_compact_overrides,
             explicit_max_output_bytes: config.max_output_bytes,
             progress_updates: config.progress_updates,
+            tasks_enabled,
             budgets,
-            messages,
-            system_prompt,
+            messages: Vec::new(),
+            configured_system_prompt,
+            mcp_resources_context: String::new(),
+            mcp_prompts_context: String::new(),
+            system_prompt: String::new(),
             python: PythonSession::new(workdir.clone()),
             workdir,
             hooks: HookRegistry::load(),
@@ -143,20 +153,119 @@ impl<C: LlmClient> Agent<C> {
             jobs: JobRegistry::new(),
             skills,
             mcp: Arc::new(McpManager::empty()),
-            current_tool_definitions: tool_definitions(),
+            current_tool_definitions: tool_definitions_for(tasks_enabled),
             warned_tool_schema_budget: false,
             progress: ProgressTracker::new(),
-        }
+            tasks: TaskList::default(),
+            task_store: None,
+            task_session_id: None,
+            task_file_stamp: None,
+        };
+        agent.rebuild_system_prompt();
+        agent
     }
 
     pub async fn with_mcp_manager(mut self, mcp: Arc<McpManager>) -> Self {
-        self.system_prompt =
-            append_mcp_resources_section(&self.system_prompt, mcp.resources_context().await);
-        self.system_prompt =
-            append_mcp_resources_section(&self.system_prompt, mcp.prompts_context().await);
-        self.messages[0] = Message::system(self.system_prompt.clone());
+        self.mcp_resources_context = mcp.resources_context().await;
+        self.mcp_prompts_context = mcp.prompts_context().await;
         self.mcp = mcp;
+        self.rebuild_system_prompt();
         self
+    }
+
+    fn build_system_prompt(&self) -> String {
+        let base = format!(
+            "{}{}",
+            self.configured_system_prompt,
+            self.skills.model_prompt()
+        );
+        let with_progress = append_progress_section(base, self.progress_updates);
+        let with_tasks = append_tasks_section(with_progress, self.tasks_enabled);
+        let with_resources =
+            append_mcp_resources_section(&with_tasks, self.mcp_resources_context.clone());
+        append_mcp_resources_section(&with_resources, self.mcp_prompts_context.clone())
+    }
+
+    fn rebuild_system_prompt(&mut self) {
+        self.system_prompt = self.build_system_prompt();
+        if self.messages.first().map(|m| m.role.as_str()) == Some("system") {
+            self.messages[0] = Message::system(self.system_prompt.clone());
+        } else {
+            self.messages
+                .insert(0, Message::system(self.system_prompt.clone()));
+        }
+    }
+
+    pub fn tasks_enabled(&self) -> bool {
+        self.tasks_enabled
+    }
+
+    pub fn set_tasks_enabled(&mut self, enabled: bool) {
+        if self.tasks_enabled == enabled {
+            return;
+        }
+        self.tasks_enabled = enabled;
+        self.rebuild_system_prompt();
+        self.current_tool_definitions
+            .retain(|def| def.function.name != TASKS_TOOL_NAME);
+        if enabled {
+            self.current_tool_definitions.push(tasks_tool_definition());
+            self.reload_bound_tasks();
+        } else {
+            self.tasks = TaskList::default();
+            self.task_file_stamp = None;
+        }
+        self.recompute_context_tokens();
+        self.refresh_snapshot();
+    }
+
+    pub fn bind_task_session(&mut self, session_id: String, store: Option<TaskStore>) {
+        self.task_session_id = Some(session_id);
+        self.task_store = store;
+        if self.tasks_enabled {
+            self.reload_bound_tasks();
+        } else {
+            self.tasks = TaskList::default();
+            self.task_file_stamp = None;
+        }
+    }
+
+    fn reload_bound_tasks(&mut self) {
+        let (Some(store), Some(id)) = (&self.task_store, &self.task_session_id) else {
+            self.tasks = TaskList::default();
+            self.task_file_stamp = None;
+            return;
+        };
+        match store.load_if_exists(id) {
+            Ok(Some(loaded)) => {
+                self.tasks = loaded.list;
+                self.task_file_stamp = Some(loaded.stamp);
+            }
+            Ok(None) => {
+                self.tasks = TaskList::default();
+                self.task_file_stamp = None;
+            }
+            Err(err) => {
+                debug_log::log(
+                    "tasks.load",
+                    &format!("failed to load tasks for {id}: {err:#}"),
+                );
+                self.tasks = TaskList::default();
+                self.task_file_stamp = None;
+            }
+        }
+    }
+
+    pub fn tasks(&self) -> &TaskList {
+        &self.tasks
+    }
+
+    pub fn clear_tasks(&mut self) {
+        if let (Some(store), Some(id)) = (&self.task_store, &self.task_session_id) {
+            let _ = store.delete(id);
+        }
+        self.tasks = TaskList::default();
+        self.task_file_stamp = None;
     }
 
     #[cfg(test)]
@@ -173,6 +282,9 @@ impl<C: LlmClient> Agent<C> {
 
     pub(super) fn resolve_tool_route(&self, name: &str) -> Option<ToolRoute> {
         if let Some(kind) = ToolKind::from_name(name) {
+            if kind == ToolKind::Tasks && !self.tasks_enabled {
+                return None;
+            }
             return Some(ToolRoute::Builtin(kind));
         }
         let info = self.mcp.resolve(name)?;
@@ -184,7 +296,7 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub async fn all_tool_definitions(&self) -> Vec<crate::llm::ToolDefinition> {
-        let mut defs = tool_definitions();
+        let mut defs = tool_definitions_for(self.tasks_enabled);
         defs.extend(self.mcp.tool_definitions().await);
         defs
     }
@@ -389,6 +501,8 @@ impl<C: LlmClient> Agent<C> {
         self.cumulative_tokens = 0;
         self.last_summary = None;
         self.progress = ProgressTracker::new();
+        self.tasks = TaskList::default();
+        self.task_file_stamp = None;
         self.python.reset();
     }
 

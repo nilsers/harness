@@ -5,6 +5,7 @@ pub(crate) mod overlays;
 mod search;
 mod status;
 mod streaming;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -32,6 +33,9 @@ use overlays::{
     render_session_sidebar, render_skill_selection, render_slash_autocomplete,
     render_system_prompt_modal, render_upgrade_selection,
 };
+use tasks::{
+    render_tasks_bar, render_tasks_drawer, tasks_bar_height, tasks_drawer_height, TasksBarProps,
+};
 use transcript::render_transcript;
 pub use transcript_item::{is_read_tool_command, parse_tool_path, ToolPath};
 
@@ -41,6 +45,7 @@ const MAX_INPUT_VISIBLE_LINES: usize = 6;
 
 pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let area = frame.area();
+    app.tasks_bar_area = None;
     let prefix = input_prefix(app);
     let inner_input_width = area.width.saturating_sub(prefix.len() as u16).max(1) as usize;
     app.last_input_width = inner_input_width;
@@ -51,11 +56,29 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
 
     let topbar_height = topbar_visible(app) as u16;
     let footer_height = status_footer_height(app) as u16;
+    let bar_height = tasks_bar_height(app.tasks_enabled, &app.tasks);
+    let available_for_drawer = area.height.saturating_sub(
+        topbar_height
+            + bar_height
+            + search_height
+            + queue_height
+            + input_height
+            + footer_height
+            + 5,
+    );
+    let drawer_height = tasks_drawer_height(
+        app.tasks_enabled,
+        &app.tasks,
+        app.show_tasks_drawer,
+        available_for_drawer,
+    );
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(topbar_height),
             Constraint::Min(5),
+            Constraint::Length(drawer_height),
+            Constraint::Length(bar_height),
             Constraint::Length(search_height),
             Constraint::Length(queue_height),
             Constraint::Length(input_height),
@@ -84,23 +107,41 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         chunks[1]
     };
 
+    if drawer_height > 0 {
+        render_tasks_drawer(frame, chunks[2], &app.tasks, palette);
+    }
+    if bar_height > 0 {
+        app.tasks_bar_area = Some(chunks[3]);
+        let is_busy = !matches!(app.status, AgentStatus::Idle);
+        render_tasks_bar(
+            frame,
+            chunks[3],
+            TasksBarProps {
+                tasks: &app.tasks,
+                is_busy,
+                spinner_tick: app.spinner_tick,
+                drawer_open: app.show_tasks_drawer,
+                palette,
+            },
+        );
+    }
     if search_height > 0 {
-        render_search_bar(frame, chunks[2], app, palette);
+        render_search_bar(frame, chunks[4], app, palette);
     }
     if queue_height > 0 {
-        render_queue_banner(frame, chunks[3], app, palette);
+        render_queue_banner(frame, chunks[5], app, palette);
     }
-    render_input(frame, chunks[4], app, &visual_input_lines, palette);
-    render_status_footer(frame, chunks[5], app, palette);
+    render_input(frame, chunks[6], app, &visual_input_lines, palette);
+    render_status_footer(frame, chunks[7], app, palette);
     render_topbar(frame, chunks[0], app, palette);
 
     if !app.has_blocking_modal() && !app.search.active && app.rename_mode.is_none() {
         let matches = matching_slash_commands(&app.input);
         if !matches.is_empty() {
             let anchor = if queue_height > 0 {
-                chunks[3]
+                chunks[5]
             } else {
-                chunks[4]
+                chunks[6]
             };
             render_slash_autocomplete(frame, anchor, &matches, app.slash_selected, palette);
         } else if !app.mention_dismissed {
@@ -108,9 +149,9 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
                 let mention = crate::tui::find_mention(&app.input, app.cursor);
                 if mention.is_some() && !candidates.is_empty() {
                     let anchor = if queue_height > 0 {
-                        chunks[3]
+                        chunks[5]
                     } else {
-                        chunks[4]
+                        chunks[6]
                     };
                     render_mention_autocomplete(
                         frame,

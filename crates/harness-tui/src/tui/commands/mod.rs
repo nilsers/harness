@@ -80,7 +80,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "/new",
         args: "",
-        description: "Start a new session",
+        description: "Start a new session (preserves prior session tasks)",
         takes_args: false,
     },
     SlashCommandSpec {
@@ -92,7 +92,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "/clear",
         args: "",
-        description: "Clear conversation history",
+        description: "Clear conversation history and delete current session tasks",
         takes_args: false,
     },
     SlashCommandSpec {
@@ -207,6 +207,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/code",
         args: "[status|map|outline|show|search|def|refs|impls|check|index|auto on|off]",
         description: "Code intelligence: outlines, search, refs, index, auto-index",
+        takes_args: true,
+    },
+    SlashCommandSpec {
+        name: "/tasks",
+        args: "[on|off|show|hide|clear|path]",
+        description: "Inspect, toggle, clear, or locate session task tracking",
         takes_args: true,
     },
     SlashCommandSpec {
@@ -328,6 +334,9 @@ pub(super) async fn handle_slash_command<C: LlmClient + 'static>(
         }
         "/code" => {
             code_cmd(app, rest, event_tx).await;
+        }
+        "/tasks" => {
+            tasks_cmd(app, agent, active_task, rest).await;
         }
         "/quit" | "/exit" => {
             quit_cmd(app);

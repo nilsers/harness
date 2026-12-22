@@ -1,14 +1,17 @@
 //! Misc slash commands: help, debug, icons, auto-approve, jobs, quit.
 
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Mutex};
 
 use crate::markdown::IconMode;
-use harness_core::agent::AgentEvent;
+use harness_core::agent::{Agent, AgentEvent};
 use harness_core::debug_log;
+use harness_core::llm::LlmClient;
 use harness_core::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
 use harness_core::session::TranscriptItem;
+use harness_core::tasks::{TaskList, TaskStore};
 
+use super::super::events::ActiveTask;
 use super::super::state::{App, PendingMcpAuth, ToastLevel};
 use super::SLASH_COMMANDS;
 
@@ -23,11 +26,119 @@ pub(super) fn help_cmd(app: &mut App) {
         lines.push(format!("  {usage:<24} — {}", spec.description));
     }
     lines.push(
-        "Shortcuts: Ctrl+J/Shift+Enter newline | Ctrl+S sessions | Ctrl+E expand/collapse | Ctrl+Y / Cmd+C copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
+        "Shortcuts: Ctrl+J/Shift+Enter newline | Ctrl+S sessions | Ctrl+T tasks | Ctrl+E expand/collapse | Ctrl+Y / Cmd+C copy | Shift+Tab plan | Ctrl+A auto | Tab complete"
             .to_string(),
     );
     app.push_transcript(TranscriptItem::System(lines.join("\n")));
     app.scroll_to_bottom();
+}
+
+pub(super) async fn tasks_cmd<C: LlmClient + 'static>(
+    app: &mut App,
+    agent: &Arc<Mutex<Agent<C>>>,
+    active_task: &mut Option<ActiveTask>,
+    rest: &str,
+) {
+    let sub = rest.trim().to_ascii_lowercase();
+    match sub.as_str() {
+        "" => {
+            if !app.tasks_enabled {
+                app.push_transcript(TranscriptItem::System(
+                    "Task tracking is disabled. Run `/tasks on` to enable it.".to_string(),
+                ));
+                app.scroll_to_bottom();
+            } else if app.tasks.is_empty() {
+                app.push_transcript(TranscriptItem::System(
+                    "No tasks in this session yet.".to_string(),
+                ));
+                app.scroll_to_bottom();
+            } else {
+                app.show_tasks_drawer = !app.show_tasks_drawer;
+            }
+        }
+        "show" => {
+            if !app.tasks_enabled {
+                app.show_toast("Task tracking is disabled (/tasks on)", ToastLevel::Info);
+            } else if app.tasks.is_empty() {
+                app.show_toast("No tasks in this session yet", ToastLevel::Info);
+            } else {
+                app.show_tasks_drawer = true;
+            }
+        }
+        "hide" => {
+            app.show_tasks_drawer = false;
+        }
+        "path" => match TaskStore::global().and_then(|s| s.task_path(&app.session.id)) {
+            Ok(path) => {
+                app.push_transcript(TranscriptItem::System(format!(
+                    "Task file: {}",
+                    path.display()
+                )));
+                app.scroll_to_bottom();
+            }
+            Err(err) => {
+                app.push_transcript(TranscriptItem::Error(format!(
+                    "Failed to resolve task path: {err:#}"
+                )));
+                app.scroll_to_bottom();
+            }
+        },
+        "clear" => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
+            agent.lock().await.clear_tasks();
+            app.tasks = TaskList::default();
+            app.show_tasks_drawer = false;
+            app.tasks_bar_area = None;
+            app.push_transcript(TranscriptItem::System("Cleared session tasks.".to_string()));
+            app.scroll_to_bottom();
+        }
+        "on" | "off" => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
+            let enabled = sub == "on";
+            if let Some(ref store) = app.prefs_store {
+                let mut prefs = store.load().unwrap_or_default();
+                prefs.tasks_enabled = Some(enabled);
+                if let Err(err) = store.save(&prefs) {
+                    app.push_transcript(TranscriptItem::Error(format!(
+                        "Failed to save task preference: {err:#}"
+                    )));
+                    app.scroll_to_bottom();
+                    return;
+                }
+            }
+            let mut guard = agent.lock().await;
+            guard.set_tasks_enabled(enabled);
+            app.tasks_enabled = enabled;
+            app.system_prompt_text = guard.system_prompt_text().to_string();
+            app.system_prompt_tokens = guard.system_prompt_tokens();
+            app.context_tokens = guard.context_tokens();
+            app.tasks = guard.tasks().clone();
+            if !enabled {
+                app.show_tasks_drawer = false;
+                app.tasks_bar_area = None;
+            }
+            let msg = if enabled {
+                "Task tracking enabled."
+            } else {
+                "Task tracking disabled."
+            };
+            app.show_toast(msg, ToastLevel::Success);
+            app.push_transcript(TranscriptItem::System(msg.to_string()));
+            app.scroll_to_bottom();
+        }
+        _ => {
+            app.push_transcript(TranscriptItem::Error(
+                "Usage: /tasks [on|off|show|hide|clear|path]".to_string(),
+            ));
+            app.scroll_to_bottom();
+        }
+    }
 }
 pub(super) async fn mcp_cmd(
     app: &mut App,

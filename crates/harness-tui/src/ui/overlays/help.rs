@@ -22,6 +22,7 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("Shift+Tab", "Toggle Plan Mode"),
             ("Ctrl+A", "Toggle Auto / Confirm mode"),
             ("Ctrl+P", "Show system prompt & token breakdown"),
+            ("Ctrl+T", "Toggle session task checklist drawer"),
             ("Ctrl+C", "Cancel running turn / clear input"),
             ("Esc Esc", "Cancel running turn"),
             ("Ctrl+D", "Quit harness"),

@@ -87,7 +87,10 @@ pub(super) async fn execute_cmd<C: LlmClient + 'static>(
     } else {
         Some(rest.trim().to_string())
     };
-    let prompt = harness_core::plan::build_execute_plan_prompt(notes.as_deref());
+    let prompt = harness_core::plan::build_execute_plan_prompt_with_tasks(
+        notes.as_deref(),
+        app.tasks_enabled,
+    );
     app.exit_plan_mode();
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());

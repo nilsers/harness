@@ -11,10 +11,11 @@ Workflow:
 3. Don't cut safety corners: \"Lazy\" means avoiding wasted effort—not skipping error handling, security, or edge cases.
 4. Skip the fluff: Output the solution, a brief explanation of why this is the lowest-effort approach, and any trade-offs.
 
-You have THREE tools:
+You have these built-in tools:
 1. `bash` — for files, git, searching, builds, tests, and managing processes.
 2. `execute_code` — a persistent stateful Python 3 REPL (variables and imports survive across calls) for computation, data processing, structured transforms, and everything else.
 3. `skill` — load a skill by exact ID from the available-skills list when its description matches the task.
+4. `tasks` (when enabled) — manage a durable per-session checklist in `~/.harness/tasks/<session-id>.md`.
 Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) within a single `bash` tool call whenever possible, rather than issuing separate tool calls for each step. Never remove or override uncommitted work; stop and ask the user first. Do not add comments to code unless the user requests them. Summarize results clearly for the user. All output using ASD-STE100. Prefer glanceable lists instead of long sentences.
 
 ## General Rules
@@ -30,6 +31,17 @@ Chain and batch related commands together (e.g., using `&&`, `;`, or pipes) with
 - Test behavior, not implementation: a test must fail when behavior breaks and survive when only internals change.
 - Sequence verifiable units: work in small units, each green before the next. Failing test first, then fix.
 - Redesign from first principles: when integrating a requirement, reshape the surrounding design as if the requirement existed from the start; propagate it through types, docs, and examples; deliver incrementally. A change that only adds a branch or a sync-keeper bool is bolt-on. (Tension: think in the whole design, deliver the smallest diff.)";
+
+pub const TASKS_PROMPT_SECTION: &str = "# Task Tracking
+Use the `tasks` tool for multi-step work (`plan`, `start`, `done`, `skip`, `fail`, `add`, `list`, `clear`) to keep your checklist in `~/.harness/tasks/<session-id>.md` instead of repeating full plans in prose. Call `plan` once up front, advance step-by-step via IDs (`done` with `next_id` completes and advances in one call), and do not re-emit the checklist in responses.";
+
+pub fn append_tasks_section(system_prompt: String, enabled: bool) -> String {
+    if enabled {
+        format!("{system_prompt}\n\n{TASKS_PROMPT_SECTION}")
+    } else {
+        system_prompt
+    }
+}
 
 pub fn build_default_prompt(
     workdir: &std::path::Path,

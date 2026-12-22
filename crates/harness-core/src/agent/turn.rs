@@ -14,8 +14,9 @@ use crate::guardrails::{
 use crate::hooks::HookEvent;
 use crate::llm::{LlmClient, Message, StreamChunk};
 use crate::model_limits::ContextWindowSource;
-use crate::plan::PLAN_MODE_SYSTEM_ADDENDUM;
-use crate::tool::{jobs, BashArgs, ExecuteCodeArgs, SkillArgs, ToolKind, ToolRoute};
+use crate::plan::plan_mode_system_addendum;
+use crate::tasks::{TaskActionOutcome, TaskList};
+use crate::tool::{jobs, BashArgs, ExecuteCodeArgs, SkillArgs, TasksArgs, ToolKind, ToolRoute};
 
 use super::compaction::{
     estimate_message_tokens, estimate_messages_tokens, estimate_tools_tokens,
@@ -28,6 +29,8 @@ use super::tools::{execute_tool_call, notify_finished_jobs, push_tool_message};
 use super::{Agent, AgentEvent, ExecutionMode};
 
 const CHECKPOINT_EVERY_ROUNDS: usize = 5;
+const COMPACTION_COOLDOWN_FRACTION_DENOM: u64 = 10;
+const MIN_COMPACTION_COOLDOWN_TOKENS: u64 = 256;
 
 pub(super) enum ApprovalOutcome {
     Proceed,
@@ -106,6 +109,7 @@ pub async fn run_turn_inner<C: LlmClient>(
     let mut turn_idx = 0usize;
     let mut used_tools = false;
     let tools_used_this_round = false;
+    let mut compaction_cooldown_until: Option<u64> = None;
     loop {
         if agent.progress_updates {
             if let Some(reminder) = agent.progress.check(Instant::now()) {
@@ -150,8 +154,19 @@ pub async fn run_turn_inner<C: LlmClient>(
         } else {
             compaction_policy
         };
-        if turn_idx > 0 && agent.needs_compaction_with(active_policy) {
+        let cooldown_active =
+            compaction_cooldown_until.is_some_and(|until| agent.context_tokens < until);
+        if !cooldown_active && turn_idx > 0 && agent.needs_compaction_with(active_policy) {
             agent.compact_with_mode(mid_turn_mode, true, events).await;
+            if active_policy.compact_tokens > 0
+                && agent.context_tokens >= active_policy.compact_tokens
+            {
+                let step = (active_policy.compact_tokens / COMPACTION_COOLDOWN_FRACTION_DENOM)
+                    .max(MIN_COMPACTION_COOLDOWN_TOKENS);
+                compaction_cooldown_until = Some(agent.context_tokens.saturating_add(step));
+            } else {
+                compaction_cooldown_until = None;
+            }
         }
         debug_log::log(
             "agent.turn",
@@ -609,6 +624,19 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             continue;
         };
 
+        if kind == ToolKind::Tasks {
+            handle_tasks_tool_call(
+                agent,
+                call.id,
+                &call.function.arguments,
+                events,
+                loop_detector,
+                doom_loop_reason,
+            )
+            .await;
+            continue;
+        }
+
         let parsed = match kind {
             ToolKind::Bash => serde_json::from_str::<BashArgs>(&call.function.arguments)
                 .map(|a| (a.command, a.timeout_secs, a.background, a.job_timeout_secs))
@@ -621,6 +649,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
             ToolKind::Skill => serde_json::from_str::<SkillArgs>(&call.function.arguments)
                 .map(|a| (a.skill_id, None, false, None))
                 .map_err(|e| format!("Failed to parse skill arguments: {e}")),
+            ToolKind::Tasks => Err("tasks tool is handled separately".to_string()),
         };
 
         let (payload, timeout_opt, background, job_timeout_opt) = match parsed {
@@ -892,7 +921,7 @@ pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, 
         if let Some(first) = msgs.first_mut() {
             if first.role == "system" {
                 let mut content = first.content.clone().unwrap_or_default();
-                content.push_str(PLAN_MODE_SYSTEM_ADDENDUM);
+                content.push_str(&plan_mode_system_addendum(agent.tasks_enabled));
                 first.content = Some(content);
             }
         }
@@ -900,6 +929,151 @@ pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, 
     } else {
         Cow::Borrowed(&agent.messages)
     }
+}
+
+async fn handle_tasks_tool_call<C: LlmClient>(
+    agent: &mut Agent<C>,
+    call_id: String,
+    raw_arguments: &str,
+    events: &mpsc::UnboundedSender<AgentEvent>,
+    loop_detector: &mut LoopDetector,
+    doom_loop_reason: &mut Option<String>,
+) {
+    let args = match serde_json::from_str::<TasksArgs>(raw_arguments) {
+        Ok(args) => args,
+        Err(err) => {
+            let mut msg = format!("Failed to parse tasks arguments: {err}");
+            apply_loop_action(
+                loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
+                &mut msg,
+                events,
+                doom_loop_reason,
+            );
+            push_tool_message(agent, call_id, msg);
+            return;
+        }
+    };
+
+    if let Some(reason) =
+        check_pre_tool_hooks(agent, ToolKind::Tasks.name(), raw_arguments, events).await
+    {
+        let mut msg = format!("Blocked by a user hook: {reason}");
+        apply_loop_action(
+            loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
+            &mut msg,
+            events,
+            doom_loop_reason,
+        );
+        push_tool_message(agent, call_id, msg);
+        return;
+    }
+
+    if !agent.tasks_enabled {
+        let mut msg = "Error: task tracking is disabled.".to_string();
+        apply_loop_action(
+            loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
+            &mut msg,
+            events,
+            doom_loop_reason,
+        );
+        push_tool_message(agent, call_id, msg);
+        return;
+    }
+
+    let (mut next_list, expected_stamp) =
+        if let (Some(store), Some(session_id)) = (&agent.task_store, &agent.task_session_id) {
+            match store.load_if_exists(session_id) {
+                Ok(Some(loaded)) => (loaded.list, Some(loaded.stamp)),
+                Ok(None) => (TaskList::default(), None),
+                Err(err) => {
+                    let mut msg = format!("Error: failed to read task store: {err:#}");
+                    apply_loop_action(
+                        loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
+                        &mut msg,
+                        events,
+                        doom_loop_reason,
+                    );
+                    push_tool_message(agent, call_id, msg);
+                    return;
+                }
+            }
+        } else {
+            (agent.tasks.clone(), None)
+        };
+
+    let outcome = match next_list.apply_action(args) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            let mut msg = format!("Error: {err}");
+            apply_loop_action(
+                loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
+                &mut msg,
+                events,
+                doom_loop_reason,
+            );
+            push_tool_message(agent, call_id, msg);
+            return;
+        }
+    };
+
+    if let TaskActionOutcome::Mutated { cleared } = outcome {
+        if let (Some(store), Some(session_id)) = (&agent.task_store, &agent.task_session_id) {
+            if cleared {
+                if let Err(err) = store.delete(session_id) {
+                    let mut msg = format!("Error: failed to clear task store: {err:#}");
+                    apply_loop_action(
+                        loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
+                        &mut msg,
+                        events,
+                        doom_loop_reason,
+                    );
+                    push_tool_message(agent, call_id, msg);
+                    return;
+                }
+                agent.task_file_stamp = None;
+            } else {
+                match store.save_checked(session_id, &next_list, expected_stamp.as_ref()) {
+                    Ok(new_stamp) => {
+                        agent.task_file_stamp = Some(new_stamp);
+                    }
+                    Err(err) => {
+                        let mut msg = format!("Error: failed to save task store: {err:#}");
+                        apply_loop_action(
+                            loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
+                            &mut msg,
+                            events,
+                            doom_loop_reason,
+                        );
+                        push_tool_message(agent, call_id, msg);
+                        return;
+                    }
+                }
+            }
+        }
+        agent.tasks = next_list;
+        let _ = events.send(AgentEvent::TasksUpdated(agent.tasks.clone()));
+    } else if agent.tasks != next_list {
+        agent.tasks = next_list;
+    }
+
+    let compact_tokens = agent.budgets.compact_tokens;
+    let context_window = agent.budgets.context_window;
+    let context_window_pct = (compact_tokens > 0
+        && context_window > 0
+        && agent.context_tokens.saturating_mul(100) >= compact_tokens.saturating_mul(85))
+    .then(|| ((agent.context_tokens.saturating_mul(100)) / context_window).min(100) as u8);
+
+    let mut reply = match outcome {
+        TaskActionOutcome::ReadOnly => agent.tasks.format_list(agent.budgets.max_output_bytes),
+        TaskActionOutcome::Mutated { .. } => agent.tasks.format_ack(context_window_pct),
+    };
+    apply_loop_action(
+        loop_detector.record(ToolKind::Tasks.name(), raw_arguments, false),
+        &mut reply,
+        events,
+        doom_loop_reason,
+    );
+    push_tool_message(agent, call_id, reply);
 }
 
 pub(super) async fn request_approval<C: LlmClient>(

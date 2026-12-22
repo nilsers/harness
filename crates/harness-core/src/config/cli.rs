@@ -394,6 +394,16 @@ pub struct Config {
     )]
     pub no_code_intel: bool,
 
+    /// Disable the durable Markdown-backed `tasks` tool and TUI task bar/drawer
+    #[arg(
+        long,
+        global = true,
+        env = "HARNESS_NO_TASKS",
+        default_value_t = false,
+        help_heading = "Execution & Safety"
+    )]
+    pub no_tasks: bool,
+
     /// Default per-tool execution timeout in seconds
     #[arg(long, default_value_t = 30, help_heading = "Execution & Safety")]
     pub timeout: u64,

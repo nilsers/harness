@@ -48,6 +48,7 @@ pub(crate) fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
 pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";
 pub const SKILL_TOOL_NAME: &str = "skill";
+pub const TASKS_TOOL_NAME: &str = "tasks";
 pub const MAX_TIMEOUT_SECS: u64 = 300;
 pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 
@@ -80,6 +81,7 @@ pub fn next_spill_log_path(label: &str) -> Option<PathBuf> {
 pub enum ToolKind {
     Bash,
     Skill,
+    Tasks,
     #[default]
     ExecuteCode,
 }
@@ -190,6 +192,7 @@ impl ToolKind {
         match self {
             ToolKind::Bash => BASH_TOOL_NAME,
             ToolKind::Skill => SKILL_TOOL_NAME,
+            ToolKind::Tasks => TASKS_TOOL_NAME,
             ToolKind::ExecuteCode => PYTHON_TOOL_NAME,
         }
     }
@@ -198,10 +201,37 @@ impl ToolKind {
         match name {
             BASH_TOOL_NAME => Some(ToolKind::Bash),
             SKILL_TOOL_NAME => Some(ToolKind::Skill),
+            TASKS_TOOL_NAME => Some(ToolKind::Tasks),
             PYTHON_TOOL_NAME => Some(ToolKind::ExecuteCode),
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskAction {
+    Plan,
+    Add,
+    Start,
+    Done,
+    Skip,
+    Fail,
+    List,
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TasksArgs {
+    pub action: TaskAction,
+    #[serde(default)]
+    pub steps: Option<Vec<String>>,
+    #[serde(default)]
+    pub id: Option<usize>,
+    #[serde(default)]
+    pub next_id: Option<usize>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -273,11 +303,62 @@ impl ToolOutput {
 }
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    tool_definitions_for(true)
+}
+
+pub fn tool_definitions_for(tasks_enabled: bool) -> Vec<ToolDefinition> {
+    let mut defs = vec![
         bash_tool_definition(),
         execute_code_tool_definition(),
         skill_tool_definition(),
-    ]
+    ];
+    if tasks_enabled {
+        defs.push(tasks_tool_definition());
+    }
+    defs
+}
+
+pub fn tasks_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        kind: "function".to_string(),
+        function: FunctionDefinition {
+            name: TASKS_TOOL_NAME.to_string(),
+            description: "Manage a durable per-session checklist stored outside context in \
+                          ~/.harness/tasks/<session-id>.md. Use `plan` once to set steps, \
+                          `start` to begin a step, `done` (with optional `next_id`) to finish and \
+                          advance in one call, `skip` or `fail` with an optional `note`, `add` to \
+                          append steps, `list` to view all steps, and `clear` to remove all."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["plan", "add", "start", "done", "skip", "fail", "list", "clear"],
+                        "description": "Task operation to perform."
+                    },
+                    "steps": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Step titles for `plan` or `add`."
+                    },
+                    "id": {
+                        "type": "integer",
+                        "description": "Task ID for `start`, `done`, `skip`, or `fail`."
+                    },
+                    "next_id": {
+                        "type": "integer",
+                        "description": "Optional next task ID to mark in-progress on `done` or `skip`."
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "Optional single-line note for `skip` or `fail`."
+                    }
+                },
+                "required": ["action"]
+            }),
+        },
+    }
 }
 
 pub fn bash_tool_definition() -> ToolDefinition {

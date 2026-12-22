@@ -15,10 +15,33 @@ pub const PLAN_MODE_SYSTEM_ADDENDUM: &str =
        5. Verification steps\n\
      - Ask clarifying questions when requirements are ambiguous.";
 
+pub fn plan_mode_system_addendum(tasks_enabled: bool) -> String {
+    if tasks_enabled {
+        format!(
+            "{PLAN_MODE_SYSTEM_ADDENDUM}\n\
+             - You may use the `tasks` tool (`plan`, `add`, `start`, `done`, `skip`, `fail`, `list`, `clear`) to maintain your step checklist while planning."
+        )
+    } else {
+        PLAN_MODE_SYSTEM_ADDENDUM.to_string()
+    }
+}
+
 pub fn build_execute_plan_prompt(extra_notes: Option<&str>) -> String {
+    build_execute_plan_prompt_with_tasks(extra_notes, false)
+}
+
+pub fn build_execute_plan_prompt_with_tasks(
+    extra_notes: Option<&str>,
+    tasks_enabled: bool,
+) -> String {
     let notes = match extra_notes {
         Some(n) if !n.trim().is_empty() => format!("\nAdditional notes: {n}"),
         _ => String::new(),
+    };
+    let tasks_note = if tasks_enabled {
+        " Advance your `tasks` checklist as you complete each step (`start` / `done` with `next_id`)."
+    } else {
+        ""
     };
 
     format!(
@@ -26,7 +49,7 @@ pub fn build_execute_plan_prompt(extra_notes: Option<&str>) -> String {
          You were previously in read-only Plan Mode where you researched the codebase and \
          produced an implementation plan. Now Plan Mode is exited and you have full write access.\n\
          Implement the plan you developed during Plan Mode.{notes}\n\
-         Use `bash` for files/processes and `execute_code` (stateful Python 3) for computation. \
+         Use `bash` for files/processes and `execute_code` (stateful Python 3) for computation.{tasks_note} \
          Chain and batch related commands (e.g., using `&&`, `;`, pipes, or subshells) together \
          within a single `bash` call rather than issuing separate tool calls for each step."
     )

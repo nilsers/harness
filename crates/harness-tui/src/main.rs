@@ -355,9 +355,11 @@ async fn main() -> Result<()> {
             Arc::new(harness_core::mcp::McpManager::empty())
         }
     };
+    let tasks_enabled = !config.no_tasks && saved_prefs.tasks_enabled.unwrap_or(true);
     let mut agent = Agent::new(client, &config, mode)
         .with_mcp_manager(Arc::clone(&mcp_manager))
         .await;
+    agent.set_tasks_enabled(tasks_enabled);
     if !saved_prefs.context_windows_by_model.is_empty() {
         agent.seed_context_window_prefs(saved_prefs.context_windows_by_model.clone());
     }
@@ -458,6 +460,7 @@ async fn main() -> Result<()> {
             startup_warnings,
             scip_auto_index: config.scip_auto,
             scip_auto_interval: config.scip_auto_interval,
+            tasks_enabled,
         },
     )
     .await?;

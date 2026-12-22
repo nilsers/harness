@@ -189,6 +189,7 @@ pub fn normalize_session_title(raw: &str) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct SessionStore {
     dir: PathBuf,
+    delete_tasks: bool,
 }
 
 impl SessionStore {
@@ -198,12 +199,16 @@ impl SessionStore {
             .ok_or_else(|| anyhow!("HOME environment variable is not set"))?;
         Ok(Self {
             dir: home.join(".harness").join("sessions"),
+            delete_tasks: true,
         })
     }
 
     #[cfg(test)]
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            delete_tasks: false,
+        }
     }
 
     pub fn save(&self, session: &mut Session) -> Result<PathBuf> {
@@ -315,7 +320,13 @@ impl SessionStore {
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let path = self.session_path(id);
         fs::remove_file(&path)
-            .map_err(|e| format!("Failed to delete session {}: {e}", path.display()))
+            .map_err(|e| format!("Failed to delete session {}: {e}", path.display()))?;
+        if self.delete_tasks {
+            if let Ok(store) = crate::tasks::TaskStore::global() {
+                let _ = store.delete(id);
+            }
+        }
+        Ok(())
     }
 
     fn session_path(&self, id: &str) -> PathBuf {

@@ -234,6 +234,12 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
             };
             Ok(output)
         }
+        ToolKind::Tasks => Ok(ToolOutput {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: String::new(),
+            stderr: String::new(),
+        }),
     };
     match output {
         Ok(tool_output) => {

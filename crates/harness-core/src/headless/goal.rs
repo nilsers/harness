@@ -13,6 +13,7 @@ use crate::herdr::{format_approval_message, HerdrReporter, HerdrSnapshot, HerdrS
 use crate::llm::{LlmClient, Message};
 use crate::osc::{BlockedKind, Osc7501Reporter, OscStatus};
 use crate::session::{build_session_title_prompt, Session, SessionStore};
+use crate::tasks::TaskStore;
 
 #[derive(Default)]
 pub struct HeadlessGoalConfig<'a> {
@@ -57,6 +58,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
     let title_client = Arc::clone(&agent.client);
     let mut active_session =
         initial_session.unwrap_or_else(|| Session::new(agent.model.clone(), agent.workdir.clone()));
+    agent.bind_task_session(active_session.id.clone(), TaskStore::global().ok());
     let handle = tokio::spawn(async move {
         run_goal(
             &mut agent,
@@ -395,6 +397,34 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                     "[job {id}] finished (exit {code}): {}",
                     command.lines().next().unwrap_or("")
                 );
+            }
+            AgentEvent::TasksUpdated(tasks) => {
+                if stdout_needs_newline {
+                    println!();
+                    stdout_needs_newline = false;
+                }
+                let done = tasks.done_count();
+                let total = tasks.total();
+                let remaining = tasks.remaining_count();
+                match tasks.current_item() {
+                    Some(item) => {
+                        let status_msg = format!("{done}/{total}: {}", item.title);
+                        println!(
+                            "[tasks] {done}/{total} done · ▶ #{} {} ({remaining} left)",
+                            item.id, item.title
+                        );
+                        osc_status.report(
+                            &mut io::stdout(),
+                            OscStatus::Working {
+                                msg: Some(status_msg),
+                            },
+                        );
+                    }
+                    None => {
+                        println!("[tasks] {done}/{total} done ({remaining} left)");
+                        osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
+                    }
+                }
             }
             AgentEvent::TurnFinished => break,
             AgentEvent::Thinking

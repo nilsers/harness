@@ -1,15 +1,17 @@
+use std::collections::HashSet;
 use std::fs;
 
 use tokio::sync::mpsc;
 
 use crate::debug_log;
-use crate::goal::build_post_compaction_prompt;
+use crate::goal::build_post_compaction_prompt_with_tasks;
 use crate::llm::{LlmClient, Message, ToolDefinition};
 use crate::model_limits::{
     fallback_msg_max_bytes, fallback_trim_target_tokens, shrink_tool_max_bytes,
     summary_input_target_tokens,
 };
-use crate::tool::{next_spill_log_path, MAX_SPILL_BYTES};
+use crate::tasks::task_context_budget_bytes;
+use crate::tool::{next_spill_log_path, MAX_SPILL_BYTES, TASKS_TOOL_NAME};
 
 use super::{Agent, AgentEvent};
 
@@ -287,11 +289,76 @@ fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec
     shrunk
 }
 
+fn collapse_superseded_tasks_in_groups(groups: &mut [Vec<Message>]) {
+    let collapse_groups = groups.len().saturating_sub(MIN_RECENT_GROUPS);
+    let mut superseded_ids = HashSet::new();
+    for group in groups.iter_mut().take(collapse_groups) {
+        for msg in group.iter_mut() {
+            if msg.role == "assistant" {
+                if let Some(calls) = msg.tool_calls.as_mut() {
+                    for call in calls.iter_mut() {
+                        if call.function.name == TASKS_TOOL_NAME {
+                            call.function.arguments =
+                                r#"{"action":"plan","superseded":true}"#.to_string();
+                            superseded_ids.insert(call.id.clone());
+                        }
+                    }
+                }
+            } else if msg.role == "tool"
+                && msg
+                    .tool_call_id
+                    .as_deref()
+                    .is_some_and(|id| superseded_ids.contains(id))
+            {
+                msg.content = Some("[superseded task update]".to_string());
+            }
+        }
+    }
+}
+
+pub(super) fn collapse_superseded_tasks_in_summary_input(messages: &mut [Message]) {
+    let body_start = usize::from(messages.first().is_some_and(|m| m.role == "system"));
+    if body_start >= messages.len() {
+        return;
+    }
+    let groups = group_messages(&messages[body_start..]);
+    let collapse_groups = groups.len().saturating_sub(MIN_RECENT_GROUPS);
+    let collapse_end = body_start
+        + groups
+            .iter()
+            .take(collapse_groups)
+            .map(Vec::len)
+            .sum::<usize>();
+
+    let mut superseded_ids = HashSet::new();
+    for msg in &mut messages[body_start..collapse_end] {
+        if msg.role == "assistant" {
+            if let Some(calls) = msg.tool_calls.as_mut() {
+                for call in calls.iter_mut() {
+                    if call.function.name == TASKS_TOOL_NAME {
+                        call.function.arguments =
+                            r#"{"action":"plan","superseded":true}"#.to_string();
+                        superseded_ids.insert(call.id.clone());
+                    }
+                }
+            }
+        } else if msg.role == "tool"
+            && msg
+                .tool_call_id
+                .as_deref()
+                .is_some_and(|id| superseded_ids.contains(id))
+        {
+            msg.content = Some("[superseded task update]".to_string());
+        }
+    }
+}
+
 fn fallback_trim_messages(
     system_prompt: &str,
     messages: &[Message],
     mode: CompactionMode<'_>,
     context_window: u64,
+    tasks_context: Option<&str>,
 ) -> Option<Vec<Message>> {
     let before_tokens = estimate_messages_tokens(messages);
     let rest = match messages.split_first() {
@@ -309,21 +376,26 @@ fn fallback_trim_messages(
             .max(1);
         groups.drain(1..1 + drop_count);
     }
+    collapse_superseded_tasks_in_groups(&mut groups);
 
+    let task_suffix = match tasks_context {
+        Some(ctx) if !ctx.trim().is_empty() => format!("\n\n{ctx}"),
+        _ => String::new(),
+    };
     let notice = match mode {
         CompactionMode::MidTurnInteractive { user_input } => Message::user(format!(
             "Earlier conversation history was trimmed to fit the context window. \
              Continue working on the user's request without asking them to repeat themselves.\n\n\
-             Original request:\n{user_input}"
+             Original request:\n{user_input}{task_suffix}"
         )),
         CompactionMode::GoalMidTurn { objective, .. }
         | CompactionMode::GoalBetweenIterations { objective } => Message::user(format!(
             "Earlier conversation history was trimmed to fit the context window. \
-             Continue working toward the goal objective:\n{objective}"
+             Continue working toward the goal objective:\n{objective}{task_suffix}"
         )),
-        CompactionMode::BetweenTurns => {
-            Message::user("Earlier conversation history was trimmed to fit the context window.")
-        }
+        CompactionMode::BetweenTurns => Message::user(format!(
+            "Earlier conversation history was trimmed to fit the context window.{task_suffix}"
+        )),
     };
 
     let assemble = |kept: &[Vec<Message>], byte_cap: usize| -> Vec<Message> {
@@ -617,17 +689,31 @@ impl<C: LlmClient> Agent<C> {
             }
         };
 
+        let task_ctx = (self.tasks_enabled && !self.tasks.is_empty()).then(|| {
+            self.tasks
+                .format_for_context(task_context_budget_bytes(self.budgets.context_window))
+        });
+
         if let Some(summary) = summary {
             self.last_summary = Some(summary.clone());
             let keep = recent_group_messages(&self.messages, MIN_RECENT_GROUPS);
+            let task_suffix = match task_ctx.as_deref() {
+                Some(ctx) if !ctx.trim().is_empty() => format!("\n\n{ctx}"),
+                _ => String::new(),
+            };
             let mut head = match mode {
                 CompactionMode::BetweenTurns => vec![
                     Message::system(self.system_prompt.clone()),
-                    Message::user(format!("Conversation summary so far:\n{summary}")),
+                    Message::user(format!(
+                        "Conversation summary so far:\n{summary}{task_suffix}"
+                    )),
                 ],
                 CompactionMode::MidTurnInteractive { user_input } => vec![
                     Message::system(self.system_prompt.clone()),
-                    Message::user(build_mid_turn_resume_prompt(user_input, &summary)),
+                    Message::user(format!(
+                        "{}{task_suffix}",
+                        build_mid_turn_resume_prompt(user_input, &summary)
+                    )),
                 ],
                 CompactionMode::GoalBetweenIterations { .. } => {
                     vec![Message::system(self.system_prompt.clone())]
@@ -637,10 +723,12 @@ impl<C: LlmClient> Agent<C> {
                     verify_code,
                 } => vec![
                     Message::system(self.system_prompt.clone()),
-                    Message::user(build_post_compaction_prompt(
+                    Message::user(build_post_compaction_prompt_with_tasks(
                         objective,
                         &summary,
                         verify_code,
+                        self.tasks_enabled,
+                        task_ctx.as_deref(),
                     )),
                 ],
             };
@@ -665,6 +753,7 @@ impl<C: LlmClient> Agent<C> {
                 &self.messages,
                 mode,
                 self.budgets.context_window,
+                task_ctx.as_deref(),
             ) {
                 self.messages = trimmed;
                 if self.last_summary.is_none() && self.messages.len() > 1 {
@@ -696,6 +785,7 @@ impl<C: LlmClient> Agent<C> {
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> Option<String> {
         let mut summary_messages = cache_aligned_summary_messages(&self.messages, summary_messages);
+        collapse_superseded_tasks_in_summary_input(&mut summary_messages);
         summary_messages.push(Message::user(request_prompt));
 
         let resp = match self.client.chat_completion(&summary_messages, &[]).await {

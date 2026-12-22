@@ -4,6 +4,12 @@ use crate::agent::AgentEvent;
 
 #[allow(clippy::print_stdout)]
 pub(super) fn emit_json_event(ev: &AgentEvent) {
+    if let Some(payload) = json_event_payload(ev) {
+        println!("{payload}");
+    }
+}
+
+pub(super) fn json_event_payload(ev: &AgentEvent) -> Option<serde_json::Value> {
     let payload = match ev {
         AgentEvent::GoalStarted {
             objective,
@@ -117,8 +123,64 @@ pub(super) fn emit_json_event(ev: &AgentEvent) {
                 "error": error,
             }),
         },
+        AgentEvent::AutoApproveChanged(_) => return None,
+        AgentEvent::TasksUpdated(tasks) => serde_json::json!({
+            "type": "tasks_updated",
+            "total": tasks.total(),
+            "done": tasks.done_count(),
+            "in_progress": tasks.in_progress_count(),
+            "pending": tasks.pending_count(),
+            "remaining": tasks.remaining_count(),
+            "current": tasks.current_item().map(|i| i.title.as_str()),
+            "items": tasks.items,
+        }),
         AgentEvent::TurnFinished => serde_json::json!({ "type": "turn_finished" }),
-        _ => return,
+        _ => return None,
     };
-    println!("{payload}");
+    Some(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::{TaskItem, TaskList, TaskStatus};
+
+    #[test]
+    fn tasks_updated_json_payload_has_expected_schema() {
+        let list = TaskList {
+            items: vec![
+                TaskItem {
+                    id: 1,
+                    title: "Done step".to_string(),
+                    status: TaskStatus::Done,
+                    note: None,
+                },
+                TaskItem {
+                    id: 2,
+                    title: "Active step".to_string(),
+                    status: TaskStatus::InProgress,
+                    note: None,
+                },
+                TaskItem {
+                    id: 3,
+                    title: "Next step".to_string(),
+                    status: TaskStatus::Pending,
+                    note: None,
+                },
+            ],
+            next_id: 4,
+        };
+        let payload = match json_event_payload(&AgentEvent::TasksUpdated(list)) {
+            Some(v) => v,
+            None => panic!("expected json payload"),
+        };
+        assert_eq!(payload["type"], "tasks_updated");
+        assert_eq!(payload["total"], 3);
+        assert_eq!(payload["done"], 1);
+        assert_eq!(payload["in_progress"], 1);
+        assert_eq!(payload["pending"], 1);
+        assert_eq!(payload["remaining"], 2);
+        assert_eq!(payload["current"], "Active step");
+        assert_eq!(payload["items"].as_array().map(Vec::len), Some(3));
+    }
 }

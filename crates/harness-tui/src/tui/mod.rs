@@ -43,6 +43,7 @@ use harness_core::osc::{BlockedKind, Osc7501Reporter, Osc7577Reporter, OscStatus
 use harness_core::prefs::PrefsStore;
 pub use harness_core::session::TranscriptItem;
 use harness_core::session::{Session, SessionStore};
+use harness_core::tasks::TaskStore;
 
 use events::{
     dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event,
@@ -86,6 +87,7 @@ pub struct TuiOptions {
     pub scip_auto_index: bool,
     /// Periodic freshness re-check interval in seconds; 0 disables.
     pub scip_auto_interval: u64,
+    pub tasks_enabled: bool,
 }
 
 struct TerminalGuard {
@@ -149,7 +151,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
     exit_code
 }
 
-async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
+async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
     install_panic_hook();
     let mut guard = TerminalGuard::enter()?;
     let mut app = App::new(
@@ -161,6 +163,8 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
     );
     app.shared_mode = agent.shared_mode();
     app.icon_mode = opts.icon_mode;
+    app.tasks_enabled = opts.tasks_enabled;
+    agent.set_tasks_enabled(opts.tasks_enabled);
     app.agent_snapshot = Some(agent.messages_snapshot());
     app.jobs_dir = Some(agent.jobs_dir());
     app.mcp = Some(opts.mcp);
@@ -188,6 +192,8 @@ async fn run_inner<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) ->
         app.apply_loaded_session(session);
         app.context_tokens = agent.context_tokens();
     }
+    agent.bind_task_session(app.session.id.clone(), TaskStore::global().ok());
+    app.tasks = agent.tasks().clone();
     if let Some(log_path) = debug_log::log_path() {
         app.debug_mode = true;
         app.show_toast(
@@ -608,7 +614,19 @@ fn sync_terminal_integrations<W: Write>(
             },
         )
     } else if task_active || !app.queued_messages.is_empty() {
-        (HerdrState::Working, OscStatus::Working { msg: None })
+        let msg = if app.tasks_enabled && task_active {
+            app.tasks.current_item().map(|item| {
+                format!(
+                    "{}/{}: {}",
+                    app.tasks.done_count(),
+                    app.tasks.total(),
+                    item.title
+                )
+            })
+        } else {
+            None
+        };
+        (HerdrState::Working, OscStatus::Working { msg })
     } else {
         (HerdrState::Idle, OscStatus::Idle)
     };

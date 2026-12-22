@@ -48,8 +48,7 @@ use rename::handle_rename_keys;
 use mouse::classify_click;
 use vim::handle_vim_normal_key;
 
-use agent::load_selected_session;
-pub(crate) use agent::{handle_agent_event, handle_user_shell_done};
+pub(crate) use agent::{handle_agent_event, handle_user_shell_done, load_selected_session};
 use modals::{
     handle_approval_key, handle_elicitation_key, handle_help_modal_key, handle_search_key,
     handle_system_prompt_modal_key,
@@ -483,6 +482,12 @@ pub(super) async fn handle_mouse_event<C: LlmClient + 'static>(
             if let Some(pill) = app.jump_pill_area {
                 if App::rect_contains(pill, mouse.column, mouse.row) {
                     app.scroll_to_bottom();
+                    return true;
+                }
+            }
+            if let Some(bar) = app.tasks_bar_area {
+                if App::rect_contains(bar, mouse.column, mouse.row) {
+                    app.show_tasks_drawer = !app.show_tasks_drawer;
                     return true;
                 }
             }

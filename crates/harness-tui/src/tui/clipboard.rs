@@ -109,8 +109,8 @@ impl App {
                             let lang = match kind {
                                 ToolRoute::Builtin(ToolKind::Bash) => "bash",
                                 ToolRoute::Builtin(ToolKind::ExecuteCode) => "python",
-                                ToolRoute::Builtin(ToolKind::Skill) => "json",
-                                ToolRoute::Mcp { .. } => "json",
+                                ToolRoute::Builtin(ToolKind::Skill | ToolKind::Tasks)
+                                | ToolRoute::Mcp { .. } => "json",
                             };
                             out.push_str(&format!(
                                 "{}:\n```{lang}\n{command}\n```\n{}\n",

@@ -167,6 +167,9 @@ pub(crate) fn handle_agent_event(
                 };
             }
         }
+        AgentEvent::TasksUpdated(tasks) => {
+            app.tasks = tasks;
+        }
         AgentEvent::GoalStarted {
             objective,
             max_iterations,
@@ -351,7 +354,7 @@ Press Enter or 'u' in the popup to upgrade.",
     }
     false
 }
-pub(super) async fn load_selected_session<C: LlmClient + 'static>(
+pub(crate) async fn load_selected_session<C: LlmClient + 'static>(
     app: &mut App,
     session_id: &str,
     agent: &Arc<Mutex<Agent<C>>>,
@@ -367,13 +370,20 @@ pub(super) async fn load_selected_session<C: LlmClient + 'static>(
     };
     match store.load(session_id) {
         Ok(loaded) => {
-            let mut guard = agent.lock().await;
-            guard.load_messages(loaded.messages.clone());
-            guard.set_cumulative_tokens(loaded.usage.total_tokens);
-            let ctx_tok = guard.context_tokens();
-            drop(guard);
+            if loaded.id == app.session.id {
+                return;
+            }
+            let id = loaded.id.clone();
+            let msgs = loaded.messages.clone();
+            let total_tokens = loaded.usage.total_tokens;
             app.apply_loaded_session(loaded);
-            app.context_tokens = ctx_tok;
+            let mut guard = agent.lock().await;
+            guard.load_messages(msgs);
+            guard.set_cumulative_tokens(total_tokens);
+            guard.bind_task_session(id, harness_core::tasks::TaskStore::global().ok());
+            app.tasks = guard.tasks().clone();
+            app.show_tasks_drawer = false;
+            app.context_tokens = guard.context_tokens();
         }
         Err(err) => {
             app.push_transcript(TranscriptItem::Error(format!("{err:#}")));

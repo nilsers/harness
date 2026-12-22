@@ -23,6 +23,7 @@ pub mod pricing;
 pub mod session;
 pub mod skills;
 pub mod snapshots;
+pub mod tasks;
 pub mod theme;
 pub mod tool;
 pub mod upgrade;

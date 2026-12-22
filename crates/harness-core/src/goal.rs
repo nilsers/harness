@@ -86,6 +86,14 @@ fn extract_tag(text: &str, tag: &str) -> Option<String> {
 }
 
 pub fn build_goal_initial_prompt(objective: &str, verify_code: Option<&str>) -> String {
+    build_goal_initial_prompt_with_tasks(objective, verify_code, false)
+}
+
+pub fn build_goal_initial_prompt_with_tasks(
+    objective: &str,
+    verify_code: Option<&str>,
+    tasks_enabled: bool,
+) -> String {
     let verify_note = match verify_code {
         Some(code) => format!(
             "\n\nVerification gate: When you emit <GOAL_COMPLETE>, the harness will automatically \
@@ -93,12 +101,17 @@ pub fn build_goal_initial_prompt(objective: &str, verify_code: Option<&str>) -> 
         ),
         None => String::new(),
     };
+    let tasks_line = if tasks_enabled {
+        "\n- Track multi-step progress in the `tasks` tool (`plan` once, then `start` / `done` with `next_id`) rather than rewriting full checklists in prose."
+    } else {
+        ""
+    };
 
     format!(
         "GOAL MODE ACTIVATED.\n\
          Objective: {objective}{verify_note}\n\n\
          Instructions:\n\
-         - Work autonomously using `bash` (files/processes) and `execute_code` (stateful Python 3) until the objective is completely achieved and verified. Chain and batch related commands (e.g., using `&&`, `;`, pipes, or subshells) together within a single `bash` call rather than issuing separate tool calls for each step.\n\
+         - Work autonomously using `bash` (files/processes) and `execute_code` (stateful Python 3) until the objective is completely achieved and verified. Chain and batch related commands (e.g., using `&&`, `;`, pipes, or subshells) together within a single `bash` call rather than issuing separate tool calls for each step.{tasks_line}\n\
          - Test and verify your work before finishing.\n\
          - Keep a work trail: after each phase, note the decision, why you chose it, the evidence (commit SHA or check output), and the result (green / reverted / INCONCLUSIVE / open). When wrong, add a new trail entry; never edit history.\n\
          - When finished and verified, report the outcome as a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (the title after `[!SUMMARY]` becomes the callout heading, e.g. `[!SUMMARY] Goal achieved`).\n\
@@ -111,14 +124,28 @@ pub fn build_goal_nudge_prompt(
     max_iterations: Option<NonZeroUsize>,
     objective: &str,
 ) -> String {
+    build_goal_nudge_prompt_with_tasks(iteration, max_iterations, objective, false)
+}
+
+pub fn build_goal_nudge_prompt_with_tasks(
+    iteration: usize,
+    max_iterations: Option<NonZeroUsize>,
+    objective: &str,
+    tasks_enabled: bool,
+) -> String {
     let iter_label = match max_iterations {
         Some(max) => format!("{iteration}/{max}"),
         None => format!("{iteration}"),
     };
+    let tasks_hint = if tasks_enabled {
+        " Advance your `tasks` checklist as you work."
+    } else {
+        ""
+    };
     format!(
         "Goal iteration {iter_label} — the goal is not marked complete yet.\n\
          Objective: {objective}\n\
-         Continue working toward the goal, chaining and batching related commands within single `bash` calls when possible. Verify your results using `bash` or `execute_code`, and once done report a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if stuck)."
+         Continue working toward the goal, chaining and batching related commands within single `bash` calls when possible.{tasks_hint} Verify your results using `bash` or `execute_code`, and once done report a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if stuck)."
     )
 }
 
@@ -135,12 +162,26 @@ pub fn build_post_compaction_prompt(
     summary: &str,
     verify_code: Option<&str>,
 ) -> String {
-    let initial = build_goal_initial_prompt(objective, verify_code);
+    build_post_compaction_prompt_with_tasks(objective, summary, verify_code, false, None)
+}
+
+pub fn build_post_compaction_prompt_with_tasks(
+    objective: &str,
+    summary: &str,
+    verify_code: Option<&str>,
+    tasks_enabled: bool,
+    task_context: Option<&str>,
+) -> String {
+    let initial = build_goal_initial_prompt_with_tasks(objective, verify_code, tasks_enabled);
+    let task_block = match task_context {
+        Some(ctx) if !ctx.trim().is_empty() => format!("\n\n{ctx}"),
+        _ => String::new(),
+    };
     format!(
         "{initial}\n\n\
          --- Progress Checkpoint (from earlier iterations) ---\n\
          {summary}\n\
-         --- End Checkpoint ---\n\
+         --- End Checkpoint ---{task_block}\n\
          Continue from the next remaining step."
     )
 }

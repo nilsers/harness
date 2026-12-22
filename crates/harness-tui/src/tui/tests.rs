@@ -1930,3 +1930,179 @@ async fn form_elicitation_enter_submits_typed_json() {
     assert_eq!(app.input, "");
     assert!(active_task.is_none());
 }
+
+#[tokio::test]
+async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selection() {
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use tokio::sync::{mpsc, Mutex};
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/project".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    for i in 0..40 {
+        app.transcript
+            .push(TranscriptItem::User(format!("msg {i}")));
+    }
+    app.scroll_state = ScrollState::Manual(5);
+    app.tasks = harness_core::tasks::TaskList {
+        items: vec![harness_core::tasks::TaskItem {
+            id: 1,
+            title: "Verify bar click".to_string(),
+            status: harness_core::tasks::TaskStatus::InProgress,
+            note: None,
+        }],
+        next_id: 2,
+    };
+
+    let mut term = match Terminal::new(TestBackend::new(80, 24)) {
+        Ok(t) => t,
+        Err(e) => panic!("terminal: {e}"),
+    };
+    if let Err(e) = term.draw(|f| crate::ui::render(f, &mut app, &crate::theme::Palette::ansi())) {
+        panic!("draw: {e}");
+    }
+    let Some(bar_rect) = app.tasks_bar_area else {
+        panic!("expected visible tasks_bar_area");
+    };
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Arc::new(Mutex::new(Agent::new(
+        client,
+        &cfg,
+        app.shared_mode.clone(),
+    )));
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    super::events::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        &agent,
+        &event_tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(app.show_tasks_drawer);
+
+    // Re-render with drawer open and scrolled transcript, then click the updated visible bar rect
+    if let Err(e) = term.draw(|f| crate::ui::render(f, &mut app, &crate::theme::Palette::ansi())) {
+        panic!("draw open: {e}");
+    }
+    let Some(updated_bar) = app.tasks_bar_area else {
+        panic!("expected updated tasks_bar_area");
+    };
+    assert_eq!(bar_rect.y, updated_bar.y);
+    super::events::handle_mouse_event(
+        &mut app,
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: updated_bar.x + 2,
+            row: updated_bar.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &agent,
+        &active_task,
+    )
+    .await;
+    assert!(!app.show_tasks_drawer);
+    assert!(app.selection.is_none());
+}
+
+#[tokio::test]
+async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
+    use tokio::sync::{mpsc, Mutex};
+
+    let dir = temp_test_dir("slash_tasks");
+    let task_store = harness_core::tasks::TaskStore::in_dir(dir.join("tasks"));
+    let prefs_store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        dir.display().to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.prefs_store = Some(prefs_store.clone());
+
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let mut raw_agent = Agent::new(client, &cfg, app.shared_mode.clone());
+    raw_agent.bind_task_session(app.session.id.clone(), Some(task_store.clone()));
+
+    let mut seed_list = harness_core::tasks::TaskList::default();
+    let _ = seed_list.apply_action(harness_core::tool::TasksArgs {
+        action: harness_core::tool::TaskAction::Plan,
+        steps: Some(vec!["Persist task".to_string()]),
+        id: None,
+        next_id: None,
+        note: None,
+    });
+    let _ = task_store.save_checked(&app.session.id, &seed_list, None);
+    raw_agent.bind_task_session(app.session.id.clone(), Some(task_store.clone()));
+    app.tasks = raw_agent.tasks().clone();
+
+    let agent = Arc::new(Mutex::new(raw_agent));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut active_task = None;
+
+    // /tasks show & hide
+    super::commands::handle_slash_command(&mut app, "/tasks show", &agent, &tx, &mut active_task)
+        .await;
+    assert!(app.show_tasks_drawer);
+    super::commands::handle_slash_command(&mut app, "/tasks hide", &agent, &tx, &mut active_task)
+        .await;
+    assert!(!app.show_tasks_drawer);
+
+    // /tasks off persists preference & clears in-memory tasks without deleting .md
+    super::commands::handle_slash_command(&mut app, "/tasks off", &agent, &tx, &mut active_task)
+        .await;
+    assert!(!app.tasks_enabled);
+    assert!(app.tasks.is_empty());
+    assert!(dir
+        .join("tasks")
+        .join(format!("{}.md", app.session.id))
+        .exists());
+    assert_eq!(
+        prefs_store.load().ok().and_then(|p| p.tasks_enabled),
+        Some(false)
+    );
+
+    // /tasks on restores preference and reloads .md
+    super::commands::handle_slash_command(&mut app, "/tasks on", &agent, &tx, &mut active_task)
+        .await;
+    assert!(app.tasks_enabled);
+    assert_eq!(app.tasks.total(), 1);
+    assert_eq!(
+        prefs_store.load().ok().and_then(|p| p.tasks_enabled),
+        Some(true)
+    );
+
+    // /new preserves previous session's .md file
+    let first_id = app.session.id.clone();
+    super::commands::handle_slash_command(&mut app, "/new", &agent, &tx, &mut active_task).await;
+    assert_ne!(app.session.id, first_id);
+    assert!(dir.join("tasks").join(format!("{first_id}.md")).exists());
+
+    // /clear deletes the current bound session's .md file
+    let second_id = app.session.id.clone();
+    let _ = task_store.save_checked(&second_id, &seed_list, None);
+    agent
+        .lock()
+        .await
+        .bind_task_session(second_id.clone(), Some(task_store.clone()));
+    assert!(dir.join("tasks").join(format!("{second_id}.md")).exists());
+    super::commands::handle_slash_command(&mut app, "/clear", &agent, &tx, &mut active_task).await;
+    assert!(!dir.join("tasks").join(format!("{second_id}.md")).exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

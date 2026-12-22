@@ -357,3 +357,16 @@ fn allows_skill_loading_in_plan_mode() {
         PlanModeDecision::AllowReadOnly
     );
 }
+
+#[test]
+fn allows_tasks_in_confirm_and_plan_modes() {
+    let payload = r#"{"action":"plan","steps":["Inspect","Edit"]}"#;
+    assert_eq!(
+        classify_command_risk(ToolKind::Tasks, payload, wd()),
+        CommandRisk::Safe
+    );
+    assert_eq!(
+        classify_plan_mode_command(ToolKind::Tasks, payload),
+        PlanModeDecision::AllowReadOnly
+    );
+}

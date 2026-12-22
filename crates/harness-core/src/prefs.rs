@@ -39,6 +39,9 @@ pub struct UserPrefs {
     /// Opt in to background SCIP auto-indexing in the TUI (default off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scip_auto_index: Option<bool>,
+    /// Enable or disable durable task tracking (`tasks` tool and TUI bar/drawer; default on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks_enabled: Option<bool>,
 }
 
 impl UserPrefs {

@@ -96,6 +96,7 @@ fn no_agents_md_flag_disables_reading() {
         reasoning_effort: None,
         workdir: Some(tmpdir.clone()),
         no_code_intel: false,
+        no_tasks: false,
         timeout: 30,
         max_turns: None,
         max_output_bytes: None,

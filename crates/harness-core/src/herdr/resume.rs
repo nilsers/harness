@@ -155,6 +155,9 @@ impl HerdrResumeDefaults {
         if config.no_update_check {
             args.push("--no-update-check".to_string());
         }
+        if config.no_tasks {
+            args.push("--no-tasks".to_string());
+        }
         Self { static_args: args }
     }
 }

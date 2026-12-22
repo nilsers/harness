@@ -119,6 +119,15 @@ pub(super) async fn handle_main_key<C: LlmClient + 'static>(
         KeyCode::Char('s') if key.modifiers == KeyModifiers::CONTROL => {
             app.toggle_session_sidebar();
         }
+        KeyCode::Char('t') if key.modifiers == KeyModifiers::CONTROL => {
+            if !app.tasks_enabled {
+                app.show_toast("Task tracking is disabled (/tasks on)", ToastLevel::Info);
+            } else if app.tasks.is_empty() {
+                app.show_toast("No tasks in this session yet", ToastLevel::Info);
+            } else {
+                app.show_tasks_drawer = !app.show_tasks_drawer;
+            }
+        }
         KeyCode::Char('y') if key.modifiers == KeyModifiers::CONTROL => {
             if let Some(sel) = app.selection.filter(|s| s.anchor != s.focus) {
                 let text = app.extract_selection_text(sel);

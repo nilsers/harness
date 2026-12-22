@@ -1,12 +1,13 @@
 //! Slash commands for session management and input history.
 
-use super::super::events::ActiveTask;
+use super::super::events::{load_selected_session, ActiveTask};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use harness_core::agent::Agent;
 use harness_core::llm::LlmClient;
 use harness_core::session::{Session, TranscriptItem};
+use harness_core::tasks::{TaskList, TaskStore};
 
 use super::super::clipboard::CopyTarget;
 use super::super::state::{App, SessionSelection, ToastLevel};
@@ -61,21 +62,7 @@ pub(super) async fn resume_cmd<C: LlmClient + 'static>(
         app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
         return;
     }
-    match store.load(rest) {
-        Ok(loaded) => {
-            let mut guard = agent.lock().await;
-            guard.load_messages(loaded.messages.clone());
-            guard.set_cumulative_tokens(loaded.usage.total_tokens);
-            let ctx_tok = guard.context_tokens();
-            drop(guard);
-            app.apply_loaded_session(loaded);
-            app.context_tokens = ctx_tok;
-        }
-        Err(err) => {
-            app.push_transcript(TranscriptItem::Error(format!("{err:#}")));
-            app.scroll_to_bottom();
-        }
-    }
+    load_selected_session(app, rest, agent).await;
 }
 
 pub(super) async fn new_cmd<C: LlmClient + 'static>(
@@ -87,8 +74,15 @@ pub(super) async fn new_cmd<C: LlmClient + 'static>(
         app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
         return;
     }
-    agent.lock().await.clear_history();
     app.session = Session::new(app.model.clone(), app.workdir.clone());
+    {
+        let mut guard = agent.lock().await;
+        guard.clear_history();
+        guard.bind_task_session(app.session.id.clone(), TaskStore::global().ok());
+    }
+    app.tasks = TaskList::default();
+    app.show_tasks_drawer = false;
+    app.tasks_bar_area = None;
     app.session_dirty = false;
     app.session_persisted = false;
     app.transcript.clear();
@@ -144,7 +138,14 @@ pub(super) async fn clear_cmd<C: LlmClient + 'static>(
         app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
         return;
     }
-    agent.lock().await.clear_history();
+    {
+        let mut guard = agent.lock().await;
+        guard.clear_tasks();
+        guard.clear_history();
+    }
+    app.tasks = TaskList::default();
+    app.show_tasks_drawer = false;
+    app.tasks_bar_area = None;
     app.transcript.clear();
     app.transcript_timestamps.clear();
     app.expanded_items.clear();

@@ -5,10 +5,12 @@ use tokio::sync::mpsc;
 use crate::config::GOAL_MAX_TURNS;
 use crate::debug_log;
 use crate::goal::{
-    build_goal_initial_prompt, build_goal_nudge_prompt, build_post_compaction_prompt,
-    build_verification_failed_prompt, parse_goal_signal, GoalOutcome, GoalSignal,
+    build_goal_initial_prompt_with_tasks, build_goal_nudge_prompt_with_tasks,
+    build_post_compaction_prompt_with_tasks, build_verification_failed_prompt, parse_goal_signal,
+    GoalOutcome, GoalSignal,
 };
 use crate::model_limits::ContextWindowSource;
+use crate::tasks::task_context_budget_bytes;
 use crate::tool::ToolOutput;
 
 use super::compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
@@ -54,7 +56,8 @@ pub async fn run_goal<C: LlmClient>(
         max_iterations,
     });
 
-    let mut prompt = build_goal_initial_prompt(objective, verify_code);
+    let mut prompt =
+        build_goal_initial_prompt_with_tasks(objective, verify_code, agent.tasks_enabled);
     let goal_turn_limit = NonZeroUsize::new(agent.max_turns.unwrap_or(GOAL_MAX_TURNS));
     let mut idle_rounds = 0usize;
     let mut iteration = 0usize;
@@ -95,7 +98,18 @@ pub async fn run_goal<C: LlmClient>(
                 )
                 .await
             {
-                prompt = build_post_compaction_prompt(objective, &summary, verify_code);
+                let task_ctx = (agent.tasks_enabled && !agent.tasks.is_empty()).then(|| {
+                    agent
+                        .tasks
+                        .format_for_context(task_context_budget_bytes(agent.budgets.context_window))
+                });
+                prompt = build_post_compaction_prompt_with_tasks(
+                    objective,
+                    &summary,
+                    verify_code,
+                    agent.tasks_enabled,
+                    task_ctx.as_deref(),
+                );
             }
         }
 
@@ -196,7 +210,12 @@ pub async fn run_goal<C: LlmClient>(
                             return GoalOutcome::Blocked(reason);
                         }
                     }
-                    prompt = build_goal_nudge_prompt(iteration, max_iterations, objective);
+                    prompt = build_goal_nudge_prompt_with_tasks(
+                        iteration,
+                        max_iterations,
+                        objective,
+                        agent.tasks_enabled,
+                    );
                 }
             },
         }

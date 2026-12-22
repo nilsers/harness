@@ -2254,3 +2254,128 @@ fn renders_transcript_scrollbar_at_extreme_terminal_sizes_without_panic() {
         }
     }
 }
+
+#[test]
+fn tasks_bar_hidden_when_empty_or_disabled_and_renders_when_populated() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let mut terminal = match make_terminal(80, 24) {
+        Some(t) => t,
+        None => panic!("terminal"),
+    };
+    let empty_rendered = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(!empty_rendered.contains("TASKS"));
+    assert!(app.tasks_bar_area.is_none());
+
+    app.tasks = harness_core::tasks::TaskList {
+        items: vec![
+            harness_core::tasks::TaskItem {
+                id: 1,
+                title: "Inspect code".to_string(),
+                status: harness_core::tasks::TaskStatus::Done,
+                note: None,
+            },
+            harness_core::tasks::TaskItem {
+                id: 2,
+                title: "Wire TUI bar".to_string(),
+                status: harness_core::tasks::TaskStatus::InProgress,
+                note: None,
+            },
+        ],
+        next_id: 3,
+    };
+    let rendered = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(rendered.contains("TASKS 1/2"), "bar missing:\n{rendered}");
+    assert!(rendered.contains("#2 Wire TUI bar"));
+    assert!(rendered.contains("1 left"));
+    assert!(app.tasks_bar_area.is_some());
+
+    app.tasks_enabled = false;
+    let disabled_rendered = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(!disabled_rendered.contains("TASKS 1/2"));
+    assert!(app.tasks_bar_area.is_none());
+}
+
+#[test]
+fn tasks_drawer_suppresses_on_short_terminal_and_preserves_transcript_wrap_width() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.tasks = harness_core::tasks::TaskList {
+        items: (1..=6)
+            .map(|id| harness_core::tasks::TaskItem {
+                id,
+                title: format!("Task item {id}"),
+                status: if id == 1 {
+                    harness_core::tasks::TaskStatus::InProgress
+                } else {
+                    harness_core::tasks::TaskStatus::Pending
+                },
+                note: None,
+            })
+            .collect(),
+        next_id: 7,
+    };
+    app.show_tasks_drawer = true;
+
+    let mut tall = match make_terminal(80, 30) {
+        Some(t) => t,
+        None => panic!("tall terminal"),
+    };
+    app.show_tasks_drawer = false;
+    let _ = draw_to_string(&mut tall, &mut app, &Palette::ansi());
+    let closed_width = app.transcript_area.width;
+
+    app.show_tasks_drawer = true;
+    let open_rendered = draw_to_string(&mut tall, &mut app, &Palette::ansi());
+    assert_eq!(app.transcript_area.width, closed_width);
+    assert!(app.transcript_area.height >= 5);
+    assert!(open_rendered.contains("Tasks (0/6 done · 6 left)"));
+
+    // Very short terminal (40x11): drawer suppresses cleanly, transcript keeps >= 5 rows
+    let mut short = match make_terminal(40, 11) {
+        Some(t) => t,
+        None => panic!("short terminal"),
+    };
+    let short_rendered = draw_to_string(&mut short, &mut app, &Palette::ansi());
+    assert!(app.transcript_area.height >= 5);
+    assert!(!short_rendered.contains("Tasks (0/6 done"));
+}
+
+#[test]
+fn tasks_bar_truncates_narrow_utf8_titles_without_panic() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.tasks = harness_core::tasks::TaskList {
+        items: vec![harness_core::tasks::TaskItem {
+            id: 1,
+            title: "🚀 Implement multi-byte UTF-8 checklist rendering αβγδ".to_string(),
+            status: harness_core::tasks::TaskStatus::InProgress,
+            note: None,
+        }],
+        next_id: 2,
+    };
+    app.show_tasks_drawer = true;
+    for w in [20u16, 28, 36] {
+        let mut term = match make_terminal(w, 20) {
+            Some(t) => t,
+            None => panic!("term {w}"),
+        };
+        let rendered = draw_to_string(&mut term, &mut app, &Palette::ansi());
+        assert!(rendered.contains("TASKS 0/1"));
+    }
+}

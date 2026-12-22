@@ -1758,3 +1758,444 @@ fn envelope_output(text: &str) -> String {
         None => panic!("envelope has no output string"),
     }
 }
+
+fn tasks_tool_response(
+    call_id: &str,
+    arguments: serde_json::Value,
+    total_tokens: u64,
+) -> Result<ChatCompletionResponse> {
+    tool_response(call_id, "tasks", arguments, total_tokens)
+}
+
+#[tokio::test]
+async fn tasks_tool_works_in_confirm_and_plan_modes_without_approval_and_persists_to_store() {
+    let store_dir = skill_test_dir("tasks_confirm_plan");
+    let store = crate::tasks::TaskStore::in_dir(store_dir.clone());
+    let client = Arc::new(MockLlmClient::new(vec![
+        tasks_tool_response(
+            "c1",
+            serde_json::json!({ "action": "plan", "steps": ["Inspect", "Verify"] }),
+            120,
+        ),
+        tasks_tool_response("c2", serde_json::json!({ "action": "start", "id": 1 }), 140),
+        tasks_tool_response(
+            "c3",
+            serde_json::json!({ "action": "done", "id": 1, "next_id": 2 }),
+            160,
+        ),
+        text_response("Planned and started step 2.", 180),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+
+    // Start in Plan Mode, verify no PlanMode block and no RequestApproval even when switched to Confirm.
+    let mode = SharedExecutionMode::new(ExecutionMode::Plan);
+    let mut agent = Agent::new(client.clone(), &cfg, mode.clone());
+    agent.bind_task_session("sess-plan".to_string(), Some(store.clone()));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "plan work", &tx).await;
+    let events = drain_events(&mut rx);
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        AgentEvent::RequestApproval { .. } | AgentEvent::ToolBlockedInPlanMode { .. }
+    )));
+    assert_eq!(agent.tasks().done_count(), 1);
+    assert_eq!(agent.tasks().in_progress_count(), 1);
+
+    let on_disk = match store.load_if_exists("sess-plan") {
+        Ok(Some(loaded)) => loaded.list,
+        other => panic!("expected saved tasks on disk: {other:?}"),
+    };
+    assert_eq!(on_disk, *agent.tasks());
+
+    // Now switch to Confirm mode and complete step 2 without triggering RequestApproval.
+    mode.set(ExecutionMode::Confirm);
+    let confirm_client = Arc::new(MockLlmClient::new(vec![
+        tasks_tool_response("c4", serde_json::json!({ "action": "done", "id": 2 }), 120),
+        text_response("All done.", 140),
+    ]));
+    let mut confirm_agent = Agent::new(confirm_client, &cfg, mode);
+    confirm_agent.bind_task_session("sess-plan".to_string(), Some(store.clone()));
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    run_turn(&mut confirm_agent, "finish step 2", &tx2).await;
+    let events2 = drain_events(&mut rx2);
+    assert!(!events2
+        .iter()
+        .any(|e| matches!(e, AgentEvent::RequestApproval { .. })));
+    assert_eq!(confirm_agent.tasks().done_count(), 2);
+    assert_eq!(confirm_agent.tasks().remaining_count(), 0);
+    let _ = fs::remove_dir_all(&store_dir);
+}
+
+#[tokio::test]
+async fn tasks_tool_picks_up_external_disk_edits_between_turns() {
+    let store_dir = skill_test_dir("tasks_external_edit");
+    let store = crate::tasks::TaskStore::in_dir(store_dir.clone());
+    let client = Arc::new(MockLlmClient::new(vec![
+        tasks_tool_response(
+            "c1",
+            serde_json::json!({ "action": "plan", "steps": ["One", "Two"] }),
+            100,
+        ),
+        text_response("Planned.", 120),
+        tasks_tool_response("c2", serde_json::json!({ "action": "list" }), 100),
+        text_response("Listed.", 120),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    agent.bind_task_session("sess-ext".to_string(), Some(store.clone()));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "plan", &tx).await;
+    let _ = drain_events(&mut rx);
+
+    // Edit file externally on disk between turns.
+    let path = match store.task_path("sess-ext") {
+        Ok(p) => p,
+        Err(e) => panic!("task path: {e}"),
+    };
+    assert!(fs::write(
+        &path,
+        "# Tasks (session: sess-ext)\n\n- [x] #1 One\n- [~] #2 Edited externally\n"
+    )
+    .is_ok());
+
+    run_turn(&mut agent, "check list", &tx).await;
+    let _ = drain_events(&mut rx);
+    assert_eq!(agent.tasks().done_count(), 1);
+    assert_eq!(agent.tasks().items[1].title, "Edited externally");
+    let _ = fs::remove_dir_all(&store_dir);
+}
+
+#[tokio::test]
+async fn tasks_only_turns_still_hit_idle_goal_rounds() {
+    let client = Arc::new(MockLlmClient::new(vec![
+        tasks_tool_response(
+            "c1",
+            serde_json::json!({ "action": "plan", "steps": ["Step 1"] }),
+            100,
+        ),
+        text_response("Thinking about step 1.", 110),
+        tasks_tool_response("c2", serde_json::json!({ "action": "start", "id": 1 }), 120),
+        text_response("Still working on step 1.", 130),
+        tasks_tool_response("c3", serde_json::json!({ "action": "list" }), 140),
+        text_response("Checking tasks.", 150),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let outcome = run_goal(
+        &mut agent,
+        "do real work",
+        None,
+        NonZeroUsize::new(10),
+        100_000,
+        24,
+        tx,
+    )
+    .await;
+    let _ = drain_events(&mut rx);
+    assert!(
+        matches!(outcome, GoalOutcome::Blocked(ref r) if r.contains("consecutive iterations used no tools")),
+        "expected stall block, got {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pairing() {
+    let client = Arc::new(MockLlmClient::new(vec![text_response(
+        "Summary: task 1 done, task 2 active.",
+        80,
+    )]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(
+        client.clone(),
+        &cfg,
+        SharedExecutionMode::new(ExecutionMode::Auto),
+    );
+    agent.tasks = crate::tasks::TaskList {
+        items: vec![
+            crate::tasks::TaskItem {
+                id: 1,
+                title: "First".to_string(),
+                status: crate::tasks::TaskStatus::Done,
+                note: None,
+            },
+            crate::tasks::TaskItem {
+                id: 2,
+                title: "Second".to_string(),
+                status: crate::tasks::TaskStatus::InProgress,
+                note: None,
+            },
+        ],
+        next_id: 3,
+    };
+
+    // Older group (superseded) + 2 recent groups (kept verbatim by MIN_RECENT_GROUPS=2)
+    agent.messages.push(Message::user("start"));
+    agent.messages.push(Message {
+        role: "assistant".to_string(),
+        content: None,
+        tool_calls: Some(vec![ToolCall {
+            id: "old_task_call".to_string(),
+            kind: "function".to_string(),
+            function: FunctionCall {
+                name: "tasks".to_string(),
+                arguments: serde_json::json!({ "action": "plan", "steps": ["First", "Second"] })
+                    .to_string(),
+            },
+        }]),
+        tool_call_id: None,
+    });
+    agent
+        .messages
+        .push(Message::tool("old_task_call", "Tasks (0/2 done): ..."));
+    agent.messages.push(Message::user("recent 1"));
+    agent.messages.push(Message::user("recent 2"));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    assert!(agent.compact_conversation(&tx).await);
+    let _ = drain_events(&mut rx);
+
+    let req = match client.seen_requests().into_iter().next() {
+        Some(r) => r,
+        None => panic!("expected summarizer request"),
+    };
+    let old_assistant = req.iter().find(|m| {
+        m.tool_calls
+            .as_ref()
+            .is_some_and(|tcs| tcs.iter().any(|tc| tc.id == "old_task_call"))
+    });
+    let Some(old_assistant) = old_assistant else {
+        panic!("expected old_task_call in summary request");
+    };
+    let args_str = match old_assistant.tool_calls.as_ref() {
+        Some(calls) => &calls[0].function.arguments,
+        None => panic!("expected tool_calls on assistant"),
+    };
+    let parsed_json: serde_json::Value = match serde_json::from_str(args_str) {
+        Ok(v) => v,
+        Err(e) => panic!("collapsed args must remain valid JSON: {e}"),
+    };
+    assert_eq!(parsed_json["superseded"], true);
+
+    let old_tool = req
+        .iter()
+        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("old_task_call"));
+    assert_eq!(
+        old_tool.and_then(|m| m.content.as_deref()),
+        Some("[superseded task update]")
+    );
+
+    // Post-compaction user summary carries #2 Second
+    let summary_user = agent
+        .messages
+        .iter()
+        .skip(1)
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.as_deref())
+        .unwrap_or("");
+    assert!(
+        summary_user.contains("#2 Second"),
+        "expected active task re-injected in summary: {summary_user}"
+    );
+}
+
+#[tokio::test]
+async fn compaction_cooldown_prevents_loop_on_4k_window_and_context_pressure_hint_fires() {
+    // Summarizer fails so fallback trim runs, leaving context still above compact_tokens on a 4096 window;
+    // cooldown must suppress back-to-back proactive compaction on round 2.
+    let client = Arc::new(MockLlmClient::new(vec![
+        tasks_tool_response(
+            "t1",
+            serde_json::json!({ "action": "plan", "steps": ["Finish work"] }),
+            3_600,
+        ),
+        // Round 2 triggers compaction once: summarizer returns empty -> fallback trim runs
+        text_response("   ", 3_600),
+        // LLM response for round 2 after compaction
+        tasks_tool_response(
+            "t2",
+            serde_json::json!({ "action": "start", "id": 1 }),
+            3_600,
+        ),
+        // Round 3: context_tokens == 3600 >= compact_tokens (3276), but within cooldown -> NO second compaction!
+        text_response("Completed within cooldown.", 3_600),
+    ]));
+    let mut cfg = test_config();
+    cfg.context_window = Some(4_096);
+    cfg.compact_tokens = Some(3_276);
+    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "do task", &tx).await;
+    let events = drain_events(&mut rx);
+
+    let compactions = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::ContextCompacted { .. }))
+        .count();
+    assert!(
+        compactions <= 1,
+        "cooldown should prevent repeated proactive compaction, saw {compactions}"
+    );
+
+    // Verify context-pressure hint was appended on the tasks tool response when context_tokens >= 85% of compact_tokens
+    let pressure_msg = agent.messages.iter().find(|m| {
+        m.role == "tool"
+            && m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("of window used"))
+    });
+    assert!(
+        pressure_msg.is_some(),
+        "expected context-pressure hint in tool message: {:?}",
+        agent.messages
+    );
+}
+
+#[tokio::test]
+async fn opt_out_disables_tasks_tool_prompts_and_disk_writes_and_preserves_mcp_on_toggle() {
+    let store_dir = skill_test_dir("tasks_opt_out");
+    let store = crate::tasks::TaskStore::in_dir(store_dir.clone());
+    let client = Arc::new(MockLlmClient::new(vec![
+        tasks_tool_response(
+            "t1",
+            serde_json::json!({ "action": "plan", "steps": ["Should fail"] }),
+            100,
+        ),
+        text_response("Done without tasks.", 120),
+    ]));
+    let mut cfg = Config::parse_from(["harness", "--no-tasks", "--no-stream"]);
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+    agent.bind_task_session("sess-off".to_string(), Some(store.clone()));
+
+    assert!(!agent.tasks_enabled());
+    assert!(!agent.system_prompt_text().contains("# Task Tracking"));
+    assert!(agent.resolve_tool_route("tasks").is_none());
+    assert!(!agent
+        .all_tool_definitions()
+        .await
+        .iter()
+        .any(|d| d.function.name == "tasks"));
+    assert!(!crate::plan::plan_mode_system_addendum(false).contains("`tasks`"));
+    assert!(
+        !crate::goal::build_goal_initial_prompt_with_tasks("obj", None, false).contains("`tasks`")
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "hello", &tx).await;
+    let _ = drain_events(&mut rx);
+    assert!(
+        !store_dir.join("sess-off.md").exists(),
+        "disabled tasks must not write .md file"
+    );
+
+    // Simulate MCP context + toggle off/on preserving MCP resources context
+    agent.mcp_resources_context = "# MCP Resources\n- res://demo".to_string();
+    agent.set_tasks_enabled(true);
+    assert!(agent.system_prompt_text().contains("# Task Tracking"));
+    assert!(agent.system_prompt_text().contains("res://demo"));
+    assert!(agent
+        .all_tool_definitions()
+        .await
+        .iter()
+        .any(|d| d.function.name == "tasks"));
+
+    agent.set_tasks_enabled(false);
+    assert!(!agent.system_prompt_text().contains("# Task Tracking"));
+    assert!(agent.system_prompt_text().contains("res://demo"));
+    let _ = fs::remove_dir_all(&store_dir);
+}
+
+#[tokio::test]
+async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
+    let client = Arc::new(MockLlmClient::new(vec![text_response("Recovered.", 100)]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, SharedExecutionMode::new(ExecutionMode::Auto));
+
+    // Pending assistant tool_call for `tasks`, then disable tasks mid-turn.
+    agent.messages.push(Message::user("plan this"));
+    agent.messages.push(Message {
+        role: "assistant".to_string(),
+        content: None,
+        tool_calls: Some(vec![ToolCall {
+            id: "pending_tasks_1".to_string(),
+            kind: "function".to_string(),
+            function: FunctionCall {
+                name: "tasks".to_string(),
+                arguments: serde_json::json!({ "action": "plan", "steps": ["A"] }).to_string(),
+            },
+        }]),
+        tool_call_id: None,
+    });
+
+    agent.set_tasks_enabled(false);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut loop_detector = super::loop_detector::LoopDetector::default();
+    let mut doom = None;
+    let mut polls = std::collections::HashMap::new();
+    let tools = agent.all_tool_definitions().await;
+    let pending_call = vec![ToolCall {
+        id: "pending_tasks_1".to_string(),
+        kind: "function".to_string(),
+        function: FunctionCall {
+            name: "tasks".to_string(),
+            arguments: serde_json::json!({ "action": "plan", "steps": ["A"] }).to_string(),
+        },
+    }];
+    let res = super::turn::run_tool_calls(
+        &mut agent,
+        pending_call,
+        &tools,
+        &tx,
+        &mut loop_detector,
+        &mut doom,
+        &mut polls,
+    )
+    .await;
+    let _ = drain_events(&mut rx);
+    assert!(res.is_ok());
+
+    let tool_reply = agent
+        .messages
+        .iter()
+        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("pending_tasks_1"));
+    assert!(
+        tool_reply.is_some(),
+        "pending tasks tool_call must still receive a matching tool message"
+    );
+}
+
+#[test]
+fn tool_inventory_matches_tool_definitions_and_prompt_when_enabled() {
+    let cfg = Config::parse_from(["harness"]);
+    let agent = Agent::new(
+        Arc::new(MockLlmClient::new(Vec::new())),
+        &cfg,
+        SharedExecutionMode::new(ExecutionMode::Auto),
+    );
+    let defs = crate::tool::tool_definitions_for(true);
+    for kind in [
+        crate::tool::ToolKind::Bash,
+        crate::tool::ToolKind::ExecuteCode,
+        crate::tool::ToolKind::Skill,
+        crate::tool::ToolKind::Tasks,
+    ] {
+        let name = kind.name();
+        assert!(
+            defs.iter().any(|d| d.function.name == name),
+            "missing {name} in tool_definitions_for(true)"
+        );
+        assert!(
+            agent.system_prompt_text().contains(name),
+            "missing {name} in system prompt"
+        );
+    }
+}
