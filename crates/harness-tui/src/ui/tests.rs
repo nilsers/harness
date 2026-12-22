@@ -6,9 +6,10 @@ use ratatui::Terminal;
 use tokio::sync::oneshot;
 
 use crate::theme::{Palette, Theme};
+use crate::tui::state::ActiveGoal;
 use crate::tui::{
-    handle_agent_event_for_test, AgentStatus, App, MouseSelection, PendingApproval, ScrollState,
-    TranscriptItem,
+    handle_agent_event_for_test, AgentStatus, App, ModelSelection, MouseSelection, PendingApproval,
+    ScrollState, TranscriptItem, VimMode,
 };
 use harness_core::agent::ExecutionMode;
 use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
@@ -38,6 +39,134 @@ fn buffer_to_string(terminal: &Terminal<TestBackend>) -> String {
         s.push('\n');
     }
     s
+}
+
+fn draw_to_string(
+    terminal: &mut Terminal<TestBackend>,
+    app: &mut App,
+    palette: &Palette,
+) -> String {
+    match terminal.draw(|f| render(f, app, palette)) {
+        Ok(_) => buffer_to_string(terminal),
+        Err(_) => String::new(),
+    }
+}
+
+#[test]
+fn topbar_shows_only_custom_title_and_vim_mode() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.turn_count = 7;
+    let Some(mut terminal) = make_terminal(90, 20) else {
+        panic!("failed to create test terminal");
+    };
+    let hidden = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(!hidden.contains("harness v"), "hidden top bar:\n{hidden}");
+    assert!(!hidden.contains("turn 7"), "turn count:\n{hidden}");
+
+    app.session.title = "  Ship rendering  ".to_string();
+    app.vim_mode = Some(VimMode::Normal);
+    let shown = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(shown
+        .lines()
+        .next()
+        .unwrap_or("")
+        .contains("Ship rendering"));
+    assert!(shown.lines().next().unwrap_or("").contains("NORMAL"));
+    assert!(!shown.contains("harness v"));
+    assert!(!shown.contains("turn 7"));
+
+    app.session.title = harness_core::session::Session::DEFAULT_TITLE.to_string();
+    app.vim_mode = Some(VimMode::Insert);
+    let insert = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(insert.lines().next().unwrap_or("").contains("INSERT"));
+    assert!(!insert
+        .lines()
+        .next()
+        .unwrap_or("")
+        .contains("Untitled session"));
+}
+
+#[test]
+fn footer_is_compact_and_keeps_summary_with_shortcuts() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.context_tokens = 25_000;
+    app.context_window = 100_000;
+    app.active_jobs = 2;
+    app.active_goal = Some(ActiveGoal {
+        objective: "Test compact footer".to_string(),
+        iteration: 2,
+        max_iterations: None,
+    });
+    app.debug_mode = true;
+    app.session_cost = 1.25;
+    app.reasoning_effort = Some(harness_core::config::ReasoningEffort::High);
+    app.is_mlx = true;
+
+    let Some(mut terminal) = make_terminal(100, 20) else {
+        panic!("failed to create test terminal");
+    };
+    let rendered = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    let lines: Vec<&str> = rendered.lines().collect();
+    let last = lines.len() - 1;
+    let footer = lines[last - 1];
+    assert!(footer.contains("(auto)") && footer.contains("25%") && footer.contains("100k"));
+    assert!(footer.contains("gpt-4o"));
+    assert!(!footer.contains("tmp/test") && !footer.contains("main"));
+    assert!(
+        !footer.contains("debug")
+            && !footer.contains("$")
+            && !footer.contains("high")
+            && !footer.contains("mlx")
+    );
+    assert!(!footer.contains("chars") && !footer.contains("tok") && !footer.contains("~5"));
+
+    app.active_jobs = 0;
+    app.active_goal = None;
+    app.model_selection = Some(ModelSelection::new(
+        vec!["gpt-4o".to_string()],
+        "gpt-4o".to_string(),
+    ));
+    let modal = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(modal.lines().rev().nth(1).unwrap_or("").contains("(auto)"));
+    assert!(modal.lines().last().unwrap_or("").contains("Select Model"));
+
+    app.model_selection = None;
+    let normal = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    let lines: Vec<&str> = normal.lines().collect();
+    let last = lines.len() - 1;
+    assert!(lines[last - 1].contains("(auto)"));
+    assert_eq!(lines[last].trim(), "");
+}
+
+#[test]
+fn input_meta_omits_character_and_token_estimates() {
+    let mut app = App::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.input = "one\ntwo\nthree".to_string();
+    app.cursor = 12;
+    let Some(mut terminal) = make_terminal(90, 20) else {
+        panic!("failed to create test terminal");
+    };
+    let rendered = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
+    assert!(!rendered.contains("chars") && !rendered.contains("~3 tok"));
+    assert!(rendered.contains("Ln 3/3"));
 }
 
 #[test]
@@ -181,9 +310,8 @@ fn renders_mlx_badge_and_live_streaming_output() {
         .unwrap();
 
     let rendered = buffer_to_string(&terminal);
-    let footer_line = rendered.lines().last().unwrap_or("");
+    let footer_line = rendered.lines().rev().nth(1).unwrap_or("");
     assert!(footer_line.contains("mlx-community/Qwen2.5-Coder-7B"));
-    assert!(footer_line.contains("high"));
     assert!(!footer_line.contains("Streaming..."));
     assert!(rendered.contains("Streaming..."));
     assert!(rendered.contains("Generating code▌"));
@@ -985,9 +1113,6 @@ fn renders_session_sidebar_and_context_aware_footer() {
     assert!(sidebar_rendered.contains("#ab12"));
     assert!(sidebar_rendered.contains("Refactor parser"));
     assert!(sidebar_rendered.contains("14 msgs · 12k tok"));
-    assert!(sidebar_rendered.contains("Filter"));
-    assert!(sidebar_rendered.contains("Rename"));
-    assert!(sidebar_rendered.contains("Delete"));
 }
 
 #[test]
@@ -1008,7 +1133,7 @@ fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
         .draw(|f| render(f, &mut app, &Palette::ansi()))
         .unwrap();
     let rendered = buffer_to_string(&terminal);
-    let footer = rendered.lines().last().unwrap_or("");
+    let footer = rendered.lines().rev().nth(1).unwrap_or("");
     assert!(footer.contains("(confirm)"), "narrow footer:\n{footer}");
     assert!(footer.contains("80%/100k"), "narrow footer:\n{footer}");
 }
@@ -1176,7 +1301,7 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    let sel = crate::tui::ModelSelection::new(
+    let sel = ModelSelection::new(
         vec![
             "gpt-4o".to_string(),
             "qwen3-coder".to_string(),
@@ -1332,29 +1457,10 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
 }
 
 #[test]
-fn debug_mode_badge_renders_in_status_footer_and_slash_autocomplete() {
+fn debug_command_appears_in_slash_autocomplete() {
     assert!(crate::tui::matching_slash_commands("/de")
         .iter()
         .any(|c| c.name == "/debug"));
-
-    let mut app = App::new(
-        "gpt-4o".to_string(),
-        "/tmp/test".to_string(),
-        false,
-        ExecutionMode::Auto,
-        Theme::Ansi,
-    );
-    app.debug_mode = true;
-
-    let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
-    let rendered = buffer_to_string(&terminal);
-    assert!(
-        rendered.contains("(auto) (debug)"),
-        "expected debug mode tag in footer:\n{rendered}"
-    );
 }
 
 #[test]
@@ -1366,6 +1472,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
+    app.session.title = "t".to_string();
     app.transcript.push(TranscriptItem::ToolResult {
         kind: ToolRoute::Builtin(ToolKind::Bash),
         command: "sed -n '1,60p' src/main.rs".to_string(),
@@ -1422,6 +1529,7 @@ fn assistant_paragraphs_align_flush_left_without_leading_space() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
+    app.session.title = "t".to_string();
     app.transcript.push(TranscriptItem::Assistant(
         "The system prompt is built in src/config.rs and wraps cleanly across multiple rows without indent."
             .to_string(),
@@ -1496,7 +1604,7 @@ fn footer_and_model_picker_reflect_model_specific_context_windows() {
     );
 
     // Model picker renders context window badges for each model
-    small_mlx.model_selection = Some(crate::tui::ModelSelection::new(
+    small_mlx.model_selection = Some(ModelSelection::new(
         vec![
             "gpt-4.1".to_string(),
             "gpt-4o".to_string(),
@@ -1522,6 +1630,7 @@ fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
         ExecutionMode::Auto,
         Theme::Dark,
     );
+    app.session.title = "t".to_string();
     app.icon_mode = crate::markdown::IconMode::Unicode;
     app.transcript.push(TranscriptItem::Assistant(
         "# Heading with `code`\n```rust\nlet x = 1;\n```".to_string(),
@@ -1583,6 +1692,7 @@ fn headings_extend_full_width_for_dark_and_light_even_with_block_glyphs() {
             ExecutionMode::Auto,
             theme,
         );
+        app.session.title = "t".to_string();
         app.icon_mode = crate::markdown::IconMode::Nerd;
         app.transcript.push(TranscriptItem::Assistant(
             "# H1 █ block\n## Last 8 releases (v1.8.0 → v1.1.0)\n### H3\n#### H4\n##### H5\n###### H6"
@@ -1877,31 +1987,6 @@ fn stacks_multiple_toasts_bottom_up() {
     let rendered = buffer_to_string(terminal);
     assert!(rendered.contains("first"), "older toast:\n{rendered}");
     assert!(rendered.contains("second"), "newer toast:\n{rendered}");
-}
-
-#[test]
-fn input_meta_shows_char_and_token_estimate() {
-    let mut app = App::new(
-        "gpt-4o".to_string(),
-        "/tmp/test".to_string(),
-        false,
-        ExecutionMode::Auto,
-        Theme::Ansi,
-    );
-    app.input = "x".repeat(40);
-    app.cursor = app.input.chars().count();
-
-    let mut terminal = make_terminal(90, 14);
-    let Some(ref mut terminal) = terminal else {
-        return;
-    };
-    if draw_checked(terminal, &mut app, &Palette::ansi()).is_err() {
-        return;
-    }
-
-    let rendered = buffer_to_string(terminal);
-    assert!(rendered.contains("40 chars"), "input meta:\n{rendered}");
-    assert!(rendered.contains("~10 tok"), "token estimate:\n{rendered}");
 }
 
 #[test]

@@ -287,14 +287,11 @@ async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
     let errors: Vec<String> = events
         .iter()
         .filter_map(|event| match event {
-            AgentEvent::ToolResult { kind, output, .. }
-                if matches!(
-                    kind,
-                    crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::Skill)
-                ) && output.exit_code == Some(1) =>
-            {
-                Some(output.stderr.clone())
-            }
+            AgentEvent::ToolResult {
+                kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::Skill),
+                output,
+                ..
+            } if output.exit_code == Some(1) => Some(output.stderr.clone()),
             _ => None,
         })
         .collect();

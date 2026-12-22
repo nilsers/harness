@@ -196,11 +196,6 @@ impl App {
         Some(emitted as f64 / elapsed)
     }
 
-    /// Rough token estimate for the current input (~4 chars per token).
-    pub fn input_token_estimate(&self) -> u64 {
-        (self.input.chars().count() as u64).div_ceil(4)
-    }
-
     /// Toggle the per-item expansion override. With `expand_details` off the
     /// default is collapsed, so the first toggle expands; the second flips
     /// back to an explicit collapsed override.

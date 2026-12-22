@@ -201,37 +201,9 @@ pub(super) fn render_input(
             .collect()
     };
 
-    let meta_label = if app.input.is_empty() {
-        None
-    } else {
-        let est = app.input_token_estimate();
-        let warn = est >= 2_000;
-        Some(
-            Line::from(Span::styled(
-                format!(" {} chars · ~{est} tok ", app.input.chars().count()),
-                if warn {
-                    Style::default().fg(palette.yellow)
-                } else {
-                    muted_style()
-                },
-            ))
-            .right_aligned(),
-        )
-    };
     let mut block = block;
-    if let Some(label) = meta_label {
-        block = block.title_bottom(label);
-        if visual_lines.len() > 1 {
-            block = block.title(
-                Line::from(Span::styled(
-                    format!(" Ln {}/{} ", cursor_row + 1, visual_lines.len()),
-                    muted_style(),
-                ))
-                .right_aligned(),
-            );
-        }
-    } else if visual_lines.len() > 1 {
-        block = block.title_bottom(
+    if visual_lines.len() > 1 {
+        block = block.title(
             Line::from(Span::styled(
                 format!(" Ln {}/{} ", cursor_row + 1, visual_lines.len()),
                 muted_style(),

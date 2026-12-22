@@ -49,16 +49,17 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let queue_height = if app.queued_messages.is_empty() { 0 } else { 1 };
     let search_height = if app.search.active { 1 } else { 0 };
 
-    let topbar_height: u16 = 1;
+    let topbar_height = topbar_visible(app) as u16;
+    let footer_height = status_footer_height(app) as u16;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(topbar_height), // Topbar (version)
-            Constraint::Min(5),                // Borderless transcript
-            Constraint::Length(search_height), // Search bar (Ctrl+F)
-            Constraint::Length(queue_height),  // Queued follow-up banner
-            Constraint::Length(input_height),  // Open-sided multi-line input
-            Constraint::Length(2),             // Quiet 2-line status bar
+            Constraint::Length(topbar_height),
+            Constraint::Min(5),
+            Constraint::Length(search_height),
+            Constraint::Length(queue_height),
+            Constraint::Length(input_height),
+            Constraint::Length(footer_height),
         ])
         .split(area);
 
@@ -389,62 +390,72 @@ fn push_shortcut(
     spans.push(Span::styled(format!(" {label}"), muted_style()));
 }
 
+fn topbar_visible(app: &App) -> bool {
+    app.vim_mode.is_some() || custom_session_title(app).is_some()
+}
+
+fn custom_session_title(app: &App) -> Option<&str> {
+    let title = app.session.title.trim();
+    (title != harness_core::session::Session::DEFAULT_TITLE && !title.is_empty()).then_some(title)
+}
+
 fn render_topbar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
-    let version = env!("CARGO_PKG_VERSION");
-    let mut spans = vec![
-        Span::styled(format!(" harness v{version} "), badge_style(palette.cyan)),
-        Span::styled(
-            format!(" turn {} ", app.turn_count),
-            badge_style(palette.green),
-        ),
-    ];
+    let mut spans = Vec::new();
     if let Some(mode) = app.vim_mode {
         let (label, color) = match mode {
             crate::tui::VimMode::Normal => ("NORMAL", palette.yellow),
             crate::tui::VimMode::Insert => ("INSERT", palette.green),
         };
-        spans.push(Span::styled(format!(" -- {label} -- "), badge_style(color)));
+        spans.push(Span::styled(format!(" {label} "), badge_style(color)));
     }
-    let title = app.session.title.trim();
-    if !title.is_empty() && title != harness_core::session::Session::DEFAULT_TITLE {
+    if let Some(title) = custom_session_title(app) {
         let used_w = spans_width(&spans);
         let avail = (area.width as usize).saturating_sub(used_w + 3);
         if avail >= 8 {
-            let shown = format::truncate_preview(title, avail);
             spans.push(Span::raw("  "));
-            spans.push(Span::styled(shown, muted_style()));
+            spans.push(Span::styled(
+                format::truncate_preview(title, avail),
+                muted_style(),
+            ));
         }
     }
-    frame.render_widget(Paragraph::new(Line::from(std::mem::take(&mut spans))), area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// Footer is always two lines: the summary line, plus an optional modal/approval
+/// shortcut row. Pickers and the session sidebar draw their own key hints, so
+/// they do not need the shortcut row here.
+fn status_footer_height(_app: &App) -> usize {
+    2
 }
 
 fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+    if area.height == 0 {
+        return;
+    }
     let total_w = area.width as usize;
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1)])
+        .constraints(vec![Constraint::Length(1); area.height.max(1) as usize])
         .split(area);
 
-    let short_wd = shorten_home(&app.workdir_display);
-    let branch_part = app
-        .git_branch
-        .as_deref()
-        .map(|b| format!(" ({b})"))
-        .unwrap_or_default();
-    let jobs_span = (app.active_jobs > 0).then(|| {
-        Span::styled(
+    let mut left_spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    if app.active_jobs > 0 {
+        left_spans.push(Span::raw(" "));
+        left_spans.push(Span::styled(
             format!(
                 " {} job{} ",
                 app.active_jobs,
                 if app.active_jobs == 1 { "" } else { "s" }
             ),
             badge_style(palette.green),
-        )
-    });
-    let goal_span = app.active_goal.as_ref().map(|goal| {
+        ));
+    }
+    if let Some(goal) = app.active_goal.as_ref() {
         let preview_cap = if total_w >= 90 { 28 } else { 14 };
         let preview: String = goal.objective.chars().take(preview_cap).collect();
-        Span::styled(
+        left_spans.push(Span::raw(" "));
+        left_spans.push(Span::styled(
             format!(
                 " GOAL {}{}: {} ",
                 goal.iteration,
@@ -454,35 +465,68 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
                 preview
             ),
             badge_style(palette.yellow),
-        )
-    });
-    let reserved = jobs_span.as_ref().map(|s| s.width() + 1).unwrap_or(0)
-        + goal_span.as_ref().map(|s| s.width() + 2).unwrap_or(0);
-    let left_raw = format!("{short_wd}{branch_part}");
-    let left_budget = total_w.saturating_sub(reserved + 2);
-    let left_line1 = if left_budget >= 6 {
-        format!(" {}", format::truncate_preview(&left_raw, left_budget))
-    } else {
-        format!(" {left_raw}")
-    };
+        ));
+    }
 
-    let mut line1_spans: Vec<Span<'static>> = vec![Span::styled(left_line1, muted_style())];
-    if let Some(js) = jobs_span {
-        line1_spans.push(Span::raw(" "));
-        line1_spans.push(js);
-    }
-    if let Some(gs) = goal_span {
-        let left_w = spans_width(&line1_spans);
-        let right_w = gs.width();
-        let gap = total_w.saturating_sub(left_w + right_w + 1);
-        if gap > 0 {
-            line1_spans.push(Span::raw(" ".repeat(gap)));
+    let mode_tag = match app.mode {
+        ExecutionMode::Auto => "(auto)",
+        ExecutionMode::Confirm => "(confirm)",
+        ExecutionMode::Plan => "(plan)",
+        ExecutionMode::Yolo => "(yolo)",
+    };
+    let mode_style = match app.mode {
+        ExecutionMode::Plan => Style::default().fg(palette.blue),
+        ExecutionMode::Confirm => Style::default().fg(palette.yellow),
+        ExecutionMode::Yolo => Style::default().fg(palette.red),
+        ExecutionMode::Auto => muted_style(),
+    };
+    left_spans.push(Span::styled(mode_tag, mode_style));
+
+    let used_context = app.active_context_tokens();
+    let window_limit = if app.context_window > 0 {
+        app.context_window
+    } else {
+        app.compact_tokens
+    };
+    if (used_context > 0 || app.total_tokens > 0) && window_limit > 0 {
+        let pct_f = (used_context as f64 / window_limit as f64) * 100.0;
+        let pct_str = if pct_f < 10.0 {
+            format!("{pct_f:.1}%")
         } else {
-            line1_spans.push(Span::raw(" "));
-        }
-        line1_spans.push(gs);
+            format!("{:.0}%", pct_f.min(999.0))
+        };
+        let near_compact = app.compact_tokens > 0
+            && used_context.saturating_mul(100) >= app.compact_tokens.saturating_mul(90);
+        let pct_style = if pct_f >= 75.0 || near_compact {
+            Style::default()
+                .fg(palette.red)
+                .add_modifier(Modifier::BOLD)
+        } else if pct_f >= 50.0 {
+            Style::default().fg(palette.yellow)
+        } else {
+            muted_style()
+        };
+        left_spans.push(Span::styled(
+            format!(" {pct_str}/{} ", format_compact_tokens(window_limit)),
+            pct_style,
+        ));
     }
-    frame.render_widget(Paragraph::new(Line::from(line1_spans)), rows[0]);
+
+    let right_text = format!("{} ", app.model);
+    let left_w = spans_width(&left_spans);
+    let right_budget = total_w.saturating_sub(left_w + 1);
+    let right_w = if right_budget >= 5 {
+        right_text.chars().count().min(right_budget)
+    } else {
+        0
+    };
+    if right_w > 0 {
+        let gap = total_w - left_w - right_w;
+        left_spans.push(Span::raw(" ".repeat(gap)));
+        left_spans.push(Span::styled(right_text, muted_style()));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(left_spans)), rows[0]);
 
     let mut modal_spans: Vec<Span<'static>> = Vec::new();
     if app.effort_selection.is_some() {
@@ -512,13 +556,6 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         push_shortcut(&mut modal_spans, " Enter/↓ ", "Next", Some(palette.cyan));
         push_shortcut(&mut modal_spans, " Shift+Enter/↑ ", "Prev", None);
         push_shortcut(&mut modal_spans, " Esc ", "Close Search", None);
-    } else if app.session_selection.is_some() || app.session_sidebar.is_some() {
-        push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));
-        push_shortcut(&mut modal_spans, " Enter ", "Resume", Some(palette.green));
-        push_shortcut(&mut modal_spans, " / ", "Filter", None);
-        push_shortcut(&mut modal_spans, " r ", "Rename", None);
-        push_shortcut(&mut modal_spans, " d ", "Delete", Some(palette.red));
-        push_shortcut(&mut modal_spans, " Esc ", "Close", None);
     } else if app.skill_selection.is_some() {
         push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));
         push_shortcut(&mut modal_spans, " Enter ", "Select", Some(palette.green));
@@ -563,113 +600,8 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Pale
         push_shortcut(&mut modal_spans, " j/k ", "Scroll", None);
     }
 
-    if !modal_spans.is_empty() {
+    if !modal_spans.is_empty() && rows.len() > 1 {
         modal_spans.insert(0, Span::raw(" "));
         frame.render_widget(Paragraph::new(Line::from(modal_spans)), rows[1]);
-        return;
     }
-
-    let mode_tag = match app.mode {
-        ExecutionMode::Auto => "(auto)",
-        ExecutionMode::Confirm => "(confirm)",
-        ExecutionMode::Plan => "(plan)",
-        ExecutionMode::Yolo => "(yolo)",
-    };
-    let mode_style = match app.mode {
-        ExecutionMode::Plan => Style::default().fg(palette.blue),
-        ExecutionMode::Confirm => Style::default().fg(palette.yellow),
-        ExecutionMode::Yolo => Style::default().fg(palette.red),
-        ExecutionMode::Auto => muted_style(),
-    };
-
-    let mut left_spans: Vec<Span<'static>> = vec![Span::raw(" ")];
-    let used_context = app.active_context_tokens();
-    if used_context > 0 || app.total_tokens > 0 {
-        if app.prompt_tokens > 0 || app.completion_tokens > 0 {
-            left_spans.push(Span::styled(
-                format!(
-                    "↑{} ↓{} ",
-                    format_compact_tokens(app.prompt_tokens),
-                    format_compact_tokens(app.completion_tokens)
-                ),
-                muted_style(),
-            ));
-        }
-        if app.session_cost > 0.0 {
-            left_spans.push(Span::styled(
-                format!("{} ", harness_core::pricing::format_cost(app.session_cost)),
-                muted_style(),
-            ));
-        }
-        let window_limit = if app.context_window > 0 {
-            app.context_window
-        } else {
-            app.compact_tokens
-        };
-        if window_limit > 0 {
-            let pct_f = (used_context as f64 / window_limit as f64) * 100.0;
-            let pct_str = if pct_f < 10.0 {
-                format!("{pct_f:.1}%")
-            } else {
-                format!("{:.0}%", pct_f.min(999.0))
-            };
-            let near_compact = app.compact_tokens > 0
-                && used_context.saturating_mul(100) >= app.compact_tokens.saturating_mul(90);
-            let pct_style = if pct_f >= 75.0 || near_compact {
-                Style::default()
-                    .fg(palette.red)
-                    .add_modifier(Modifier::BOLD)
-            } else if pct_f >= 50.0 {
-                Style::default().fg(palette.yellow)
-            } else {
-                muted_style()
-            };
-            left_spans.push(Span::styled(
-                format!("{pct_str}/{} ", format_compact_tokens(window_limit)),
-                pct_style,
-            ));
-        }
-    }
-    left_spans.push(Span::styled(mode_tag, mode_style));
-    if app.debug_mode {
-        left_spans.push(Span::styled(
-            " (debug)",
-            Style::default().fg(palette.magenta),
-        ));
-    }
-
-    let mut right_parts = vec![app.model.clone()];
-    if let Some(effort) = app.reasoning_effort {
-        right_parts.push(effort.as_str().to_string());
-    }
-    if app.is_mlx && !app.model.to_ascii_lowercase().contains("mlx") {
-        right_parts.push("mlx".to_string());
-    }
-    let right_full = format!("{} ", right_parts.join(" • "));
-
-    let left_w = spans_width(&left_spans);
-    let right_budget = total_w.saturating_sub(left_w + 1);
-    let right_text = if right_full.chars().count() > right_budget && right_budget >= 5 {
-        let head: String = right_full
-            .chars()
-            .take(right_budget.saturating_sub(2))
-            .collect();
-        format!("{head}… ")
-    } else if right_budget < 5 {
-        String::new()
-    } else {
-        right_full
-    };
-
-    let right_w = right_text.chars().count();
-    let gap = total_w.saturating_sub(left_w + right_w);
-    let mut line2_spans = left_spans;
-    if gap > 0 && !right_text.is_empty() {
-        line2_spans.push(Span::raw(" ".repeat(gap)));
-    }
-    if !right_text.is_empty() {
-        line2_spans.push(Span::styled(right_text, muted_style()));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(line2_spans)), rows[1]);
 }
