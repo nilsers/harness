@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Durable per-session Markdown task tracking (`~/.harness/tasks/<session-id>.md`) via the `tasks` tool (`plan`, `add`, `start`, `done`, `skip`, `fail`, `list`, `clear`) with optimistic concurrency checks, compaction collapse and budget-capped context re-injection, compaction cooldown, headless `tasks_updated` JSON events, a pinned 1-line TUI bar with `Ctrl+T` drawer, `/tasks` commands, and `--no-tasks` (`HARNESS_NO_TASKS`) opt-out [#12cb6b7] (tests green, `tasks::tests`, `tasks::proptest`, `evals/tasks/run.py --mock-server`, `./scripts/check.sh` all stages passed)
+
 ## [1.26.0] – 2026-12-22
 
 ### Added
