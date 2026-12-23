@@ -13,7 +13,7 @@ use crate::guardrails::{
 };
 use crate::hooks::HookEvent;
 use crate::image::{parse_attachment_uri, ImageAttachment, MAX_IMAGES_PER_TURN};
-use crate::llm::{ContentPart, LlmClient, Message, MessageContent, StreamChunk};
+use crate::llm::{ContentPart, LlmClient, Message, MessageContent, MessageRole, StreamChunk};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::plan_mode_system_addendum;
 use crate::tasks::{TaskActionOutcome, TaskList};
@@ -367,7 +367,9 @@ pub(super) async fn run_llm_round<C: LlmClient>(
                 // stays usable if the user switches to a vision model or retries.
                 agent.drop_tail_after_last_user_message();
                 agent.update_history(|messages| {
-                    if let Some(last_user) = messages.iter_mut().rfind(|m| m.role == "user") {
+                    if let Some(last_user) =
+                        messages.iter_mut().rfind(|m| m.role == MessageRole::User)
+                    {
                         if let Some(content) = last_user.content.as_mut() {
                             content.strip_images();
                         }

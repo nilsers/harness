@@ -14,6 +14,7 @@ use super::events::{handle_agent_event, is_complete_slash_command};
 use super::CopyTarget;
 use crate::state::QueuedPrompt;
 use crate::state::{App, MouseSelection, PendingApproval, ScrollState};
+use harness_agent::llm::MessageRole;
 use harness_agent::session::TranscriptItem;
 
 pub(crate) struct MockLlmClient;
@@ -28,7 +29,7 @@ impl harness_agent::llm::LlmClient for MockLlmClient {
         Ok(harness_agent::llm::ChatCompletionResponse {
             choices: vec![harness_agent::llm::Choice {
                 message: harness_agent::llm::Message {
-                    role: "assistant".to_string(),
+                    role: MessageRole::Assistant,
                     content: Some(harness_agent::llm::MessageContent::Text("ok".to_string())),
                     tool_calls: None,
                     tool_call_id: None,

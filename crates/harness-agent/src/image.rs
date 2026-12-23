@@ -9,10 +9,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageFormat as ImgFmt};
-use serde::{Deserialize, Serialize};
 
 use crate::crypto::{base64_encode, sha256_hex};
-use crate::llm::ImageDetail;
+use harness_providers::ImageDetail;
+pub use harness_providers::{ImageAttachment, ImageFormat};
 
 pub const MAX_IMAGE_WIDTH: u32 = 2_000;
 pub const MAX_IMAGE_HEIGHT: u32 = 2_000;
@@ -23,117 +23,18 @@ pub const ATTACHMENT_URI_PREFIX: &str = "harness-attachment://";
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ImageFormat {
-    Png,
-    Jpeg,
-    Webp,
-    Gif,
-}
-
-impl ImageFormat {
-    pub fn mime_type(self) -> &'static str {
-        match self {
-            Self::Png => "image/png",
-            Self::Jpeg => "image/jpeg",
-            Self::Webp => "image/webp",
-            Self::Gif => "image/gif",
-        }
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Png => "png",
-            Self::Jpeg => "jpg",
-            Self::Webp => "webp",
-            Self::Gif => "gif",
-        }
-    }
-
-    pub fn from_extension(ext: &str) -> Option<Self> {
-        match ext
-            .trim()
-            .trim_start_matches('.')
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "png" => Some(Self::Png),
-            "jpg" | "jpeg" => Some(Self::Jpeg),
-            "webp" => Some(Self::Webp),
-            "gif" => Some(Self::Gif),
-            _ => None,
-        }
-    }
-
-    pub fn from_mime(mime: &str) -> Option<Self> {
-        let base = mime.split(';').next()?.trim().to_ascii_lowercase();
-        match base.as_str() {
-            "image/png" => Some(Self::Png),
-            "image/jpeg" | "image/jpg" => Some(Self::Jpeg),
-            "image/webp" => Some(Self::Webp),
-            "image/gif" => Some(Self::Gif),
-            _ => None,
-        }
-    }
-
-    fn to_image_crate(self) -> ImgFmt {
-        match self {
-            Self::Png => ImgFmt::Png,
-            Self::Jpeg => ImgFmt::Jpeg,
-            Self::Webp => ImgFmt::WebP,
-            Self::Gif => ImgFmt::Gif,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SniffedFormat {
     Supported(ImageFormat),
     Bmp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImageAttachment {
-    pub id: String,
-    pub format: ImageFormat,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub height: Option<u32>,
-    pub byte_len: usize,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resize_note: Option<String>,
-}
-
-impl ImageAttachment {
-    pub fn attachment_uri(&self) -> String {
-        match (self.width, self.height) {
-            (Some(w), Some(h)) => format!(
-                "{ATTACHMENT_URI_PREFIX}{}.{}?w={w}&h={h}",
-                self.id,
-                self.format.extension()
-            ),
-            _ => format!(
-                "{ATTACHMENT_URI_PREFIX}{}.{}",
-                self.id,
-                self.format.extension()
-            ),
-        }
-    }
-
-    pub fn format_badge(&self) -> String {
-        let dims = match (self.width, self.height) {
-            (Some(w), Some(h)) => format!("{w}×{h} · "),
-            _ => String::new(),
-        };
-        format!(
-            "{} ({}{})",
-            self.label,
-            dims,
-            format_byte_size(self.byte_len)
-        )
+fn to_image_format(format: ImageFormat) -> ImgFmt {
+    match format {
+        ImageFormat::Png => ImgFmt::Png,
+        ImageFormat::Jpeg => ImgFmt::Jpeg,
+        ImageFormat::Webp => ImgFmt::WebP,
+        ImageFormat::Gif => ImgFmt::Gif,
     }
 }
 
@@ -510,7 +411,7 @@ impl AttachmentStore {
         }
         let sniffed = sniff_image_format(bytes)?;
         let img_fmt = match sniffed {
-            SniffedFormat::Supported(f) => f.to_image_crate(),
+            SniffedFormat::Supported(f) => to_image_format(f),
             SniffedFormat::Bmp => ImgFmt::Bmp,
         };
         let decoded = image::load_from_memory_with_format(bytes, img_fmt)

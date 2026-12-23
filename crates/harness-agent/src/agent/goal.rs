@@ -17,7 +17,7 @@ use super::compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
 use super::turn::{run_turn_inner, TurnOutcome};
 use super::{Agent, AgentEvent};
 use crate::image::ImageAttachment;
-use crate::llm::{LlmClient, Message};
+use crate::llm::{LlmClient, Message, MessageRole};
 
 pub fn collect_trail_entries(
     messages: &[Message],
@@ -25,7 +25,7 @@ pub fn collect_trail_entries(
 ) -> Vec<String> {
     messages
         .iter()
-        .filter(|m| m.role == "assistant")
+        .filter(|m| m.role == MessageRole::Assistant)
         .filter_map(Message::text)
         .filter(|content| content.contains("[!SUMMARY]"))
         .filter(|content| seen.insert(content.to_string()))
@@ -270,9 +270,9 @@ mod trail_tests {
     use super::*;
     use crate::llm::Message;
 
-    fn msg(role: &str, content: Option<&str>) -> Message {
+    fn msg(role: MessageRole, content: Option<&str>) -> Message {
         Message {
-            role: role.to_string(),
+            role,
             content: content.map(|s| crate::llm::MessageContent::Text(s.to_string())),
             tool_calls: None,
             tool_call_id: None,
@@ -282,11 +282,20 @@ mod trail_tests {
     #[test]
     fn collects_only_assistant_summaries_once() {
         let messages = vec![
-            msg("user", Some("do it")),
-            msg("assistant", Some("[!SUMMARY] first\nproof: tests green")),
-            msg("assistant", Some("[!SUMMARY] first\nproof: tests green")),
-            msg("assistant", Some("[!SUMMARY] second\nproof: clippy clean")),
-            msg("tool", Some("[!SUMMARY] not from assistant")),
+            msg(MessageRole::User, Some("do it")),
+            msg(
+                MessageRole::Assistant,
+                Some("[!SUMMARY] first\nproof: tests green"),
+            ),
+            msg(
+                MessageRole::Assistant,
+                Some("[!SUMMARY] first\nproof: tests green"),
+            ),
+            msg(
+                MessageRole::Assistant,
+                Some("[!SUMMARY] second\nproof: clippy clean"),
+            ),
+            msg(MessageRole::Tool, Some("[!SUMMARY] not from assistant")),
         ];
         let mut seen = std::collections::HashSet::new();
         assert_eq!(

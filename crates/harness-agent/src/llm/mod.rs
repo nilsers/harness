@@ -18,8 +18,8 @@ pub use client::OpenAiClient;
 pub use sse::SseAccumulator;
 pub use types::{
     ChatCompletionRequest, ChatCompletionResponse, Choice, CompletionTokensDetails, ContentPart,
-    FunctionCall, FunctionDefinition, ImageDetail, ImageUrl, Message, MessageContent, ModelEntry,
-    ModelsResponse, PromptTokensDetails, StreamChunk, ToolCall, ToolDefinition, Usage,
+    FunctionCall, FunctionDefinition, ImageDetail, ImageUrl, Message, MessageContent, MessageRole,
+    ModelEntry, ModelsResponse, PromptTokensDetails, StreamChunk, ToolCall, ToolDefinition, Usage,
 };
 
 #[async_trait]

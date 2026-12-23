@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use crate::debug_log;
-use crate::llm::{Message, MessageContent};
+use crate::llm::{Message, MessageContent, MessageRole};
 
 /// Maximum JSON nesting depth sent raw in a tool result before wrapping in a
 /// string envelope (protects Google/LiteLLM protobuf `Struct` expansion).
@@ -33,7 +33,7 @@ pub(crate) fn json_depth(text: &str) -> Option<usize> {
 pub(crate) fn reframe_deep_tool_json(messages: &mut [Message]) -> bool {
     let mut changed = false;
     for msg in messages.iter_mut() {
-        if msg.role != "tool" {
+        if msg.role != MessageRole::Tool {
             continue;
         }
         let content = match msg.content.as_ref() {
@@ -73,7 +73,7 @@ pub(crate) fn reframe_deep_tool_json(messages: &mut [Message]) -> bool {
 /// mutating caller history unless a wire transform is required.
 pub(crate) fn prepare_outbound_messages(messages: &[Message]) -> Cow<'_, [Message]> {
     let needs_reframe = messages.iter().any(|m| {
-        m.role == "tool"
+        m.role == MessageRole::Tool
             && m.text()
                 .and_then(json_depth)
                 .is_some_and(|d| d > MAX_TOOL_JSON_DEPTH)

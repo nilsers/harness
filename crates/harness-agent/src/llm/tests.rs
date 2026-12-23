@@ -255,7 +255,7 @@ fn sse_accumulator_assembles_incremental_tool_calls() {
 #[test]
 fn multimodal_message_serializes_parts_without_empty_text_and_redacts_debug_log() {
     use super::client::redact_request_json_for_debug;
-    use super::types::{ContentPart, ImageUrl, MessageContent};
+    use super::types::{ContentPart, ImageUrl, MessageContent, MessageRole};
     use crate::image::{ImageAttachment, ImageFormat};
 
     let att = ImageAttachment {
@@ -295,7 +295,7 @@ fn multimodal_message_serializes_parts_without_empty_text_and_redacts_debug_log(
 
     // Debug redaction shrinks data:image/...;base64,... payloads.
     let hydrated = vec![Message {
-        role: "user".to_string(),
+        role: MessageRole::User,
         content: Some(MessageContent::Parts(vec![
             ContentPart::Text {
                 text: "look".to_string(),

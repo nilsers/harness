@@ -6,7 +6,9 @@ use tokio::sync::mpsc;
 use crate::debug_log;
 use crate::goal::build_post_compaction_prompt_with_tasks;
 use crate::image::{estimate_image_tokens, parse_attachment_uri_with_dims, ImageAttachment};
-use crate::llm::{ContentPart, ImageDetail, LlmClient, Message, MessageContent, ToolDefinition};
+use crate::llm::{
+    ContentPart, ImageDetail, LlmClient, Message, MessageContent, MessageRole, ToolDefinition,
+};
 use crate::model_limits::{
     fallback_msg_max_bytes, fallback_trim_target_tokens, shrink_tool_max_bytes,
     summary_input_target_tokens,
@@ -127,7 +129,7 @@ pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
     match &msg.content {
         Some(MessageContent::Text(content)) => {
             chars += content.chars().count();
-            if msg.role == "tool" || is_dense_text(content) {
+            if msg.role == MessageRole::Tool || is_dense_text(content) {
                 chars_per_token = DENSE_CHARS_PER_TOKEN;
             }
         }
@@ -136,7 +138,7 @@ pub(super) fn estimate_message_tokens(msg: &Message) -> u64 {
                 match part {
                     ContentPart::Text { text } => {
                         chars += text.chars().count();
-                        if msg.role == "tool" || is_dense_text(text) {
+                        if msg.role == MessageRole::Tool || is_dense_text(text) {
                             chars_per_token = DENSE_CHARS_PER_TOKEN;
                         }
                     }
@@ -233,7 +235,7 @@ fn group_messages(msgs: &[Message]) -> Vec<Vec<Message>> {
     let mut i = 0;
     while i < msgs.len() {
         let msg = &msgs[i];
-        let has_tool_calls = msg.role == "assistant"
+        let has_tool_calls = msg.role == MessageRole::Assistant
             && msg
                 .tool_calls
                 .as_ref()
@@ -241,7 +243,7 @@ fn group_messages(msgs: &[Message]) -> Vec<Vec<Message>> {
         if has_tool_calls {
             let mut group = vec![msg.clone()];
             i += 1;
-            while i < msgs.len() && msgs[i].role == "tool" {
+            while i < msgs.len() && msgs[i].role == MessageRole::Tool {
                 group.push(msgs[i].clone());
                 i += 1;
             }
@@ -262,7 +264,7 @@ fn recent_group_messages(messages: &[Message], keep_groups: usize) -> Vec<Messag
 
 fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec<Message> {
     let (system, rest) = match messages.split_first() {
-        Some((first, tail)) if first.role == "system" => (Some(first.clone()), tail),
+        Some((first, tail)) if first.role == MessageRole::System => (Some(first.clone()), tail),
         _ => (None, messages),
     };
 
@@ -284,7 +286,7 @@ fn shrink_messages_for_summary(messages: &[Message], context_window: u64) -> Vec
         }
         for group in kept {
             for mut msg in group.iter().cloned() {
-                if msg.role == "tool" {
+                if msg.role == MessageRole::Tool {
                     if let Some(content) = msg.text().map(str::to_string) {
                         if content.len() > byte_cap {
                             msg.content = Some(MessageContent::Text(truncate_utf8_head_tail(
@@ -331,7 +333,7 @@ fn collapse_superseded_tasks_in_groups(groups: &mut [Vec<Message>]) {
     let mut superseded_ids = HashSet::new();
     for group in groups.iter_mut().take(collapse_groups) {
         for msg in group.iter_mut() {
-            if msg.role == "assistant" {
+            if msg.role == MessageRole::Assistant {
                 if let Some(calls) = msg.tool_calls.as_mut() {
                     for call in calls.iter_mut() {
                         if call.function.name == TASKS_TOOL_NAME {
@@ -341,7 +343,7 @@ fn collapse_superseded_tasks_in_groups(groups: &mut [Vec<Message>]) {
                         }
                     }
                 }
-            } else if msg.role == "tool"
+            } else if msg.role == MessageRole::Tool
                 && msg
                     .tool_call_id
                     .as_deref()
@@ -354,7 +356,11 @@ fn collapse_superseded_tasks_in_groups(groups: &mut [Vec<Message>]) {
 }
 
 pub(super) fn collapse_superseded_tasks_in_summary_input(messages: &mut [Message]) {
-    let body_start = usize::from(messages.first().is_some_and(|m| m.role == "system"));
+    let body_start = usize::from(
+        messages
+            .first()
+            .is_some_and(|m| m.role == MessageRole::System),
+    );
     if body_start >= messages.len() {
         return;
     }
@@ -369,7 +375,7 @@ pub(super) fn collapse_superseded_tasks_in_summary_input(messages: &mut [Message
 
     let mut superseded_ids = HashSet::new();
     for msg in &mut messages[body_start..collapse_end] {
-        if msg.role == "assistant" {
+        if msg.role == MessageRole::Assistant {
             if let Some(calls) = msg.tool_calls.as_mut() {
                 for call in calls.iter_mut() {
                     if call.function.name == TASKS_TOOL_NAME {
@@ -379,7 +385,7 @@ pub(super) fn collapse_superseded_tasks_in_summary_input(messages: &mut [Message
                     }
                 }
             }
-        } else if msg.role == "tool"
+        } else if msg.role == MessageRole::Tool
             && msg
                 .tool_call_id
                 .as_deref()
@@ -399,7 +405,7 @@ fn fallback_trim_messages(
 ) -> Option<Vec<Message>> {
     let before_tokens = estimate_messages_tokens(messages);
     let rest = match messages.split_first() {
-        Some((first, tail)) if first.role == "system" => tail,
+        Some((first, tail)) if first.role == MessageRole::System => tail,
         _ => messages,
     };
 
@@ -542,9 +548,9 @@ fn cache_aligned_summary_messages(conversation: &[Message], shrunk: Vec<Message>
     for msg in conversation {
         let aligned = match shrunk_iter.peek() {
             Some(next) if *next == *msg => shrunk_iter.next(),
-            Some(next) if next.role == "tool" && msg.role == "assistant" => {
+            Some(next) if next.role == MessageRole::Tool && msg.role == MessageRole::Assistant => {
                 out.push(Message {
-                    role: "assistant".to_string(),
+                    role: MessageRole::Assistant,
                     content: None,
                     tool_calls: None,
                     tool_call_id: None,
@@ -567,7 +573,7 @@ fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> (bool,
     let aged_limit = messages
         .iter()
         .scan(0usize, |count, msg| {
-            if msg.role != "tool" {
+            if msg.role != MessageRole::Tool {
                 *count += 1;
             }
             Some(*count)
@@ -581,7 +587,7 @@ fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> (bool,
     let mut saved_tokens = 0u64;
     let mut spill_idx = 0usize;
     for msg in messages.iter_mut().take(aged_limit) {
-        if msg.role != "tool" {
+        if msg.role != MessageRole::Tool {
             continue;
         }
         let Some(content) = msg.text().map(str::to_string) else {
@@ -609,7 +615,7 @@ fn mask_aged_tool_observations(messages: &mut [Message], spill_label: &str) -> (
     let aged_limit = messages
         .iter()
         .scan(0usize, |count, msg| {
-            if msg.role != "tool" {
+            if msg.role != MessageRole::Tool {
                 *count += 1;
             }
             Some(*count)
@@ -623,7 +629,7 @@ fn mask_aged_tool_observations(messages: &mut [Message], spill_label: &str) -> (
     let mut saved_tokens = 0u64;
     let mut spill_idx = 0usize;
     for msg in messages.iter_mut().take(aged_limit) {
-        if msg.role != "tool" {
+        if msg.role != MessageRole::Tool {
             continue;
         }
         let Some(content) = msg.text().map(str::to_string) else {

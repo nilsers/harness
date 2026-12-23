@@ -3,8 +3,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 use super::types::{
-    ChatCompletionResponse, Choice, FunctionCall, Message, MessageContent, StreamChunk, ToolCall,
-    Usage,
+    ChatCompletionResponse, Choice, FunctionCall, Message, MessageContent, MessageRole,
+    StreamChunk, ToolCall, Usage,
 };
 
 #[derive(Debug, Deserialize)]
@@ -24,7 +24,7 @@ struct ChunkChoice {
 #[derive(Debug, Default, Deserialize)]
 struct DeltaMessage {
     #[serde(default)]
-    role: Option<String>,
+    role: Option<MessageRole>,
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
@@ -55,7 +55,7 @@ struct DeltaFunctionCall {
 
 #[derive(Debug, Default)]
 pub struct SseAccumulator {
-    role: Option<String>,
+    role: Option<MessageRole>,
     content: String,
     tool_calls: BTreeMap<usize, ToolCall>,
     usage: Option<Usage>,
@@ -151,7 +151,7 @@ impl SseAccumulator {
             .collect();
 
         let message = Message {
-            role: self.role.unwrap_or_else(|| "assistant".to_string()),
+            role: self.role.unwrap_or(MessageRole::Assistant),
             content: if self.content.is_empty() {
                 None
             } else {

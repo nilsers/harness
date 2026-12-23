@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::goal::GoalOutcome;
 use crate::llm::{
     ChatCompletionResponse, Choice, CompletionTokensDetails, FunctionCall, LlmClient, Message,
-    MessageContent, ToolCall, ToolDefinition, Usage,
+    MessageContent, MessageRole, ToolCall, ToolDefinition, Usage,
 };
 use crate::model_limits::ContextWindowSource;
 
@@ -83,7 +83,7 @@ fn tool_response(
     Ok(ChatCompletionResponse {
         choices: vec![Choice {
             message: Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: call_id.to_string(),
@@ -299,7 +299,7 @@ async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
     assert!(agent
         .messages()
         .into_iter()
-        .filter(|message| message.role == "tool")
+        .filter(|message| message.role == MessageRole::Tool)
         .all(|message| message
             .text()
             .unwrap_or("")
@@ -345,7 +345,7 @@ async fn mid_turn_proactive_compaction_resumes_work() {
 
     let seen = client.seen_requests();
     assert_eq!(seen.len(), 3);
-    assert_eq!(seen[2][0].role, "system");
+    assert_eq!(seen[2][0].role, MessageRole::System);
     let resume_prompt = seen[2][1].text().unwrap_or("");
     assert!(resume_prompt.contains("Do multi-step work"));
     assert!(resume_prompt.contains("Completed step 1"));
@@ -354,7 +354,10 @@ async fn mid_turn_proactive_compaction_resumes_work() {
         "compaction should keep the recent tool-call groups verbatim"
     );
     assert_eq!(
-        seen[2].iter().filter(|m| m.role == "tool").count(),
+        seen[2]
+            .iter()
+            .filter(|m| m.role == MessageRole::Tool)
+            .count(),
         1,
         "the most recent tool result should survive compaction"
     );
@@ -476,11 +479,11 @@ async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
 
     let seen = client.seen_requests();
     let retried = seen.last().expect("retried request recorded");
-    assert_eq!(retried[0].role, "system");
+    assert_eq!(retried[0].role, MessageRole::System);
     for (idx, msg) in retried.iter().enumerate() {
-        if msg.role == "tool" {
+        if msg.role == MessageRole::Tool {
             assert!(idx > 0, "tool message must not be first");
-            let prev_is_tool_or_call = retried[idx - 1].role == "tool"
+            let prev_is_tool_or_call = retried[idx - 1].role == MessageRole::Tool
                 || retried[idx - 1]
                     .tool_calls
                     .as_ref()
@@ -640,7 +643,7 @@ async fn reasoning_tokens_do_not_trigger_false_compaction() {
     let reasoning_tool_resp = Ok(ChatCompletionResponse {
         choices: vec![Choice {
             message: Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: "call_r1".to_string(),
@@ -850,7 +853,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
     agent.load_messages(vec![
         Message::system("sys".to_string()),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "call_1".to_string(),
@@ -864,7 +867,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
         },
         Message::user("follow up"),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "call_2".to_string(),
@@ -884,7 +887,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
     let tool_msgs: Vec<_> = agent
         .messages()
         .into_iter()
-        .filter(|m| m.role == "tool")
+        .filter(|m| m.role == MessageRole::Tool)
         .collect();
     assert_eq!(
         tool_msgs.len(),
@@ -906,9 +909,12 @@ fn repair_dangling_tool_calls_scans_full_history() {
     let roles: Vec<_> = agent.messages().into_iter().map(|m| m.role).collect();
     let call1 = roles
         .iter()
-        .position(|r| *r == "tool")
+        .position(|r| *r == MessageRole::Tool)
         .expect("tool message present");
-    let final_assistant = roles.iter().rposition(|r| *r == "assistant").unwrap();
+    let final_assistant = roles
+        .iter()
+        .rposition(|r| *r == MessageRole::Assistant)
+        .unwrap();
     assert!(call1 < final_assistant);
 }
 
@@ -953,7 +959,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
         Message::system("sys".to_string()),
         Message::user("Task"),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "old_call".to_string(),
@@ -1006,7 +1012,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
         .messages()
         .into_iter()
         .find(|m| {
-            m.role == "tool"
+            m.role == MessageRole::Tool
                 && m.text()
                     .is_some_and(|c| c.contains("aged tool output offloaded"))
         })
@@ -1045,7 +1051,7 @@ async fn rolling_summary_survives_repeated_compactions() {
             "Conversation summary so far:\nPrevious long context that should survive trimming.",
         ),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "old_call".to_string(),
@@ -1072,7 +1078,7 @@ async fn rolling_summary_survives_repeated_compactions() {
         .messages()
         .into_iter()
         .skip(1)
-        .find(|m| m.role == "user")
+        .find(|m| m.role == MessageRole::User)
         .and_then(|message| message.text().map(str::to_owned))
         .unwrap_or_default();
     assert!(
@@ -1103,7 +1109,7 @@ fn mcp_tool_response(
     Ok(ChatCompletionResponse {
         choices: vec![Choice {
             message: Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: call_id.to_string(),
@@ -1215,7 +1221,7 @@ for line in sys.stdin:
     let last = requests.last().expect("requests recorded");
     assert!(last
         .iter()
-        .any(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("call_mcp_1")));
+        .any(|m| m.role == MessageRole::Tool && m.tool_call_id.as_deref() == Some("call_mcp_1")));
     agent.mcp_shutdown_for_test().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1545,7 +1551,7 @@ async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
         Message::system("sys".to_string()),
         Message::user("First request".to_string()),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "old_call".to_string(),
@@ -1570,7 +1576,7 @@ async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
     let summary_req = client
         .seen_requests()
         .iter()
-        .find(|req| req.last().is_some_and(|m| m.role == "user"))
+        .find(|req| req.last().is_some_and(|m| m.role == MessageRole::User))
         .cloned();
     let summary_req = summary_req.expect("summary request should be recorded");
     let conversation = summary_req[..summary_req.len() - 1].to_vec();
@@ -1580,9 +1586,8 @@ async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
         "summary request must start with the system message for prefix caching"
     );
     assert!(
-        conversation
-            .iter()
-            .any(|m| m.role == "tool" && m.text().is_some_and(|c| c.contains(&"y".repeat(100)))),
+        conversation.iter().any(|m| m.role == MessageRole::Tool
+            && m.text().is_some_and(|c| c.contains(&"y".repeat(100)))),
         "summary request must keep the full conversation prefix"
     );
 }
@@ -1635,7 +1640,7 @@ fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
     agent.inject_user_context("$ echo hi\nexit_code: 0\n--- stdout ---\nhi\n".to_string());
     let messages = agent.messages();
     let last = messages.last().unwrap();
-    assert_eq!(last.role, "user");
+    assert_eq!(last.role, MessageRole::User);
     assert!(last.text().unwrap().contains("$ echo hi"));
     assert!(agent.context_tokens() > 0);
     let snap = agent.build_snapshot();
@@ -1750,7 +1755,7 @@ async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
     // whose assistant round is already complete.
     agent.push_message_for_test(Message::user("old prompt"));
     agent.push_message_for_test(Message {
-        role: "assistant".to_string(),
+        role: MessageRole::Assistant,
         content: None,
         tool_calls: Some(vec![ToolCall {
             id: "call_deep".to_string(),
@@ -1777,7 +1782,7 @@ async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
     let tool_msg = sent
         .iter()
         .flatten()
-        .find(|m| m.role == "tool")
+        .find(|m| m.role == MessageRole::Tool)
         .and_then(Message::text)
         .map(String::from);
     let Some(content) = tool_msg else {
@@ -1985,7 +1990,7 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
     // Older group (superseded) + 2 recent groups (kept verbatim by MIN_RECENT_GROUPS=2)
     agent.push_message_for_test(Message::user("start"));
     agent.push_message_for_test(Message {
-        role: "assistant".to_string(),
+        role: MessageRole::Assistant,
         content: None,
         tool_calls: Some(vec![ToolCall {
             id: "old_task_call".to_string(),
@@ -2030,7 +2035,7 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
 
     let old_tool = req
         .iter()
-        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("old_task_call"))
+        .find(|m| m.role == MessageRole::Tool && m.tool_call_id.as_deref() == Some("old_task_call"))
         .and_then(Message::text);
     assert_eq!(old_tool, Some("[superseded task update]"));
 
@@ -2039,7 +2044,7 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
         .messages()
         .iter()
         .skip(1)
-        .find(|m| m.role == "user")
+        .find(|m| m.role == MessageRole::User)
         .and_then(|message| message.text().map(str::to_owned))
         .unwrap_or_default();
     assert!(
@@ -2088,10 +2093,9 @@ async fn compaction_cooldown_prevents_loop_on_4k_window_and_context_pressure_hin
     );
 
     // Verify context-pressure hint was appended on the tasks tool response when context_tokens >= 85% of compact_tokens
-    let pressure_msg = agent
-        .messages()
-        .into_iter()
-        .find(|m| m.role == "tool" && m.text().is_some_and(|c| c.contains("of window used")));
+    let pressure_msg = agent.messages().into_iter().find(|m| {
+        m.role == MessageRole::Tool && m.text().is_some_and(|c| c.contains("of window used"))
+    });
     assert!(
         pressure_msg.is_some(),
         "expected context-pressure hint in tool message: {:?}",
@@ -2164,7 +2168,7 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
     // Pending assistant tool_call for `tasks`, then disable tasks mid-turn.
     agent.push_message_for_test(Message::user("plan this"));
     agent.push_message_for_test(Message {
-        role: "assistant".to_string(),
+        role: MessageRole::Assistant,
         content: None,
         tool_calls: Some(vec![ToolCall {
             id: "pending_tasks_1".to_string(),
@@ -2204,10 +2208,9 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
     let _ = drain_events(&mut rx);
     assert!(res.is_ok());
 
-    let tool_reply = agent
-        .messages()
-        .into_iter()
-        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("pending_tasks_1"));
+    let tool_reply = agent.messages().into_iter().find(|m| {
+        m.role == MessageRole::Tool && m.tool_call_id.as_deref() == Some("pending_tasks_1")
+    });
     assert!(
         tool_reply.is_some(),
         "pending tasks tool_call must still receive a matching tool message"
@@ -2436,7 +2439,7 @@ async fn inline_tool_output_offloads_oversized_result_at_return_time() {
     let tool_msg = agent
         .messages()
         .into_iter()
-        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("call_big"))
+        .find(|m| m.role == MessageRole::Tool && m.tool_call_id.as_deref() == Some("call_big"))
         .and_then(|message| message.text().map(str::to_owned))
         .unwrap_or_default();
     assert!(
@@ -2467,7 +2470,7 @@ async fn boundary_observation_masking_skips_llm_summarization() {
         Message::system("sys".to_string()),
         Message::user("Earlier task"),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "old_med_1".to_string(),
@@ -2796,7 +2799,7 @@ async fn cooperative_cancellation_closes_in_flight_tool_calls_without_dangling()
                 pending_ids.push(c.id.clone());
             }
         }
-        if msg.role == "tool" {
+        if msg.role == MessageRole::Tool {
             if let Some(id) = &msg.tool_call_id {
                 pending_ids.retain(|p| p != id);
             }
@@ -2816,7 +2819,7 @@ fn restored_session_projection_matches_legacy_session() {
         Message::system("sys"),
         Message::user("hello"),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "call".to_string(),
@@ -2859,7 +2862,7 @@ fn event_projection_matches_current_history_for_turns_and_compaction() {
         Message::system("sys"),
         Message::user_with_images("look", std::slice::from_ref(&image)),
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "call".to_string(),

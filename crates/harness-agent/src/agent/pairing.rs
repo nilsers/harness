@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::debug_log;
 use crate::llm::Message;
+use harness_providers::MessageRole;
 
 impl<C: crate::llm::LlmClient> super::Agent<C> {
     pub(crate) fn recount_context_tokens(&mut self) {
@@ -23,7 +24,7 @@ pub(super) fn repair_tool_pairing(messages: &mut Vec<Message>) -> bool {
     let mut changed = reframe_deep_tool_json(messages);
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for msg in messages.iter() {
-        if msg.role == "assistant" {
+        if msg.role == MessageRole::Assistant {
             if let Some(calls) = msg.tool_calls.as_ref() {
                 for call in calls {
                     referenced.insert(call.id.clone());
@@ -35,7 +36,7 @@ pub(super) fn repair_tool_pairing(messages: &mut Vec<Message>) -> bool {
     let kept: Vec<Message> = messages
         .iter()
         .filter(|msg| {
-            if msg.role != "tool" {
+            if msg.role != MessageRole::Tool {
                 return true;
             }
             match msg.tool_call_id.as_deref() {
@@ -56,7 +57,7 @@ pub(super) fn repair_tool_pairing(messages: &mut Vec<Message>) -> bool {
     let mut kept = kept;
     let mut responded: BTreeSet<String> = BTreeSet::new();
     for msg in &kept {
-        if msg.role == "tool" {
+        if msg.role == MessageRole::Tool {
             if let Some(id) = msg.tool_call_id.as_deref() {
                 responded.insert(id.to_string());
             }
@@ -76,7 +77,7 @@ pub(super) fn repair_tool_pairing(messages: &mut Vec<Message>) -> bool {
 
     let mut insert_pos = 1usize;
     for (idx, msg) in kept.iter().enumerate().skip(1) {
-        let is_tool_round = msg.role == "tool"
+        let is_tool_round = msg.role == MessageRole::Tool
             || msg
                 .tool_calls
                 .as_ref()
@@ -116,7 +117,7 @@ mod pairing_tests {
 
     pub(super) fn assistant_with_calls(calls: Vec<crate::llm::ToolCall>) -> Message {
         Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(calls),
             tool_call_id: None,
@@ -128,7 +129,7 @@ mod pairing_tests {
         let mut msgs = vec![Message::user("hi"), Message::tool("ghost", "stale result")];
         repair_tool_pairing(&mut msgs);
         assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[0].role, MessageRole::User);
     }
 
     #[test]
@@ -141,7 +142,7 @@ mod pairing_tests {
         ];
         repair_tool_pairing(&mut msgs);
         assert_eq!(msgs.len(), 3);
-        assert_eq!(msgs[2].role, "tool");
+        assert_eq!(msgs[2].role, MessageRole::Tool);
         assert_eq!(msgs[2].tool_call_id.as_deref(), Some("call_1"));
     }
 
@@ -154,7 +155,7 @@ mod pairing_tests {
             )]),
             Message::tool("call_1", "done"),
             Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: Some(MessageContent::Text("final".to_string())),
                 tool_calls: None,
                 tool_call_id: None,

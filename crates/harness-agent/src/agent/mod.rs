@@ -24,7 +24,7 @@ use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
 use crate::domain_log::SessionLog;
 use crate::hooks::HookRegistry;
 use crate::image::AttachmentStore;
-use crate::llm::{LlmClient, Message};
+use crate::llm::{LlmClient, Message, MessageRole};
 use crate::mcp::McpManager;
 use crate::model_limits::{
     parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ModelBudgets,
@@ -487,7 +487,7 @@ impl<C: LlmClient> Agent<C> {
         let cut = self
             .projected_messages()
             .iter()
-            .rposition(|m| m.role == "user")
+            .rposition(|m| m.role == MessageRole::User)
             .map(|i| i + 1)
             .unwrap_or(0);
         let messages = self.projected_messages();
@@ -697,7 +697,7 @@ impl<C: LlmClient> Agent<C> {
         let system = self
             .projected_messages()
             .first()
-            .filter(|m| m.role == "system")
+            .filter(|m| m.role == MessageRole::System)
             .map_or(0, compaction::estimate_message_tokens);
         let tools = estimate_tools_tokens(&self.current_tool_definitions);
         let history = compaction::estimate_messages_tokens(&self.projected_messages()) - system;
@@ -705,7 +705,7 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub(super) fn record_message(&mut self, message: &Message) {
-        if message.role == "tool" {
+        if message.role == MessageRole::Tool {
             if let Some(call_id) = message.tool_call_id.as_deref() {
                 self.log
                     .push_observation(call_id.to_string(), message.text_lossy().into_owned());
@@ -754,7 +754,7 @@ impl<C: LlmClient> Agent<C> {
             .projected_messages()
             .iter()
             .skip(1)
-            .find(|m| m.role == "user")
+            .find(|m| m.role == MessageRole::User)
             .map(|m| {
                 let text = m.text_lossy();
                 const PREFIX: &str = "Conversation summary so far:\n";
