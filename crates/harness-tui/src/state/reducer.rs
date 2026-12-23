@@ -2,13 +2,22 @@
 pub struct InputState {
     pub text: String,
     pub cursor: usize,
+    pub history: Vec<String>,
+    pub history_index: Option<usize>,
+    pub draft: Option<String>,
 }
 
 impl InputState {
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();
         let cursor = text.chars().count();
-        Self { text, cursor }
+        Self {
+            text,
+            cursor,
+            history: Vec::new(),
+            history_index: None,
+            draft: None,
+        }
     }
 
     fn byte_index(&self, char_index: usize) -> usize {
@@ -52,6 +61,45 @@ impl InputState {
     pub fn move_right(&mut self) {
         self.cursor = (self.cursor + 1).min(self.text.chars().count());
     }
+
+    pub fn previous_history(&mut self) -> bool {
+        if self.history.is_empty() {
+            return false;
+        }
+        match self.history_index {
+            Some(index) if index > 0 => {
+                self.history_index = Some(index - 1);
+                self.text = self.history[index - 1].clone();
+                self.cursor = self.text.chars().count();
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.draft = Some(self.text.clone());
+                self.history_index = Some(self.history.len() - 1);
+                self.text = self.history[self.history.len() - 1].clone();
+                self.cursor = self.text.chars().count();
+                true
+            }
+        }
+    }
+
+    pub fn next_history(&mut self) -> bool {
+        let Some(index) = self.history_index else {
+            return false;
+        };
+        if index + 1 < self.history.len() {
+            self.history_index = Some(index + 1);
+            self.text = self.history[index + 1].clone();
+            self.cursor = self.text.chars().count();
+            true
+        } else {
+            self.text = self.draft.take().unwrap_or_default();
+            self.cursor = self.text.chars().count();
+            self.history_index = None;
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -82,5 +130,20 @@ mod tests {
         assert_eq!(state.cursor, 1);
         state.move_right();
         assert_eq!(state.cursor, 2);
+    }
+
+    #[test]
+    fn history_restores_the_draft() {
+        let mut state = InputState::new("draft 🚀");
+        state.history = vec!["first".to_string(), "second é".to_string()];
+        assert!(state.previous_history());
+        assert_eq!(state.text, "second é");
+        assert!(state.previous_history());
+        assert_eq!(state.text, "first");
+        assert!(state.next_history());
+        assert_eq!(state.text, "second é");
+        assert!(state.next_history());
+        assert_eq!(state.text, "draft 🚀");
+        assert_eq!(state.history_index, None);
     }
 }

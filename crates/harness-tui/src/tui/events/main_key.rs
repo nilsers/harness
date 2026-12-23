@@ -251,34 +251,32 @@ pub(super) async fn handle_main_key(
             if app.move_cursor_vertical(-1) {
                 return;
             }
-            if let Some(idx) = app.history_idx {
-                if idx > 0 {
-                    app.history_idx = Some(idx - 1);
-                    app.input = app.history[idx - 1].clone();
-                    app.cursor = app.input.chars().count();
-                }
-            } else if !app.history.is_empty() {
-                app.history_draft = Some(app.input.clone());
-                let last = app.history.len() - 1;
-                app.history_idx = Some(last);
-                app.input = app.history[last].clone();
-                app.cursor = app.input.chars().count();
+            let mut state = InputState::new(app.input.clone());
+            state.cursor = app.cursor;
+            state.history = app.history.clone();
+            state.history_index = app.history_idx;
+            state.draft = app.history_draft.clone();
+            if state.previous_history() {
+                app.input = state.text;
+                app.cursor = state.cursor;
+                app.history_idx = state.history_index;
+                app.history_draft = state.draft;
             }
         }
         KeyCode::Down => {
             if app.move_cursor_vertical(1) {
                 return;
             }
-            if let Some(idx) = app.history_idx {
-                if idx + 1 < app.history.len() {
-                    app.history_idx = Some(idx + 1);
-                    app.input = app.history[idx + 1].clone();
-                    app.cursor = app.input.chars().count();
-                } else {
-                    app.history_idx = None;
-                    app.input = app.history_draft.take().unwrap_or_default();
-                    app.cursor = app.input.chars().count();
-                }
+            let mut state = InputState::new(app.input.clone());
+            state.cursor = app.cursor;
+            state.history = app.history.clone();
+            state.history_index = app.history_idx;
+            state.draft = app.history_draft.clone();
+            if state.next_history() {
+                app.input = state.text;
+                app.cursor = state.cursor;
+                app.history_idx = state.history_index;
+                app.history_draft = state.draft;
             }
         }
         _ => {}
