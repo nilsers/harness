@@ -579,6 +579,8 @@ pub enum ProviderError {
 }
 
 pub type CancelToken = watch::Receiver<bool>;
+pub type ProviderStream =
+    std::pin::Pin<Box<dyn Stream<Item = Result<ProviderEvent, ProviderError>> + Send>>;
 
 #[async_trait]
 pub trait Provider: Send + Sync {
@@ -624,8 +626,7 @@ pub trait Provider: Send + Sync {
         &self,
         request: CanonicalRequest,
         _cancel: CancelToken,
-    ) -> Result<impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send, ProviderError>
-    {
+    ) -> Result<ProviderStream, ProviderError> {
         let response = self
             .chat_completion(&request.messages, &request.tools)
             .await
@@ -652,7 +653,7 @@ pub trait Provider: Send + Sync {
             events.push(Ok(ProviderEvent::Usage(usage)));
         }
         events.push(Ok(ProviderEvent::Done(StopReason::EndTurn)));
-        Ok(futures_util::stream::iter(events))
+        Ok(Box::pin(futures_util::stream::iter(events)))
     }
 }
 
@@ -685,12 +686,11 @@ mod tests {
             &self,
             _request: CanonicalRequest,
             _cancel: CancelToken,
-        ) -> Result<impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send, ProviderError>
-        {
-            Ok(stream::iter([
+        ) -> Result<ProviderStream, ProviderError> {
+            Ok(Box::pin(stream::iter([
                 Ok(ProviderEvent::TextDelta("hello".to_string())),
                 Ok(ProviderEvent::Done(StopReason::EndTurn)),
-            ]))
+            ])))
         }
     }
 

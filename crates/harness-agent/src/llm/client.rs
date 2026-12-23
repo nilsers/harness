@@ -162,12 +162,7 @@ impl OpenAiClient {
     pub async fn provider_stream(
         &self,
         request: harness_providers::CanonicalRequest,
-    ) -> Result<
-        impl futures_util::Stream<
-                Item = Result<harness_providers::ProviderEvent, harness_providers::ProviderError>,
-            > + Send,
-        harness_providers::ProviderError,
-    > {
+    ) -> Result<harness_providers::ProviderStream, harness_providers::ProviderError> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let messages = request.messages.clone();
         let tools = request.tools.clone();
@@ -203,7 +198,7 @@ impl OpenAiClient {
         events.push(Ok(harness_providers::ProviderEvent::Done(
             harness_providers::StopReason::EndTurn,
         )));
-        Ok(futures_util::stream::iter(events))
+        Ok(Box::pin(futures_util::stream::iter(events)))
     }
 
     fn post_completions(&self, payload: &ChatCompletionRequest<'_>) -> reqwest::RequestBuilder {
@@ -335,12 +330,7 @@ impl harness_providers::Provider for OpenAiClient {
         &self,
         request: harness_providers::CanonicalRequest,
         _cancel: harness_providers::CancelToken,
-    ) -> Result<
-        impl futures_util::Stream<
-                Item = Result<harness_providers::ProviderEvent, harness_providers::ProviderError>,
-            > + Send,
-        harness_providers::ProviderError,
-    > {
+    ) -> Result<harness_providers::ProviderStream, harness_providers::ProviderError> {
         self.provider_stream(request).await
     }
 
