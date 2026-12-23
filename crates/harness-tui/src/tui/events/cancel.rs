@@ -1,7 +1,7 @@
 //! Ctrl+C / Esc-Esc cancel: signal cooperative cancellation for the active turn.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 use harness_agent::agent::AgentEvent;
@@ -9,7 +9,7 @@ use harness_agent::agent::AgentEvent;
 use super::ActiveTask;
 use crate::state::{AgentStatus, App, ToastLevel};
 
-pub const ESC_DOUBLE_PRESS_WINDOW: Duration = Duration::from_millis(800);
+pub use crate::events::ESC_DOUBLE_PRESS_WINDOW;
 
 pub(super) fn handle_cancel_key(
     app: &mut App,

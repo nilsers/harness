@@ -557,7 +557,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                 }
                 if app
                     .last_esc_at
-                    .is_some_and(|at| at.elapsed() >= crate::tui::events::cancel::ESC_DOUBLE_PRESS_WINDOW)
+                    .is_some_and(|at| at.elapsed() >= crate::events::ESC_DOUBLE_PRESS_WINDOW)
                 {
                     app.last_esc_at = None;
                 }

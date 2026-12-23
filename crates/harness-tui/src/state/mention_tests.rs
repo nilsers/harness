@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::test_support::{handle_key_event_for_test, refresh_mention_for_test};
 use crate::theme::Theme;
-use crate::tui::events::{handle_key_event_for_test, refresh_mention_for_test};
 use clap::Parser;
 use harness_agent::agent::ExecutionMode;
 use harness_agent::config::Config;

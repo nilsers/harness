@@ -26,3 +26,21 @@ impl harness_agent::llm::LlmClient for MockLlmClient {
         })
     }
 }
+
+#[cfg(test)]
+pub(crate) fn refresh_mention_for_test(
+    app: &mut crate::state::App,
+) -> Option<crate::mention::MentionMatches> {
+    crate::tui::events::refresh_mention_for_test(app)
+}
+
+#[cfg(test)]
+pub(crate) async fn handle_key_event_for_test(
+    app: &mut crate::state::App,
+    key: crossterm::event::KeyEvent,
+    agent: &harness_agent::agent::AgentHandle,
+    tx: &tokio::sync::mpsc::UnboundedSender<harness_agent::agent::AgentEvent>,
+    active_task: &mut Option<crate::tui::events::ActiveTask>,
+) {
+    crate::tui::events::handle_key_event_for_test(app, key, agent, tx, active_task).await;
+}
