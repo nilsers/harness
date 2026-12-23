@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 use harness_agent::mcp::{McpServerDetail, McpServerStateKind};
 
+use crate::state::selection_window;
 use crate::state::{McpModalView, McpSelection};
 use crate::theme::Palette;
 
@@ -134,11 +135,8 @@ fn render_mcp_list(
     }
 
     let visible_rows = sections[2].height.max(1) as usize;
-    if sel.selected_index < sel.scroll_offset {
-        sel.scroll_offset = sel.selected_index;
-    } else if sel.selected_index >= sel.scroll_offset + visible_rows {
-        sel.scroll_offset = sel.selected_index + 1 - visible_rows;
-    }
+    let (_selected_index, scroll_offset) =
+        selection_window(sel.selected_index, sel.scroll_offset, visible_rows);
 
     let mut lines = Vec::new();
     if servers.is_empty() {
@@ -167,7 +165,7 @@ fn render_mcp_list(
         for (idx, srv) in servers
             .iter()
             .enumerate()
-            .skip(sel.scroll_offset)
+            .skip(scroll_offset)
             .take(visible_rows)
         {
             let selected = idx == sel.selected_index;
@@ -222,7 +220,7 @@ fn render_mcp_list(
 
     if servers.len() > visible_rows {
         let max_s = servers.len().saturating_sub(visible_rows);
-        render_vertical_scrollbar(frame, sections[2], max_s, sel.scroll_offset.min(max_s));
+        render_vertical_scrollbar(frame, sections[2], max_s, scroll_offset.min(max_s));
     }
 
     if show_skipped {

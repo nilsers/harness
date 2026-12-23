@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::state::{SkillModalView, SkillSelection};
+use crate::state::{selection_window, SkillModalView, SkillSelection};
 use crate::theme::Palette;
 
 use super::shared::{centered_rect, nav_footer, render_vertical_scrollbar};
@@ -22,7 +22,6 @@ pub(in crate::ui) fn render_skill_selection(
     let popup = centered_rect(80, 64, area);
     frame.render_widget(Clear, popup);
 
-    sel.clamp_selection();
     let skill_info: Vec<harness_agent::skills::SkillSpec> =
         sel.filtered_skills().into_iter().cloned().collect();
 
@@ -45,6 +44,7 @@ fn render_skill_list(
     let popup = centered_rect(80, 64, area);
     frame.render_widget(Clear, popup);
 
+    let selected_index = sel.selected_index;
     let total = sel.skills.len();
     let filtered_count = skills.len();
     let title = if sel.filter.text.is_empty() {
@@ -87,11 +87,8 @@ fn render_skill_list(
     }
 
     let visible_rows = sections[1].height.max(1) as usize;
-    if sel.selected_index < sel.scroll_offset {
-        sel.scroll_offset = sel.selected_index;
-    } else if sel.selected_index >= sel.scroll_offset + visible_rows {
-        sel.scroll_offset = sel.selected_index + 1 - visible_rows;
-    }
+    let (selected_index, scroll_offset) =
+        selection_window(selected_index, sel.scroll_offset, visible_rows);
 
     let mut lines = Vec::new();
     if skills.is_empty() {
@@ -126,14 +123,10 @@ fn render_skill_list(
         for (idx, info) in skills
             .iter()
             .enumerate()
-            .skip(sel.scroll_offset)
+            .skip(scroll_offset)
             .take(visible_rows)
         {
-            let marker = if idx == sel.selected_index {
-                "▸"
-            } else {
-                " "
-            };
+            let marker = if idx == selected_index { "▸" } else { " " };
             let scope_label = match info.scope {
                 harness_agent::skills::SkillScope::Project => "[project]",
                 harness_agent::skills::SkillScope::User => "[user]",
@@ -142,7 +135,7 @@ fn render_skill_list(
                 harness_agent::skills::SkillScope::Project => Style::default().fg(palette.green),
                 harness_agent::skills::SkillScope::User => Style::default().fg(palette.blue),
             };
-            let name_style = if idx == sel.selected_index {
+            let name_style = if idx == selected_index {
                 badge_style(palette.cyan)
             } else {
                 Style::default()
@@ -170,7 +163,7 @@ fn render_skill_list(
                 String::new()
             };
 
-            let line = if idx == sel.selected_index {
+            let line = if idx == selected_index {
                 Line::from(Span::styled(
                     format!("{marker} {} {} {}", info.name, scope_label, desc),
                     name_style,
@@ -191,7 +184,7 @@ fn render_skill_list(
 
     if skills.len() > visible_rows {
         let max_s = skills.len().saturating_sub(visible_rows);
-        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
+        render_vertical_scrollbar(frame, sections[1], max_s, scroll_offset.min(max_s));
     }
 
     frame.render_widget(

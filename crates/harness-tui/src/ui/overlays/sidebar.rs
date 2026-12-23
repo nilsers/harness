@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-use crate::state::SessionSelection;
+use crate::state::{selection_window, SessionSelection};
 use crate::theme::Palette;
 use harness_agent::session::{format_relative_age, Session};
 
@@ -28,12 +28,11 @@ pub(in crate::ui) fn render_session_sidebar(
     frame.render_widget(block, area);
 
     let filtered: Vec<_> = sel.filtered_sessions().into_iter().cloned().collect();
-    if filtered.is_empty() {
-        sel.selected_index = 0;
-        sel.scroll_offset = 0;
-    } else if sel.selected_index >= filtered.len() {
-        sel.selected_index = filtered.len() - 1;
-    }
+    let selected_index = if filtered.is_empty() {
+        0
+    } else {
+        sel.selected_index.min(filtered.len() - 1)
+    };
 
     let show_filter = sel.filter.is_shown();
     let show_confirm = sel.confirm_delete.is_some();
@@ -71,11 +70,8 @@ pub(in crate::ui) fn render_session_sidebar(
 
     let inner_w = sections[1].width as usize;
     let cards_per_view = (sections[1].height as usize / 3).max(1);
-    if sel.selected_index < sel.scroll_offset {
-        sel.scroll_offset = sel.selected_index;
-    } else if sel.selected_index >= sel.scroll_offset + cards_per_view {
-        sel.scroll_offset = sel.selected_index + 1 - cards_per_view;
-    }
+    let (selected_index, scroll_offset) =
+        selection_window(selected_index, sel.scroll_offset, cards_per_view);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut item_rects: Vec<(Rect, usize)> = Vec::new();
@@ -91,11 +87,11 @@ pub(in crate::ui) fn render_session_sidebar(
         for (slot, (idx, summary)) in filtered
             .iter()
             .enumerate()
-            .skip(sel.scroll_offset)
+            .skip(scroll_offset)
             .take(cards_per_view)
             .enumerate()
         {
-            let is_selected = idx == sel.selected_index;
+            let is_selected = idx == selected_index;
             let is_current = summary.id == sel.current_session_id;
             let marker = if is_selected {
                 "▸"
@@ -172,7 +168,7 @@ pub(in crate::ui) fn render_session_sidebar(
 
     if filtered.len() > cards_per_view {
         let max_s = filtered.len().saturating_sub(cards_per_view);
-        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
+        render_vertical_scrollbar(frame, sections[1], max_s, scroll_offset.min(max_s));
     }
 
     item_rects
