@@ -27,6 +27,20 @@ impl FilterState {
     }
 }
 
+pub fn selection_window(selected: usize, scroll: usize, visible_rows: usize) -> (usize, usize) {
+    if visible_rows == 0 {
+        return (selected, scroll);
+    }
+    let scroll = if selected < scroll {
+        selected
+    } else if selected >= scroll.saturating_add(visible_rows) {
+        selected.saturating_add(1).saturating_sub(visible_rows)
+    } else {
+        scroll
+    };
+    (selected, scroll)
+}
+
 fn clamp_index(selected: &mut usize, scroll: &mut usize, filtered_len: usize) {
     if filtered_len == 0 {
         *selected = 0;
@@ -307,4 +321,17 @@ impl McpSelection {
 pub enum MouseClick {
     Single,
     Double,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selection_window;
+
+    #[test]
+    fn selection_window_keeps_selected_row_visible() {
+        assert_eq!(selection_window(2, 0, 3), (2, 0));
+        assert_eq!(selection_window(3, 0, 3), (3, 1));
+        assert_eq!(selection_window(1, 4, 3), (1, 1));
+        assert_eq!(selection_window(3, 1, 0), (3, 1));
+    }
 }

@@ -7,7 +7,8 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::state::{
-    EffortSelection, ModelSelection, SessionSelection, UpgradeSelection, EFFORT_OPTIONS,
+    selection_window, EffortSelection, ModelSelection, SessionSelection, UpgradeSelection,
+    EFFORT_OPTIONS,
 };
 use crate::theme::Palette;
 use harness_agent::session::{format_date, Session};
@@ -104,12 +105,11 @@ pub(in crate::ui) fn render_model_selection(
         .into_iter()
         .map(str::to_string)
         .collect();
-    if filtered.is_empty() {
-        sel.selected_index = 0;
-        sel.scroll_offset = 0;
-    } else if sel.selected_index >= filtered.len() {
-        sel.selected_index = filtered.len() - 1;
-    }
+    let selected_index = if filtered.is_empty() {
+        0
+    } else {
+        sel.selected_index.min(filtered.len() - 1)
+    };
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -142,11 +142,8 @@ pub(in crate::ui) fn render_model_selection(
     }
 
     let visible_rows = sections[1].height.max(1) as usize;
-    if sel.selected_index < sel.scroll_offset {
-        sel.scroll_offset = sel.selected_index;
-    } else if sel.selected_index >= sel.scroll_offset + visible_rows {
-        sel.scroll_offset = sel.selected_index + 1 - visible_rows;
-    }
+    let (selected_index, scroll_offset) =
+        selection_window(selected_index, sel.scroll_offset, visible_rows);
 
     let mut lines = Vec::new();
     if filtered.is_empty() {
@@ -160,11 +157,11 @@ pub(in crate::ui) fn render_model_selection(
         for (idx, model_id) in filtered
             .iter()
             .enumerate()
-            .skip(sel.scroll_offset)
+            .skip(scroll_offset)
             .take(visible_rows)
         {
             let is_current = model_id == &sel.current_model;
-            let is_selected = idx == sel.selected_index;
+            let is_selected = idx == selected_index;
             let marker = if is_selected {
                 "▸"
             } else if is_current {
@@ -204,7 +201,7 @@ pub(in crate::ui) fn render_model_selection(
 
     if filtered.len() > visible_rows {
         let max_s = filtered.len().saturating_sub(visible_rows);
-        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
+        render_vertical_scrollbar(frame, sections[1], max_s, scroll_offset.min(max_s));
     }
 
     frame.render_widget(
@@ -228,12 +225,11 @@ pub(in crate::ui) fn render_session_selection(
     frame.render_widget(Clear, popup);
 
     let filtered: Vec<_> = sel.filtered_sessions().into_iter().cloned().collect();
-    if filtered.is_empty() {
-        sel.selected_index = 0;
-        sel.scroll_offset = 0;
-    } else if sel.selected_index >= filtered.len() {
-        sel.selected_index = filtered.len() - 1;
-    }
+    let selected_index = if filtered.is_empty() {
+        0
+    } else {
+        sel.selected_index.min(filtered.len() - 1)
+    };
 
     let border_style = if !filtered.is_empty() {
         Style::default()
@@ -286,11 +282,8 @@ pub(in crate::ui) fn render_session_selection(
     }
 
     let visible_rows = sections[1].height.max(1) as usize;
-    if sel.selected_index < sel.scroll_offset {
-        sel.scroll_offset = sel.selected_index;
-    } else if sel.selected_index >= sel.scroll_offset + visible_rows {
-        sel.scroll_offset = sel.selected_index + 1 - visible_rows;
-    }
+    let (selected_index, scroll_offset) =
+        selection_window(selected_index, sel.scroll_offset, visible_rows);
 
     let mut lines = Vec::new();
     if filtered.is_empty() {
@@ -304,17 +297,17 @@ pub(in crate::ui) fn render_session_selection(
         for (idx, summary) in filtered
             .iter()
             .enumerate()
-            .skip(sel.scroll_offset)
+            .skip(scroll_offset)
             .take(visible_rows)
         {
             let marker = if summary.id == sel.current_session_id {
                 "*"
-            } else if idx == sel.selected_index {
+            } else if idx == selected_index {
                 ">"
             } else {
                 " "
             };
-            let style = if idx == sel.selected_index {
+            let style = if idx == selected_index {
                 badge_style(palette.yellow)
             } else if summary.id == sel.current_session_id {
                 Style::default().fg(palette.green)
@@ -337,7 +330,7 @@ pub(in crate::ui) fn render_session_selection(
 
     if filtered.len() > visible_rows {
         let max_s = filtered.len().saturating_sub(visible_rows);
-        render_vertical_scrollbar(frame, sections[1], max_s, sel.scroll_offset.min(max_s));
+        render_vertical_scrollbar(frame, sections[1], max_s, scroll_offset.min(max_s));
     }
 
     frame.render_widget(
