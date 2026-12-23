@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+use anyhow::Result;
 use async_trait::async_trait;
 use clap::ValueEnum;
 use futures_util::Stream;
@@ -581,13 +582,78 @@ pub type CancelToken = watch::Receiver<bool>;
 
 #[async_trait]
 pub trait Provider: Send + Sync {
-    fn name(&self) -> &'static str;
-    async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError>;
+    fn name(&self) -> &'static str {
+        "openai-compatible"
+    }
+    fn model_name(&self) -> Option<String> {
+        None
+    }
+    fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        None
+    }
+    fn set_reasoning_effort(&self, _effort: Option<ReasoningEffort>) {}
+    fn set_model(&self, _model: String) {}
+    fn reported_context_window(&self, _model: &str) -> Option<u64> {
+        None
+    }
+    async fn list_models(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<ChatCompletionResponse>;
+    async fn chat_completion_stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        chunks: tokio::sync::mpsc::UnboundedSender<StreamChunk>,
+    ) -> Result<ChatCompletionResponse> {
+        let resp = self.chat_completion(messages, tools).await?;
+        if let Some(choice) = resp.choices.first() {
+            let text = choice.message.text_lossy();
+            if !text.is_empty() {
+                let _ = chunks.send(StreamChunk::TextDelta(text.into_owned()));
+            }
+        }
+        Ok(resp)
+    }
+
     async fn stream(
         &self,
         request: CanonicalRequest,
-        cancel: CancelToken,
-    ) -> Result<impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send, ProviderError>;
+        _cancel: CancelToken,
+    ) -> Result<impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send, ProviderError>
+    {
+        let response = self
+            .chat_completion(&request.messages, &request.tools)
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
+        let mut events = Vec::new();
+        if let Some(choice) = response.choices.first() {
+            let text = choice.message.text_lossy();
+            if !text.is_empty() {
+                events.push(Ok(ProviderEvent::TextDelta(text.into_owned())));
+            }
+            if let Some(calls) = &choice.message.tool_calls {
+                for call in calls {
+                    events.push(Ok(ProviderEvent::ToolCallStart {
+                        id: call.id.clone(),
+                        name: call.function.name.clone(),
+                    }));
+                    events.push(Ok(ProviderEvent::ToolCallArgsDelta(
+                        call.function.arguments.clone(),
+                    )));
+                }
+            }
+        }
+        if let Some(usage) = response.usage {
+            events.push(Ok(ProviderEvent::Usage(usage)));
+        }
+        events.push(Ok(ProviderEvent::Done(StopReason::EndTurn)));
+        Ok(futures_util::stream::iter(events))
+    }
 }
 
 #[cfg(test)]
@@ -602,8 +668,18 @@ mod tests {
         fn name(&self) -> &'static str {
             "mock"
         }
-        async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        async fn list_models(&self) -> Result<Vec<String>> {
             Ok(vec![])
+        }
+        async fn chat_completion(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+        ) -> Result<ChatCompletionResponse> {
+            Ok(ChatCompletionResponse {
+                choices: vec![],
+                usage: None,
+            })
         }
         async fn stream(
             &self,

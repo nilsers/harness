@@ -811,6 +811,7 @@ dependencies = [
 name = "harness-providers"
 version = "3.0.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "clap",
  "futures-util",

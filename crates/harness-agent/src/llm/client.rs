@@ -15,7 +15,6 @@ use super::types::{
     ChatCompletionRequest, ChatCompletionResponse, ContentPart, Message, MessageContent,
     ModelEntry, ModelsResponse, StreamChunk, StreamOptions, ToolDefinition,
 };
-use super::LlmClient;
 
 const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_READ_TIMEOUT_SECS: u64 = 120;
@@ -172,7 +171,7 @@ impl OpenAiClient {
 }
 
 #[async_trait]
-impl LlmClient for OpenAiClient {
+impl harness_providers::Provider for OpenAiClient {
     fn model_name(&self) -> Option<String> {
         Some(self.current_model())
     }

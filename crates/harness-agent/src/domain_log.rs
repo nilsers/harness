@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::image::ImageAttachment;
-use crate::llm::{FunctionCall, Message, MessageContent, ToolCall};
+use crate::llm::{FunctionCall, Message, MessageContent, MessageRole, ToolCall};
 use crate::session::TranscriptItem;
 use crate::tool::{ToolKind, ToolOutput, ToolRoute};
 
@@ -354,7 +354,7 @@ fn project_entry_openai(entry: &LogEntry, out: &mut Vec<Message>) {
                     })
                     .collect();
                 out.push(Message {
-                    role: "assistant".to_string(),
+                    role: MessageRole::Assistant,
                     content: text.as_ref().map(|t| MessageContent::Text(t.clone())),
                     tool_calls: Some(wire_calls),
                     tool_call_id: None,
@@ -427,7 +427,7 @@ mod tests {
             Message::system("sys"),
             Message::user("run ls"),
             Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: "c1".to_string(),
@@ -510,7 +510,7 @@ mod tests {
             Message::system("sys"),
             Message::user("compacted"),
             Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: "call".to_string(),
@@ -553,7 +553,7 @@ mod tests {
             Message::system("sys"),
             Message::user_with_images("look", std::slice::from_ref(&image)),
             Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: "call".to_string(),
@@ -582,7 +582,7 @@ mod tests {
         let messages = vec![
             Message::system("sys"),
             Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: "one".to_string(),
@@ -596,7 +596,7 @@ mod tests {
             },
             Message::user("follow up"),
             Message {
-                role: "assistant".to_string(),
+                role: MessageRole::Assistant,
                 content: None,
                 tool_calls: Some(vec![ToolCall {
                     id: "two".to_string(),
@@ -638,7 +638,7 @@ mod tests {
             std::slice::from_ref(&image),
         ));
         log.push_message(Message {
-            role: "assistant".to_string(),
+            role: MessageRole::Assistant,
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: "call".to_string(),
