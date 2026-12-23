@@ -7,8 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
+### Fixed
 
+- Preserve help overlay scroll bounds when rendering from read-only state [#1bca0b6] (`./scripts/check.sh` all stages passed)
 - Render the help overlay from read-only `UiState` with local scroll clamping [#93d317d] (`./scripts/check.sh` all stages passed)
 - Rename the TUI state container to `UiState` across event, reducer, and render modules [#7dc9d67] (`./scripts/check.sh` all stages passed)
 - Route Vim input motions and line deletion through the input reducer [#7c4dced] (`vim_motions_and_line_deletion_preserve_utf8`, `./scripts/check.sh` all stages passed)

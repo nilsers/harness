@@ -159,7 +159,7 @@ pub(super) fn handle_help_modal_key(app: &mut UiState, key: KeyEvent) {
             app.help_scroll = 0;
         }
         KeyCode::End => {
-            app.help_scroll = app.help_max_scroll;
+            app.help_scroll = u16::MAX;
         }
         _ => {}
     }

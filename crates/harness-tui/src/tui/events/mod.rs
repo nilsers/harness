@@ -559,7 +559,7 @@ pub(super) async fn handle_mouse_event(
         }
         MouseEventKind::ScrollDown => {
             if app.show_help_modal {
-                app.help_scroll = app.help_scroll.saturating_add(2).min(app.help_max_scroll);
+                app.help_scroll = app.help_scroll.saturating_add(2);
             } else if let Some(ref mut sel) = app.model_selection {
                 let len = sel.filtered_models().len();
                 if sel.selected_index + 1 < len {
