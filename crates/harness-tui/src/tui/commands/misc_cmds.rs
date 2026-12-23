@@ -4,11 +4,11 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::markdown::IconMode;
-use harness_core::agent::{AgentEvent, AgentHandle};
-use harness_core::debug_log;
-use harness_core::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
-use harness_core::session::TranscriptItem;
-use harness_core::tasks::{TaskList, TaskStore};
+use harness_agent::agent::{AgentEvent, AgentHandle};
+use harness_agent::debug_log;
+use harness_agent::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
+use harness_agent::session::TranscriptItem;
+use harness_agent::tasks::{TaskList, TaskStore};
 
 use super::super::events::{attach_from_clipboard, attach_image_from_path, ActiveTask};
 use super::SLASH_COMMANDS;
@@ -172,9 +172,9 @@ pub(super) async fn mcp_cmd(
                 }
             }
             let inv = app.mcp_inventory().await;
-            let mut output = harness_core::mcp::format_mcp_inventory(
+            let mut output = harness_agent::mcp::format_mcp_inventory(
                 &inv,
-                harness_core::mcp::McpListFormatOptions {
+                harness_agent::mcp::McpListFormatOptions {
                     cli_mode: false,
                     show_tools,
                     server_filter,
@@ -198,9 +198,9 @@ pub(super) async fn mcp_cmd(
                 return;
             }
             let inv = app.mcp_inventory().await;
-            let output = harness_core::mcp::format_mcp_inventory(
+            let output = harness_agent::mcp::format_mcp_inventory(
                 &inv,
-                harness_core::mcp::McpListFormatOptions {
+                harness_agent::mcp::McpListFormatOptions {
                     cli_mode: false,
                     show_tools: true,
                     server_filter: Some(sub_arg),
@@ -711,14 +711,14 @@ pub(super) fn yolo_cmd(app: &mut App, rest: &str) {
         }
     };
     if enable {
-        app.mode = harness_core::agent::ExecutionMode::Yolo;
+        app.mode = harness_agent::agent::ExecutionMode::Yolo;
         app.sync_mode();
         let msg = "Mode: YOLO (no guardrails — all commands execute automatically)";
         app.push_transcript(TranscriptItem::System(msg.to_string()));
         app.scroll_to_bottom();
         app.show_toast(msg, ToastLevel::Warning);
     } else {
-        app.mode = harness_core::agent::ExecutionMode::Auto;
+        app.mode = harness_agent::agent::ExecutionMode::Auto;
         app.sync_mode();
         let msg = "Mode: AUTO (guardrails active — high-risk commands prompt)";
         app.push_transcript(TranscriptItem::System(msg.to_string()));
@@ -727,7 +727,7 @@ pub(super) fn yolo_cmd(app: &mut App, rest: &str) {
     }
 }
 pub(super) async fn jobs_cmd(app: &mut App, rest: &str) {
-    use harness_core::tool::jobs;
+    use harness_agent::tool::jobs;
     let arg = rest.trim();
     let result = if arg.is_empty() || arg == "list" {
         let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
@@ -779,9 +779,9 @@ pub(super) fn quit_cmd(app: &mut App) {
 pub(super) fn notify_cmd(app: &mut App, rest: &str) {
     let arg = rest.trim().to_ascii_lowercase();
     let mode = match arg.as_str() {
-        "" | "bell" => harness_core::prefs::NotifyMode::Bell,
-        "system" => harness_core::prefs::NotifyMode::System,
-        "off" => harness_core::prefs::NotifyMode::Off,
+        "" | "bell" => harness_agent::prefs::NotifyMode::Bell,
+        "system" => harness_agent::prefs::NotifyMode::System,
+        "off" => harness_agent::prefs::NotifyMode::Off,
         other => {
             app.push_transcript(TranscriptItem::Error(format!(
                 "Unknown argument '{other}' (use /notify bell, /notify system, or /notify off)."
@@ -797,13 +797,13 @@ pub(super) fn notify_cmd(app: &mut App, rest: &str) {
         let _ = store.save(&prefs);
     }
     let msg = match mode {
-        harness_core::prefs::NotifyMode::Bell => {
+        harness_agent::prefs::NotifyMode::Bell => {
             "Turn notifications: terminal bell after turns longer than 30 s".to_string()
         }
-        harness_core::prefs::NotifyMode::System => {
+        harness_agent::prefs::NotifyMode::System => {
             "Turn notifications: system notification after turns longer than 30 s".to_string()
         }
-        harness_core::prefs::NotifyMode::Off => "Turn notifications: off".to_string(),
+        harness_agent::prefs::NotifyMode::Off => "Turn notifications: off".to_string(),
     };
     app.push_transcript(TranscriptItem::System(msg.clone()));
     app.scroll_to_bottom();

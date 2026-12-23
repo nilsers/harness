@@ -4,9 +4,9 @@ use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc;
 
-use harness_core::agent::{AgentEvent, AgentHandle};
+use harness_agent::agent::{AgentEvent, AgentHandle};
 
-use harness_core::session::TranscriptItem;
+use harness_agent::session::TranscriptItem;
 
 use crate::state::{App, ToastLevel};
 

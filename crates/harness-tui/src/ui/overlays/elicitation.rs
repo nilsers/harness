@@ -6,7 +6,7 @@ use ratatui::Frame;
 
 use crate::theme::Palette;
 use crate::ui::badge_style;
-use harness_core::mcp::types::{ElicitKind, ElicitRequest};
+use harness_agent::mcp::types::{ElicitKind, ElicitRequest};
 
 use super::shared::{centered_rect, render_vertical_scrollbar};
 

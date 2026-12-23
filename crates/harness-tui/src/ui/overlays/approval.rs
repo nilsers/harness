@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::theme::Palette;
-use harness_core::tool::{ToolKind, ToolRoute};
+use harness_agent::tool::{ToolKind, ToolRoute};
 
 use super::shared::{centered_rect, render_vertical_scrollbar};
 use crate::ui::badge_style;

@@ -3,14 +3,14 @@
 use super::ActiveTask;
 use std::time::Instant;
 
-use harness_core::agent::{AgentEvent, AgentHandle};
-use harness_core::prefs::NotifyMode;
-use harness_core::session::TranscriptItem;
-use harness_core::tool::ToolKind;
-use harness_core::tool::ToolRoute;
+use harness_agent::agent::{AgentEvent, AgentHandle};
+use harness_agent::prefs::NotifyMode;
+use harness_agent::session::TranscriptItem;
+use harness_agent::tool::ToolKind;
+use harness_agent::tool::ToolRoute;
 
 use crate::state::{ActiveGoal, AgentStatus, App, PendingApproval, PendingElicitation, ToastLevel};
-use harness_core::agent::ExecutionMode;
+use harness_agent::agent::ExecutionMode;
 
 pub(crate) fn handle_agent_event(
     app: &mut App,
@@ -195,16 +195,16 @@ pub(crate) fn handle_agent_event(
         }
         AgentEvent::ProgressNudge { reminder, sent } => {
             let label = match reminder {
-                harness_core::agent::progress::Reminder::SilentResponseBurst => {
+                harness_agent::agent::progress::Reminder::SilentResponseBurst => {
                     "silent for several rounds"
                 }
-                harness_core::agent::progress::Reminder::SilentDuration => {
+                harness_agent::agent::progress::Reminder::SilentDuration => {
                     "silent for over a minute"
                 }
             };
             app.push_transcript(TranscriptItem::System(format!(
                 "Progress nudge sent ({label}; {sent}/{}).",
-                harness_core::agent::progress::MAX_REMINDERS_PER_TURN
+                harness_agent::agent::progress::MAX_REMINDERS_PER_TURN
             )));
             app.mark_unread_if_manual();
         }
@@ -219,7 +219,7 @@ pub(crate) fn handle_agent_event(
             app.active_goal = None;
             app.push_transcript(TranscriptItem::System(format!(
                 "Goal completed: {}",
-                harness_core::goal::display_summary(&summary)
+                harness_agent::goal::display_summary(&summary)
             )));
             app.mark_unread_if_manual();
         }
@@ -415,7 +415,7 @@ fn notify_turn_finished(app: &mut App) {
 pub(crate) async fn handle_user_shell_done(
     app: &mut App,
     command: String,
-    output: harness_core::tool::ToolOutput,
+    output: harness_agent::tool::ToolOutput,
     success: bool,
     duration_ms: u64,
     agent: &AgentHandle,

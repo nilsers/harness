@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::markdown::IconMode;
 use crate::state::{ExpansionOverride, TranscriptCache};
 use crate::theme::Palette;
-use harness_core::session::TranscriptItem;
+use harness_agent::session::TranscriptItem;
 
 use super::streaming::append_streaming_lines;
 use super::transcript_item::{

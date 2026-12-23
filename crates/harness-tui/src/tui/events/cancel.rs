@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-use harness_core::agent::AgentEvent;
+use harness_agent::agent::AgentEvent;
 
 use super::ActiveTask;
 use crate::state::{AgentStatus, App, ToastLevel};

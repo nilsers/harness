@@ -2,15 +2,15 @@ use anyhow::Result;
 use clap::Parser;
 use std::sync::Arc;
 
-use harness_core::agent::{Agent, ExecutionMode};
-use harness_core::components::{runner::run_component, ComponentRegistry};
-use harness_core::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
-use harness_core::herdr::HerdrResumeDefaults;
-use harness_core::llm::{LlmClient, ModelEntry, OpenAiClient};
-use harness_core::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
-use harness_core::prefs::PrefsStore;
-use harness_core::session::{format_relative_age, SessionStore};
-use harness_core::tool::jobs::run_job_command;
+use harness_agent::agent::{Agent, ExecutionMode};
+use harness_agent::components::{runner::run_component, ComponentRegistry};
+use harness_agent::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
+use harness_agent::herdr::HerdrResumeDefaults;
+use harness_agent::llm::{LlmClient, ModelEntry, OpenAiClient};
+use harness_agent::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
+use harness_agent::prefs::PrefsStore;
+use harness_agent::session::{format_relative_age, SessionStore};
+use harness_agent::tool::jobs::run_job_command;
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 #[tokio::main]
@@ -20,8 +20,8 @@ async fn main() -> Result<()> {
     let config = Config::parse();
 
     if let Some(log_path) = config.resolved_debug_log_path() {
-        let actual_path = harness_core::debug_log::init(log_path)?;
-        harness_core::debug_log::log(
+        let actual_path = harness_agent::debug_log::init(log_path)?;
+        harness_agent::debug_log::log(
             "startup",
             &format!(
                 "harness v{} pid={} workdir={} base_url={} mlx={} stream={} confirm={} timeout={}s max_turns={} max_output_bytes={:?} context_window={:?} compact_tokens={:?} debug_log={}",
@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
 
     if let Some(SubCommand::Code(ref code_args)) = config.command {
         let workdir = config.resolved_workdir();
-        let exit_code = harness_core::headless::run_code_subcommand(
+        let exit_code = harness_agent::headless::run_code_subcommand(
             code_args,
             &workdir,
             config
@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
     }
 
     if let Some(SubCommand::Jobs(ref jobs_args)) = config.command {
-        let cmd = match harness_core::headless::try_build_jobs_command(jobs_args) {
+        let cmd = match harness_agent::headless::try_build_jobs_command(jobs_args) {
             Ok(cmd) => cmd,
             Err(msg) => {
                 eprintln!("Error: {msg}");
@@ -102,14 +102,14 @@ async fn main() -> Result<()> {
 
     if let Some(SubCommand::Mcp(ref mcp_args)) = config.command {
         let workdir = config.resolved_workdir();
-        let cred_store = match harness_core::mcp::oauth::CredentialStore::global() {
+        let cred_store = match harness_agent::mcp::oauth::CredentialStore::global() {
             Ok(c) => c,
             Err(err) => {
                 eprintln!("Failed to open credential store: {err:#}");
                 std::process::exit(1);
             }
         };
-        let exit_code = harness_core::headless::run_mcp_subcommand(
+        let exit_code = harness_agent::headless::run_mcp_subcommand(
             mcp_args,
             &workdir,
             config.mcp_config.as_deref(),
@@ -174,7 +174,7 @@ async fn main() -> Result<()> {
     if let Some(SubCommand::Sessions(ref sessions_args)) = config.command {
         let store = SessionStore::global()?;
         match sessions_args.command {
-            None | Some(harness_core::config::SessionsCommands::List) => {
+            None | Some(harness_agent::config::SessionsCommands::List) => {
                 let list = store.list()?;
                 if list.is_empty() {
                     println!("No saved sessions in ~/.harness/sessions.");
@@ -188,7 +188,7 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            Some(harness_core::config::SessionsCommands::Rename { ref id, ref title }) => {
+            Some(harness_agent::config::SessionsCommands::Rename { ref id, ref title }) => {
                 match store.rename(id, title) {
                     Ok(()) => println!("Session '{id}' renamed to '{title}'."),
                     Err(err) => {
@@ -197,20 +197,21 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            Some(harness_core::config::SessionsCommands::Delete { ref id }) => match store.load(id)
-            {
-                Ok(session) => match store.delete(&session.id) {
-                    Ok(()) => println!("Deleted session '{}'.", session.id),
+            Some(harness_agent::config::SessionsCommands::Delete { ref id }) => {
+                match store.load(id) {
+                    Ok(session) => match store.delete(&session.id) {
+                        Ok(()) => println!("Deleted session '{}'.", session.id),
+                        Err(err) => {
+                            eprintln!("Failed to delete session: {err}");
+                            std::process::exit(1);
+                        }
+                    },
                     Err(err) => {
-                        eprintln!("Failed to delete session: {err}");
+                        eprintln!("Failed to find session '{id}': {err}");
                         std::process::exit(1);
                     }
-                },
-                Err(err) => {
-                    eprintln!("Failed to find session '{id}': {err}");
-                    std::process::exit(1);
                 }
-            },
+            }
         }
         return Ok(());
     }
@@ -267,7 +268,7 @@ async fn main() -> Result<()> {
 
     let base_url = config.resolved_base_url();
     if !config.mlx
-        && !harness_core::config::is_local_base_url(&base_url)
+        && !harness_agent::config::is_local_base_url(&base_url)
         && config
             .api_key
             .as_deref()
@@ -337,10 +338,10 @@ async fn main() -> Result<()> {
         client.seed_reported_context_windows(&discovered_entries);
     }
     let mut startup_warnings: Vec<String> = Vec::new();
-    let cred_store = harness_core::mcp::oauth::CredentialStore::global().ok();
+    let cred_store = harness_agent::mcp::oauth::CredentialStore::global().ok();
     let mcp_manager = match cred_store {
         Some(cred_store) => {
-            harness_core::mcp::McpManager::from_config_with_store(
+            harness_agent::mcp::McpManager::from_config_with_store(
                 &workdir,
                 config.mcp_config.as_deref(),
                 config.mcp_servers.as_deref(),
@@ -354,9 +355,9 @@ async fn main() -> Result<()> {
         Ok(mgr) => Arc::new(mgr),
         Err(err) => {
             let msg = format!("Failed to load MCP config: {err:#}");
-            harness_core::debug_log::log("mcp.config", &msg);
+            harness_agent::debug_log::log("mcp.config", &msg);
             startup_warnings.push(msg);
-            Arc::new(harness_core::mcp::McpManager::empty())
+            Arc::new(harness_agent::mcp::McpManager::empty())
         }
     };
     let tasks_enabled = !config.no_tasks && saved_prefs.tasks_enabled.unwrap_or(true);
@@ -368,8 +369,8 @@ async fn main() -> Result<()> {
         agent.seed_context_window_prefs(saved_prefs.context_windows_by_model.clone());
     }
     let resolved_budgets = agent.budgets();
-    if harness_core::debug_log::is_enabled() {
-        harness_core::debug_log::log(
+    if harness_agent::debug_log::is_enabled() {
+        harness_agent::debug_log::log(
             "startup",
             &format!(
                 "resolved model={model} context_window={} ({}) compact_tokens={} max_output_bytes={} reasoning_effort={:?} mode={:?} resumed_session={}",
@@ -382,7 +383,7 @@ async fn main() -> Result<()> {
                 initial_session.as_ref().map(|s| s.id.as_str()).unwrap_or("none")
             ),
         );
-        harness_core::debug_log::log_block(
+        harness_agent::debug_log::log_block(
             "startup.system_prompt",
             "resolved system prompt",
             agent.system_prompt_text(),
@@ -395,7 +396,7 @@ async fn main() -> Result<()> {
 
     let mut initial_images = Vec::new();
     if !config.images.is_empty() {
-        let store = harness_core::image::AttachmentStore::global()?;
+        let store = harness_agent::image::AttachmentStore::global()?;
         for path in &config.images {
             match store.ingest_file(path, &workdir) {
                 Ok(att) => initial_images.push(att),
@@ -417,13 +418,13 @@ async fn main() -> Result<()> {
         for w in &startup_warnings {
             eprintln!("[warning] {w}");
         }
-        if let Some(path) = harness_core::debug_log::log_path() {
+        if let Some(path) = harness_agent::debug_log::log_path() {
             println!("[debug] Logging to {}", path.display());
         }
         let goal_compact_tokens = agent.budgets().compact_tokens;
-        let exit_code = harness_core::headless::run_headless_goal(
+        let exit_code = harness_agent::headless::run_headless_goal(
             agent,
-            harness_core::headless::HeadlessGoalConfig {
+            harness_agent::headless::HeadlessGoalConfig {
                 objective: &objective,
                 initial_images,
                 verify_code: config.verify.as_deref(),
@@ -453,7 +454,7 @@ async fn main() -> Result<()> {
         saved
     } else {
         let detected = harness_tui::theme::detect_terminal_theme();
-        harness_core::debug_log::log(
+        harness_agent::debug_log::log(
             "theme",
             &format!("auto-detected terminal theme: {detected}"),
         );

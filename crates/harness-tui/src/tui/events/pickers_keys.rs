@@ -4,7 +4,7 @@ use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc;
 
-use harness_core::agent::{AgentEvent, AgentHandle};
+use harness_agent::agent::{AgentEvent, AgentHandle};
 
 use super::super::commands::apply_model_switch_to_app;
 use super::pickers::{
@@ -70,7 +70,7 @@ pub(super) async fn handle_picker_keys(
         let chosen = handle_skill_picker_key(&mut app.skill_selection, key);
         match chosen {
             SkillPickerAction::Reload => {
-                let registry = harness_core::skills::SkillRegistry::load(&app.workdir);
+                let registry = harness_agent::skills::SkillRegistry::load(&app.workdir);
                 if let Some(ref mut sel) = app.skill_selection {
                     sel.skills = registry.into_vec();
                     sel.clamp_selection();
@@ -132,8 +132,8 @@ async fn apply_mcp_picker_action(
             };
             let is_oauth = matches!(
                 transport,
-                harness_core::mcp::McpTransportInfo::Http {
-                    auth: harness_core::mcp::McpHttpAuthKind::OAuth,
+                harness_agent::mcp::McpTransportInfo::Http {
+                    auth: harness_agent::mcp::McpHttpAuthKind::OAuth,
                     ..
                 }
             );
@@ -144,7 +144,7 @@ async fn apply_mcp_picker_action(
                 );
                 return;
             }
-            if state == harness_core::mcp::McpServerStateKind::Up {
+            if state == harness_agent::mcp::McpServerStateKind::Up {
                 let Some(mgr) = app.mcp.clone() else {
                     return;
                 };
@@ -181,7 +181,7 @@ async fn apply_mcp_picker_action(
                 );
                 return;
             }
-            if state == harness_core::mcp::McpServerStateKind::AwaitingTrust {
+            if state == harness_agent::mcp::McpServerStateKind::AwaitingTrust {
                 match mgr.trust_server(&name).await {
                     Ok(tools) => app.show_toast(
                         format!("Trusted '{name}' ({tools} tools)"),

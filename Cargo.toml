@@ -4,7 +4,6 @@ members = [
     "crates/harness",
     "crates/harness-agent",
     "crates/harness-code",
-    "crates/harness-core",
     "crates/harness-mcp",
     "crates/harness-providers",
     "crates/harness-tui",

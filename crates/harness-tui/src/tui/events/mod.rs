@@ -1,8 +1,8 @@
 //! Key/mouse event dispatch and user-prompt launching.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use harness_core::agent::{AgentEvent, AgentHandle, CancelToken};
-use harness_core::image::{has_image_extension, resolve_image_path, ImageAttachment};
+use harness_agent::agent::{AgentEvent, AgentHandle, CancelToken};
+use harness_agent::image::{has_image_extension, resolve_image_path, ImageAttachment};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -19,7 +19,7 @@ impl ActiveTask {
         }
     }
 }
-use harness_core::session::{build_session_title_prompt, TranscriptItem};
+use harness_agent::session::{build_session_title_prompt, TranscriptItem};
 
 use crate::mention::{candidates_for, find_mention, MentionMatches};
 use crate::state::{
@@ -88,7 +88,7 @@ pub(super) fn dispatch_user_prompt(
             images: images.clone(),
         });
     }
-    let needs_title = app.session.title_source == harness_core::session::TitleSource::None;
+    let needs_title = app.session.title_source == harness_agent::session::TitleSource::None;
     app.session
         .set_title_from_prompt_or_images_if_default(&input, &images);
     if let Some(store) = app.snapshots.clone() {
@@ -201,7 +201,7 @@ pub(crate) fn attach_from_clipboard(app: &mut App) {
             }
         }
         Ok(None) => {
-            if harness_core::browser::is_remote_terminal_session() {
+            if harness_agent::browser::is_remote_terminal_session() {
                 app.show_toast(
                     "No host clipboard image — paste text with Cmd+V / Ctrl+Shift+V or attach with /image <path>",
                     ToastLevel::Info,
@@ -262,7 +262,7 @@ pub(super) async fn dispatch_user_shell(
     app.session_dirty = true;
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Executing(
-        harness_core::tool::ToolRoute::Builtin(harness_core::tool::ToolKind::Bash),
+        harness_agent::tool::ToolRoute::Builtin(harness_agent::tool::ToolKind::Bash),
         command.clone(),
     ));
     let snap = agent.snapshot();
@@ -276,10 +276,10 @@ pub(super) async fn dispatch_user_shell(
     let tx_clone = event_tx.clone();
     let handle = tokio::spawn(async move {
         let started = std::time::Instant::now();
-        let result = harness_core::tool::execute_bash_with_options(
+        let result = harness_agent::tool::execute_bash_with_options(
             &command,
             &workdir,
-            harness_core::tool::BashExecOptions {
+            harness_agent::tool::BashExecOptions {
                 timeout_secs,
                 max_output_bytes,
                 extra_path_dirs,
@@ -295,7 +295,7 @@ pub(super) async fn dispatch_user_shell(
                 (output, success)
             }
             Err(err) => (
-                harness_core::tool::ToolOutput {
+                harness_agent::tool::ToolOutput {
                     exit_code: None,
                     timed_out: false,
                     stdout: String::new(),
@@ -727,12 +727,12 @@ pub(crate) fn maybe_generate_session_title(app: &mut App, agent: &AgentHandle) {
             if let Some(title) = session.set_generated_title(&raw) {
                 let title = title.to_string();
                 if let Err(err) = store.save(&mut session) {
-                    harness_core::debug_log::log(
+                    harness_agent::debug_log::log(
                         "session.title",
                         &format!("failed to save generated title: {err:#}"),
                     );
                 } else {
-                    harness_core::debug_log::log(
+                    harness_agent::debug_log::log(
                         "session.title",
                         &format!("generated title '{title}' for session {session_id}"),
                     );

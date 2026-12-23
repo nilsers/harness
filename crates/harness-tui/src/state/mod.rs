@@ -14,12 +14,12 @@ pub use selection::*;
 
 use crate::markdown::IconMode;
 use crate::theme::Palette;
-use harness_core::agent::ApprovalDecision;
-use harness_core::image::ImageAttachment;
-use harness_core::mcp::types::{ElicitReply, ElicitRequest};
-use harness_core::model_limits::ContextWindowSource;
-use harness_core::session::TranscriptItem;
-use harness_core::tool::ToolRoute;
+use harness_agent::agent::ApprovalDecision;
+use harness_agent::image::ImageAttachment;
+use harness_agent::mcp::types::{ElicitReply, ElicitRequest};
+use harness_agent::model_limits::ContextWindowSource;
+use harness_agent::session::TranscriptItem;
+use harness_agent::tool::ToolRoute;
 use ratatui::text::Line;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;

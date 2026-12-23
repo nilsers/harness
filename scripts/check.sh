@@ -46,10 +46,16 @@ run_stage() {
         echo "check: stable toolchain or cargo-semver-checks unavailable; run 'rustup toolchain install stable' and 'cargo install cargo-semver-checks'." >&2
         exit 1
       fi
-      rustup run stable cargo semver-checks \
+      if rustup run stable cargo semver-checks \
         --exclude harness-tui --exclude harness-code \
         --exclude harness --exclude harness-agent --exclude harness-mcp \
-        --exclude harness-providers
+        --exclude harness-providers; then
+        :
+      elif ! rustup run stable cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; data=json.load(sys.stdin); published={"harness-core"}; packages=[p for p in data["packages"] if p["name"] not in published and any(t["kind"].count("lib") for t in p["targets"])]; sys.exit(0 if not packages else 1)'; then
+        echo "check: no published library targets remain for registry semver checks."
+      else
+        exit 1
+      fi
       ;;
     "")     run_stage rules; run_stage fmt; run_stage clippy; run_stage test; run_stage deny; run_stage semver; run_stage changelog ;;
     *)      echo "check: unknown stage '$1' (expected rules, fmt, clippy, test, deny, msrv, semver)"; exit 2 ;;

@@ -2,9 +2,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use harness_core::agent::ApprovalDecision;
-use harness_core::mcp::types::{ElicitKind, ElicitReply};
-use harness_core::session::TranscriptItem;
+use harness_agent::agent::ApprovalDecision;
+use harness_agent::mcp::types::{ElicitKind, ElicitReply};
+use harness_agent::session::TranscriptItem;
 
 use crate::state::{AgentStatus, App, ScrollState, ToastLevel};
 

@@ -2,8 +2,8 @@
 
 use tokio::sync::mpsc;
 
-use harness_core::agent::AgentEvent;
-use harness_core::session::TranscriptItem;
+use harness_agent::agent::AgentEvent;
+use harness_agent::session::TranscriptItem;
 
 use crate::state::{App, ToastLevel};
 
@@ -64,14 +64,14 @@ index | auto [on|off]"
 /// Build the `file:selector` target for `/code show`.
 fn show_selector(
     target: &str,
-) -> Result<(String, harness_core::code::model::ShowSelector), String> {
-    match harness_core::config::parse_show_target(target) {
-        Some((path, harness_core::config::CodeShowTarget::Line(line))) => {
-            Ok((path, harness_core::code::model::ShowSelector::Line(line)))
+) -> Result<(String, harness_agent::code::model::ShowSelector), String> {
+    match harness_agent::config::parse_show_target(target) {
+        Some((path, harness_agent::config::CodeShowTarget::Line(line))) => {
+            Ok((path, harness_agent::code::model::ShowSelector::Line(line)))
         }
-        Some((path, harness_core::config::CodeShowTarget::Symbol(symbol))) => Ok((
+        Some((path, harness_agent::config::CodeShowTarget::Symbol(symbol))) => Ok((
             path,
-            harness_core::code::model::ShowSelector::Symbol(symbol),
+            harness_agent::code::model::ShowSelector::Symbol(symbol),
         )),
         None => Err(format!(
             "invalid show target '{target}': expected file:symbol or file:line"
@@ -80,12 +80,12 @@ fn show_selector(
 }
 
 /// Build the `def` target for `/code def`.
-fn def_target(target: &str) -> harness_core::code::model::DefTarget {
-    match harness_core::config::parse_locate_target(target) {
-        Some(harness_core::config::CodeLocateTarget::Location { path, line, col }) => {
-            harness_core::code::model::DefTarget::Location { path, line, col }
+fn def_target(target: &str) -> harness_agent::code::model::DefTarget {
+    match harness_agent::config::parse_locate_target(target) {
+        Some(harness_agent::config::CodeLocateTarget::Location { path, line, col }) => {
+            harness_agent::code::model::DefTarget::Location { path, line, col }
         }
-        _ => harness_core::code::model::DefTarget::Symbol(target.to_string()),
+        _ => harness_agent::code::model::DefTarget::Symbol(target.to_string()),
     }
 }
 
@@ -94,8 +94,8 @@ pub(crate) fn run_code_action(
     workdir: &std::path::Path,
     action: CodeAction,
 ) -> Result<String, String> {
-    use harness_core::code::format as code_format;
-    use harness_core::code::CodeWorkspace;
+    use harness_agent::code::format as code_format;
+    use harness_agent::code::CodeWorkspace;
 
     let ws = CodeWorkspace::new(workdir.to_path_buf());
     match action {
@@ -144,7 +144,7 @@ pub(crate) fn run_code_action(
                 return Err(code_usage());
             }
             Ok(code_format::format_refs(
-                &ws.refs(&target, harness_core::code::model::RefRoleFilter::Read, 50)
+                &ws.refs(&target, harness_agent::code::model::RefRoleFilter::Read, 50)
                     .map_err(|err| format!("{err:#}"))?,
             ))
         }
@@ -187,7 +187,7 @@ pub(crate) fn spawn_auto_index(app: &mut App, event_tx: &mpsc::UnboundedSender<A
     tokio::spawn(async move {
         let result = run_indexers_summary(
             workdir,
-            harness_core::code::scip::indexer::Strategy::ReindexOnSourceChange,
+            harness_agent::code::scip::indexer::Strategy::ReindexOnSourceChange,
         )
         .await;
         let _ = tx.send(AgentEvent::CodeIndexFinished { result });
@@ -209,7 +209,7 @@ impl AutoIndexPolicy {
     pub(crate) fn new(
         flag: bool,
         interval_secs: u64,
-        prefs_store: &Option<harness_core::prefs::PrefsStore>,
+        prefs_store: &Option<harness_agent::prefs::PrefsStore>,
         workdir: &std::path::Path,
     ) -> Self {
         let enabled = flag || Self::stored_auto_index(prefs_store, workdir) == Some(true);
@@ -229,7 +229,7 @@ impl AutoIndexPolicy {
         if app.code_indexing {
             return false;
         }
-        if harness_core::code::scip::indexer::cache_needs_rebuild(&app.workdir) {
+        if harness_agent::code::scip::indexer::cache_needs_rebuild(&app.workdir) {
             return true;
         }
         let fingerprint = match manifest_fingerprint(&app.workdir) {
@@ -256,7 +256,7 @@ impl AutoIndexPolicy {
     }
 
     fn stored_auto_index(
-        prefs_store: &Option<harness_core::prefs::PrefsStore>,
+        prefs_store: &Option<harness_agent::prefs::PrefsStore>,
         workdir: &std::path::Path,
     ) -> Option<bool> {
         let from_prefs = prefs_store
@@ -265,7 +265,7 @@ impl AutoIndexPolicy {
             .and_then(|prefs| prefs.scip_auto_index);
         match from_prefs {
             Some(value) => Some(value),
-            None => harness_core::code::scip::config::ScipConfig::load(workdir)
+            None => harness_agent::code::scip::config::ScipConfig::load(workdir)
                 .ok()
                 .map(|config| config.auto_index),
         }
@@ -274,11 +274,11 @@ impl AutoIndexPolicy {
 
 /// Hash of manifest mtimes and per-indexer source counts; `None` without a manifest.
 fn manifest_fingerprint(workdir: &std::path::Path) -> Option<String> {
-    let cache_dir = harness_core::code::scip::config::default_cache_dir(workdir).ok()?;
-    let path = harness_core::code::scip::manifest::manifest_path(&cache_dir);
+    let cache_dir = harness_agent::code::scip::config::default_cache_dir(workdir).ok()?;
+    let path = harness_agent::code::scip::manifest::manifest_path(&cache_dir);
     let meta = std::fs::metadata(&path).ok()?;
     let mtime = meta.modified().ok()?;
-    let manifest = harness_core::code::scip::manifest::load_manifest(&cache_dir);
+    let manifest = harness_agent::code::scip::manifest::load_manifest(&cache_dir);
     let mut parts = vec![format!(
         "{}",
         mtime
@@ -331,9 +331,9 @@ pub(crate) fn set_auto_index(app: &mut App, enabled: bool) {
 /// Run detected and custom indexers, returning a human summary of the report.
 async fn run_indexers_summary(
     workdir: std::path::PathBuf,
-    strategy: harness_core::code::scip::indexer::Strategy,
+    strategy: harness_agent::code::scip::indexer::Strategy,
 ) -> Result<String, String> {
-    use harness_core::code::scip::indexer::{self, IndexRunOptions, DEFAULT_INDEX_TIMEOUT_SECS};
+    use harness_agent::code::scip::indexer::{self, IndexRunOptions, DEFAULT_INDEX_TIMEOUT_SECS};
     let report = indexer::run_indexers(
         &workdir,
         IndexRunOptions {
@@ -345,7 +345,7 @@ async fn run_indexers_summary(
     )
     .await
     .map_err(|err| format!("{err:#}"))?;
-    let summary = harness_core::code::format::format_index_run_report(&report);
+    let summary = harness_agent::code::format::format_index_run_report(&report);
     if report
         .outcomes
         .iter()
@@ -364,7 +364,7 @@ async fn run_indexers_summary(
 pub(super) fn spawn_code_index(
     app: &mut App,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
-    strategy: harness_core::code::scip::indexer::Strategy,
+    strategy: harness_agent::code::scip::indexer::Strategy,
 ) {
     if app.code_indexing {
         app.push_transcript(TranscriptItem::System(
@@ -396,9 +396,9 @@ pub(super) async fn code_cmd(
     let action = match action {
         CodeAction::Index(incremental) => {
             let strategy = if incremental {
-                harness_core::code::scip::indexer::Strategy::ReindexOnSourceChange
+                harness_agent::code::scip::indexer::Strategy::ReindexOnSourceChange
             } else {
-                harness_core::code::scip::indexer::Strategy::FullOnly
+                harness_agent::code::scip::indexer::Strategy::FullOnly
             };
             spawn_code_index(app, event_tx, strategy);
             return;

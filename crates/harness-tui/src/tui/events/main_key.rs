@@ -4,13 +4,13 @@ use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc;
 
-use harness_core::agent::{AgentEvent, AgentHandle};
+use harness_agent::agent::{AgentEvent, AgentHandle};
 
 use super::super::clipboard::CopyTarget;
 use super::modals::latest_collapsible_item;
 use super::{attach_from_clipboard, dispatch_user_prompt, dispatch_user_shell, refresh_mention};
 use crate::state::{AgentStatus, App, QueuedPrompt, ScrollState, ToastLevel, VimMode};
-use harness_core::session::TranscriptItem;
+use harness_agent::session::TranscriptItem;
 
 pub(super) async fn handle_main_key(
     app: &mut App,
@@ -48,7 +48,7 @@ pub(super) async fn handle_main_key(
                 if command.is_empty() {
                     return;
                 }
-                if app.mode == harness_core::agent::ExecutionMode::Plan {
+                if app.mode == harness_agent::agent::ExecutionMode::Plan {
                     app.show_toast(
                         "Shell commands are blocked in Plan Mode",
                         ToastLevel::Warning,

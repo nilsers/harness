@@ -2,9 +2,9 @@ use super::events::ActiveTask;
 use tokio::sync::mpsc;
 
 use crate::ui::format_compact_tokens;
-use harness_core::agent::{AgentEvent, AgentHandle, ModelSwitchOutcome};
-use harness_core::model_limits::{MAX_PLAUSIBLE_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW};
-use harness_core::session::TranscriptItem;
+use harness_agent::agent::{AgentEvent, AgentHandle, ModelSwitchOutcome};
+use harness_agent::model_limits::{MAX_PLAUSIBLE_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW};
+use harness_agent::session::TranscriptItem;
 
 use crate::state::{App, ToastLevel};
 

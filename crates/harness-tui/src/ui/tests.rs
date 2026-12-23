@@ -10,9 +10,9 @@ use crate::state::{
     AgentStatus, App, ModelSelection, MouseSelection, PendingApproval, ScrollState, VimMode,
 };
 use crate::theme::{Palette, Theme};
-use harness_core::agent::ExecutionMode;
-use harness_core::session::TranscriptItem;
-use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
+use harness_agent::agent::ExecutionMode;
+use harness_agent::session::TranscriptItem;
+use harness_agent::tool::{ToolKind, ToolOutput, ToolRoute};
 
 use super::render;
 
@@ -81,7 +81,7 @@ fn topbar_shows_only_custom_title_and_vim_mode() {
     assert!(!shown.contains("harness v"));
     assert!(!shown.contains("turn 7"));
 
-    app.session.title = harness_core::session::Session::DEFAULT_TITLE.to_string();
+    app.session.title = harness_agent::session::Session::DEFAULT_TITLE.to_string();
     app.vim_mode = Some(VimMode::Insert);
     let insert = draw_to_string(&mut terminal, &mut app, &Palette::ansi());
     assert!(insert.lines().next().unwrap_or("").contains("INSERT"));
@@ -111,7 +111,7 @@ fn footer_is_compact_and_keeps_summary_with_shortcuts() {
     });
     app.debug_mode = true;
     app.session_cost = 1.25;
-    app.reasoning_effort = Some(harness_core::config::ReasoningEffort::High);
+    app.reasoning_effort = Some(harness_agent::config::ReasoningEffort::High);
     app.is_mlx = true;
 
     let Some(mut terminal) = make_terminal(100, 20) else {
@@ -295,7 +295,7 @@ fn renders_mlx_badge_and_live_streaming_output() {
         mode,
         Theme::Ansi,
     );
-    app.reasoning_effort = Some(harness_core::config::ReasoningEffort::High);
+    app.reasoning_effort = Some(harness_agent::config::ReasoningEffort::High);
     app.status = AgentStatus::Streaming;
     app.streaming_content = "Generating code".to_string();
 
@@ -1059,7 +1059,7 @@ fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
 #[test]
 fn renders_session_sidebar_and_context_aware_footer() {
     use crate::state::SessionSelection;
-    use harness_core::session::SessionSummary;
+    use harness_agent::session::SessionSummary;
     use std::path::PathBuf;
 
     let mut app = App::new(
@@ -1268,7 +1268,7 @@ fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
 
     app.show_system_prompt_modal = false;
     app.session_sidebar = Some(crate::state::SessionSelection::new(
-        vec![harness_core::session::SessionSummary {
+        vec![harness_agent::session::SessionSummary {
             id: "1700000000-ab12".to_string(),
             title: "Narrow test".to_string(),
             updated_at: 1700000000,
@@ -1350,7 +1350,7 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    app.reasoning_effort = Some(harness_core::config::ReasoningEffort::Medium);
+    app.reasoning_effort = Some(harness_agent::config::ReasoningEffort::Medium);
     let sel = crate::state::EffortSelection::new(app.reasoning_effort);
     assert_eq!(sel.selected_index, 4); // default, none, minimal, low, medium
     app.effort_selection = Some(sel);
@@ -1766,12 +1766,12 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
         Theme::Dark,
     );
     app.icon_mode = crate::markdown::IconMode::Unicode;
-    let skill = harness_core::skills::SkillSpec {
+    let skill = harness_agent::skills::SkillSpec {
         name: "demo".to_string(),
         description: "Demo skill".to_string(),
         body: "# Overview\n\n> [!NOTE]\n> Rendered markdown".to_string(),
-        scope: harness_core::skills::SkillScope::Project,
-        origin: harness_core::skills::SkillOrigin::Harness,
+        scope: harness_agent::skills::SkillScope::Project,
+        origin: harness_agent::skills::SkillOrigin::Harness,
         resource_dirs: Vec::new(),
         skill_md_path: std::path::PathBuf::from("/tmp/SKILL.md"),
         base_dir: std::path::PathBuf::from("/tmp"),
@@ -2053,7 +2053,7 @@ fn narrow_terminal_shrinks_sidebar() {
         Theme::Ansi,
     );
     app.session_sidebar = Some(crate::state::SessionSelection::new(
-        vec![harness_core::session::SessionSummary {
+        vec![harness_agent::session::SessionSummary {
             id: "1700000000-ab12".to_string(),
             title: "Wide sidebar test".to_string(),
             updated_at: 1700000000,
@@ -2171,12 +2171,12 @@ fn renders_overlays_at_extreme_terminal_sizes_without_panic() {
             ExecutionMode::Auto,
             Theme::Ansi,
         );
-        let mut inv = harness_core::mcp::McpInventory::empty();
-        inv.servers.push(harness_core::mcp::McpServerDetail::new(
+        let mut inv = harness_agent::mcp::McpInventory::empty();
+        inv.servers.push(harness_agent::mcp::McpServerDetail::new(
             "srv",
-            harness_core::mcp::McpServerStateKind::Down,
-            harness_core::mcp::ConfigSource::Project,
-            harness_core::mcp::McpTransportInfo::Stdio {
+            harness_agent::mcp::McpServerStateKind::Down,
+            harness_agent::mcp::ConfigSource::Project,
+            harness_agent::mcp::McpTransportInfo::Stdio {
                 command: "false".to_string(),
                 args: Vec::new(),
             },
@@ -2276,18 +2276,18 @@ fn tasks_bar_hidden_when_empty_or_disabled_and_renders_when_populated() {
     assert!(!empty_rendered.contains("TASKS"));
     assert!(app.tasks_bar_area.is_none());
 
-    app.tasks = harness_core::tasks::TaskList {
+    app.tasks = harness_agent::tasks::TaskList {
         items: vec![
-            harness_core::tasks::TaskItem {
+            harness_agent::tasks::TaskItem {
                 id: 1,
                 title: "Inspect code".to_string(),
-                status: harness_core::tasks::TaskStatus::Done,
+                status: harness_agent::tasks::TaskStatus::Done,
                 note: None,
             },
-            harness_core::tasks::TaskItem {
+            harness_agent::tasks::TaskItem {
                 id: 2,
                 title: "Wire TUI bar".to_string(),
-                status: harness_core::tasks::TaskStatus::InProgress,
+                status: harness_agent::tasks::TaskStatus::InProgress,
                 note: None,
             },
         ],
@@ -2314,15 +2314,15 @@ fn tasks_drawer_suppresses_on_short_terminal_and_preserves_transcript_wrap_width
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    app.tasks = harness_core::tasks::TaskList {
+    app.tasks = harness_agent::tasks::TaskList {
         items: (1..=6)
-            .map(|id| harness_core::tasks::TaskItem {
+            .map(|id| harness_agent::tasks::TaskItem {
                 id,
                 title: format!("Task item {id}"),
                 status: if id == 1 {
-                    harness_core::tasks::TaskStatus::InProgress
+                    harness_agent::tasks::TaskStatus::InProgress
                 } else {
-                    harness_core::tasks::TaskStatus::Pending
+                    harness_agent::tasks::TaskStatus::Pending
                 },
                 note: None,
             })
@@ -2364,11 +2364,11 @@ fn tasks_bar_truncates_narrow_utf8_titles_without_panic() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    app.tasks = harness_core::tasks::TaskList {
-        items: vec![harness_core::tasks::TaskItem {
+    app.tasks = harness_agent::tasks::TaskList {
+        items: vec![harness_agent::tasks::TaskItem {
             id: 1,
             title: "🚀 Implement multi-byte UTF-8 checklist rendering αβγδ".to_string(),
-            status: harness_core::tasks::TaskStatus::InProgress,
+            status: harness_agent::tasks::TaskStatus::InProgress,
             note: None,
         }],
         next_id: 2,
@@ -2386,7 +2386,7 @@ fn tasks_bar_truncates_narrow_utf8_titles_without_panic() {
 
 #[test]
 fn renders_attachment_chip_bar_and_multimodal_transcript_badges() {
-    use harness_core::image::{ImageAttachment, ImageFormat};
+    use harness_agent::image::{ImageAttachment, ImageFormat};
 
     let mut app = App::new(
         "gpt-4o".to_string(),
@@ -2442,7 +2442,7 @@ fn renders_attachment_chip_bar_and_multimodal_transcript_badges() {
 #[test]
 fn renders_mcp_selection_modal_list_and_detail() {
     use crate::state::{McpModalView, McpSelection};
-    use harness_core::mcp::{
+    use harness_agent::mcp::{
         ConfigSource, McpHttpAuthKind, McpInventory, McpPromptSummary, McpResourceSummary,
         McpServerDetail, McpServerStateKind, McpSkipReason, McpToolSummary, McpTransportInfo,
         SkippedMcpServer,

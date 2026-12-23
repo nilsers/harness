@@ -2,9 +2,9 @@
 
 use super::super::events::{load_selected_session, ActiveTask};
 
-use harness_core::agent::AgentHandle;
-use harness_core::session::{Session, TranscriptItem};
-use harness_core::tasks::{TaskList, TaskStore};
+use harness_agent::agent::AgentHandle;
+use harness_agent::session::{Session, TranscriptItem};
+use harness_agent::tasks::{TaskList, TaskStore};
 
 use super::super::clipboard::CopyTarget;
 use crate::state::{App, SessionSelection, ToastLevel};

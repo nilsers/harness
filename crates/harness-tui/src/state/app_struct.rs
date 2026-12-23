@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use crate::markdown::IconMode;
 use crate::theme::Theme;
-use harness_core::agent::{AgentHandle, ExecutionMode};
-use harness_core::config::ReasoningEffort;
-use harness_core::image::{AttachmentStore, ImageAttachment};
-use harness_core::prefs::PrefsStore;
-use harness_core::session::{Session, SessionStore, SessionSummary, TranscriptItem};
+use harness_agent::agent::{AgentHandle, ExecutionMode};
+use harness_agent::config::ReasoningEffort;
+use harness_agent::image::{AttachmentStore, ImageAttachment};
+use harness_agent::prefs::PrefsStore;
+use harness_agent::session::{Session, SessionStore, SessionSummary, TranscriptItem};
 
 use super::selection::{
     EffortSelection, McpSelection, ModelSelection, SessionSelection, SkillSelection,
@@ -25,15 +25,15 @@ use super::{
 use std::num::NonZeroUsize;
 
 pub type ModelListResult = (
-    anyhow::Result<Vec<(String, harness_core::model_limits::ModelBudgets)>>,
-    harness_core::model_limits::ModelBudgets,
+    anyhow::Result<Vec<(String, harness_agent::model_limits::ModelBudgets)>>,
+    harness_agent::model_limits::ModelBudgets,
 );
 
 pub struct App {
     pub model: String,
     pub workdir: PathBuf,
     pub workdir_display: String,
-    pub snapshots: Option<harness_core::snapshots::SnapshotStore>,
+    pub snapshots: Option<harness_agent::snapshots::SnapshotStore>,
     pub git_branch: Option<String>,
     pub is_mlx: bool,
     pub theme: Theme,
@@ -81,7 +81,7 @@ pub struct App {
     pub jobs_dir: Option<PathBuf>,
     /// Whether a background SCIP index run is in flight (`/code index`).
     pub code_indexing: bool,
-    pub mcp: Option<Arc<harness_core::mcp::McpManager>>,
+    pub mcp: Option<Arc<harness_agent::mcp::McpManager>>,
     pub pending_mcp_auth: Option<PendingMcpAuth>,
     pub active_jobs: usize,
     pub slash_selected: usize,
@@ -118,7 +118,7 @@ pub struct App {
     pub completion_tokens: u64,
     pub total_tokens: u64,
     pub session_cost: f64,
-    pub notify_mode: harness_core::prefs::NotifyMode,
+    pub notify_mode: harness_agent::prefs::NotifyMode,
     pub turn_started_at: Option<std::time::Instant>,
     pub system_prompt_tokens: u64,
     pub system_prompt_text: String,
@@ -135,7 +135,7 @@ pub struct App {
     pub last_input_width: usize,
     pub jump_pill_area: Option<Rect>,
     pub tasks_enabled: bool,
-    pub tasks: harness_core::tasks::TaskList,
+    pub tasks: harness_agent::tasks::TaskList,
     pub show_tasks_drawer: bool,
     pub tasks_bar_area: Option<Rect>,
     pub sidebar_area: Option<Rect>,

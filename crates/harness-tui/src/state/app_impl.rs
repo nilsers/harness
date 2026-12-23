@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use crate::markdown::IconMode;
 use crate::theme::Theme;
-use harness_core::agent::ExecutionMode;
-use harness_core::config::ReasoningEffort;
-use harness_core::llm::{Message, Usage};
-use harness_core::model_limits::{resolve_default_budgets, ModelBudgets};
-use harness_core::session::{unix_now, Session, TitleSource, TranscriptItem};
+use harness_agent::agent::ExecutionMode;
+use harness_agent::config::ReasoningEffort;
+use harness_agent::llm::{Message, Usage};
+use harness_agent::model_limits::{resolve_default_budgets, ModelBudgets};
+use harness_agent::session::{unix_now, Session, TitleSource, TranscriptItem};
 
 use super::git::detect_git_branch;
 use super::gutter::strip_transcript_gutter;
@@ -29,7 +29,7 @@ impl App {
         theme: Theme,
     ) -> Self {
         let workdir = PathBuf::from(&workdir_display);
-        let snapshots = harness_core::snapshots::SnapshotStore::for_workdir(&workdir);
+        let snapshots = harness_agent::snapshots::SnapshotStore::for_workdir(&workdir);
         let git_branch = detect_git_branch(&workdir);
         let session = Session::new(model.clone(), workdir.clone());
         let pre_plan_mode = if mode == ExecutionMode::Plan {
@@ -83,7 +83,7 @@ impl App {
             last_click_at: None,
             expand_details: false,
             expanded_items: BTreeMap::new(),
-            attachment_store: harness_core::image::AttachmentStore::global().ok(),
+            attachment_store: harness_agent::image::AttachmentStore::global().ok(),
             pending_images: Vec::new(),
             queued_messages: VecDeque::new(),
             jobs_dir: None,
@@ -126,7 +126,7 @@ impl App {
             completion_tokens: 0,
             total_tokens: 0,
             session_cost: 0.0,
-            notify_mode: harness_core::prefs::NotifyMode::default(),
+            notify_mode: harness_agent::prefs::NotifyMode::default(),
             turn_started_at: None,
             system_prompt_tokens: 0,
             system_prompt_text: String::new(),
@@ -143,7 +143,7 @@ impl App {
             last_input_width: 80,
             jump_pill_area: None,
             tasks_enabled: true,
-            tasks: harness_core::tasks::TaskList::default(),
+            tasks: harness_agent::tasks::TaskList::default(),
             show_tasks_drawer: false,
             tasks_bar_area: None,
             sidebar_area: None,
@@ -259,10 +259,10 @@ impl App {
         }
     }
 
-    pub async fn mcp_inventory(&self) -> harness_core::mcp::McpInventory {
+    pub async fn mcp_inventory(&self) -> harness_agent::mcp::McpInventory {
         match &self.mcp {
             Some(mgr) => mgr.inventory().await,
-            None => harness_core::mcp::McpInventory::empty(),
+            None => harness_agent::mcp::McpInventory::empty(),
         }
     }
 
@@ -339,7 +339,7 @@ impl App {
 
     pub fn attach_image(
         &mut self,
-        att: harness_core::image::ImageAttachment,
+        att: harness_agent::image::ImageAttachment,
     ) -> Result<bool, String> {
         if self
             .pending_images
@@ -348,10 +348,10 @@ impl App {
         {
             return Ok(false);
         }
-        if self.pending_images.len() >= harness_core::image::MAX_IMAGES_PER_TURN {
+        if self.pending_images.len() >= harness_agent::image::MAX_IMAGES_PER_TURN {
             return Err(format!(
                 "Maximum {} images per message reached",
-                harness_core::image::MAX_IMAGES_PER_TURN
+                harness_agent::image::MAX_IMAGES_PER_TURN
             ));
         }
         self.pending_images.push(att);
@@ -511,7 +511,7 @@ impl App {
         let Some(ref store) = self.session_store else {
             return;
         };
-        self.session.log = harness_core::domain_log::SessionLog::from_legacy_messages(&messages);
+        self.session.log = harness_agent::domain_log::SessionLog::from_legacy_messages(&messages);
         self.session.messages = messages;
         self.session.transcript = self.transcript.clone();
         self.session.transcript_timestamps = self.transcript_timestamps.clone();
@@ -706,11 +706,11 @@ impl App {
         else {
             return false;
         };
-        if harness_core::browser::is_ssh_session() {
+        if harness_agent::browser::is_ssh_session() {
             self.copy_text_with_label("link", hit.url);
             return true;
         }
-        if harness_core::browser::try_open_browser(&hit.url) {
+        if harness_agent::browser::try_open_browser(&hit.url) {
             self.show_toast("Opened link in browser", ToastLevel::Success);
             true
         } else {

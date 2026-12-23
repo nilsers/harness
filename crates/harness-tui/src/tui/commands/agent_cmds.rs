@@ -4,9 +4,9 @@ use tokio::sync::mpsc;
 
 use crate::ui::format_compact_tokens;
 use crate::upgrade::fetch_latest_version;
-use harness_core::agent::{AgentEvent, AgentHandle, CancelToken, ExecutionMode};
-use harness_core::config::ReasoningEffort;
-use harness_core::session::TranscriptItem;
+use harness_agent::agent::{AgentEvent, AgentHandle, CancelToken, ExecutionMode};
+use harness_agent::config::ReasoningEffort;
+use harness_agent::session::TranscriptItem;
 
 use super::super::events::ActiveTask;
 use super::{apply_model_switch_to_app, parse_context_tokens_arg};
@@ -79,7 +79,7 @@ pub(super) async fn execute_cmd(
     } else {
         Some(rest.trim().to_string())
     };
-    let prompt = harness_core::plan::build_execute_plan_prompt_with_tasks(
+    let prompt = harness_agent::plan::build_execute_plan_prompt_with_tasks(
         notes.as_deref(),
         app.tasks_enabled,
     );
@@ -125,7 +125,7 @@ pub(super) async fn goal_cmd(
         app.exit_plan_mode();
     }
     let objective = rest.to_string();
-    let needs_title = app.session.title_source == harness_core::session::TitleSource::None;
+    let needs_title = app.session.title_source == harness_agent::session::TitleSource::None;
     app.session
         .set_title_from_prompt_if_default(&format!("Goal: {objective}"));
     if needs_title {
@@ -441,7 +441,7 @@ pub(super) async fn skills_cmd(
     let rest = rest.trim();
     if rest.is_empty() {
         // Open the skill picker modal
-        let registry = harness_core::skills::SkillRegistry::load(&app.workdir);
+        let registry = harness_agent::skills::SkillRegistry::load(&app.workdir);
         let skills = registry.into_vec();
         app.skill_selection = Some(crate::state::SkillSelection::new(skills));
         return;
@@ -458,8 +458,8 @@ pub(super) async fn skills_cmd(
         None => (rest, None),
     };
 
-    let registry = harness_core::skills::SkillRegistry::load(&app.workdir);
-    let skill: &harness_core::skills::SkillSpec = match registry.get(skill_name) {
+    let registry = harness_agent::skills::SkillRegistry::load(&app.workdir);
+    let skill: &harness_agent::skills::SkillSpec = match registry.get(skill_name) {
         Some(s) => s,
         None => {
             app.push_transcript(TranscriptItem::Error(format!(
@@ -487,7 +487,7 @@ pub(super) async fn skills_cmd(
 
     app.history.push(original_input.clone());
     app.history_idx = None;
-    let needs_title = app.session.title_source == harness_core::session::TitleSource::None;
+    let needs_title = app.session.title_source == harness_agent::session::TitleSource::None;
     app.session
         .set_title_from_prompt_if_default(&format!("Skill: {}", skill.name));
     if needs_title {

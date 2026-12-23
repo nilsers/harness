@@ -9,7 +9,7 @@ use ratatui::Frame;
 
 use crate::state::{AgentStatus, App};
 use crate::theme::Palette;
-use harness_core::agent::ExecutionMode;
+use harness_agent::agent::ExecutionMode;
 
 use super::muted_style;
 

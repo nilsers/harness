@@ -10,7 +10,7 @@ use crate::state::{
     EffortSelection, ModelSelection, SessionSelection, UpgradeSelection, EFFORT_OPTIONS,
 };
 use crate::theme::Palette;
-use harness_core::session::{format_date, Session};
+use harness_agent::session::{format_date, Session};
 
 use super::shared::{centered_rect, nav_footer, render_vertical_scrollbar};
 use crate::ui::{badge_style, format_compact_tokens, muted_style};

@@ -16,19 +16,19 @@ search_pattern() {
   fi
 }
 
-CORE="crates/harness-core/src"
+CORE="crates/harness-agent/src"
 TUI="crates/harness-tui/src"
 
-echo "check-rules: verifying harness-core is independent of ratatui/crossterm ..."
+echo "check-rules: verifying harness-agent is independent of ratatui/crossterm ..."
 if search_pattern '\b(ratatui|crossterm)\b' "$CORE"; then
-  echo "ERROR: harness-core must not depend on ratatui or crossterm. The TUI layer owns the terminal."
+  echo "ERROR: harness-agent must not depend on ratatui or crossterm. The TUI layer owns the terminal."
   FAILED=1
 fi
 
-echo "check-rules: verifying harness-core does not print to stdout/stderr ..."
+echo "check-rules: verifying harness-agent does not print to stdout/stderr ..."
 if search_pattern '\b(println!|print!|eprintln!|eprint!)' "$CORE" \
   --glob '!**/headless/**' --glob '!**/tests.rs' --glob '!tests.rs' --glob '!lib.rs'; then
-  echo "ERROR: Non-UI modules in harness-core must not print to stdout/stderr. The TUI owns the terminal."
+  echo "ERROR: Non-UI modules in harness-agent must not print to stdout/stderr. The TUI owns the terminal."
   FAILED=1
 fi
 

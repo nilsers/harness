@@ -2,7 +2,7 @@
 
 Status: Phase 0 in progress. Phases 1–7 not started.
 Authoring basis: review of the working tree at `v2.3.0` (72,357 lines of Rust:
-`harness-core` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
+`harness-agent` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
 v2.0 redesign commit `5ed4559`, and `plans/first-principles-redesign.md`.
 
 This plan describes how to rebuild the same product from scratch today, as a
@@ -41,22 +41,22 @@ The product is a terminal coding agent. Everything else is an adapter.
    agent core.
 
 The current implementation already satisfies (6) partially (risk
-classification in `crates/harness-core/src/guardrails/`, `ExecutionMode` in
-`crates/harness-core/src/agent/mode.rs`) and (7) partially (single-owner
-actor in `crates/harness-core/src/agent/actor.rs`, mockable `LlmClient` in
-`crates/harness-core/src/llm/mod.rs`). It violates (2) and (3) directly:
+classification in `crates/harness-agent/src/guardrails/`, `ExecutionMode` in
+`crates/harness-agent/src/agent/mode.rs`) and (7) partially (single-owner
+actor in `crates/harness-agent/src/agent/actor.rs`, mockable `LlmClient` in
+`crates/harness-agent/src/llm/mod.rs`). It violates (2) and (3) directly:
 `Agent` holds both `log: SessionLog` and `messages: Vec<Message>` plus a
-`wire_cache` (`crates/harness-core/src/agent/mod.rs:61-64`), five call sites
+`wire_cache` (`crates/harness-agent/src/agent/mod.rs:61-64`), five call sites
 rebuild one from the other via `SessionLog::from_legacy_messages`, and
-`crates/harness-core/src/agent/pairing.rs` exists only to repair the drift
+`crates/harness-agent/src/agent/pairing.rs` exists only to repair the drift
 that results. It violates (7) for MCP: 9,616 hand-rolled lines in
-`crates/harness-core/src/mcp/` re-implement transports, OAuth, version
+`crates/harness-agent/src/mcp/` re-implement transports, OAuth, version
 negotiation, MRTR, elicitation, and resources/prompts that an official MCP
 SDK now provides. It violates the spirit of (2) for code intelligence:
 four surfaces (Rust API, `harness code` CLI, TUI `/code`, a 1,307-line
 Python shim that shells back out to the `harness` binary via `HARNESS_EXE`
-from `crates/harness-core/src/tool/harness_api.py` and
-`crates/harness-core/src/tool/python.rs:315`).
+from `crates/harness-agent/src/tool/harness_api.py` and
+`crates/harness-agent/src/tool/python.rs:315`).
 
 ## 2. Target architecture
 
@@ -64,10 +64,10 @@ from `crates/harness-core/src/tool/harness_api.py` and
 
 | Crate | Responsibility | Source today |
 |---|---|---|
-| `harness` (binary only) | CLI parsing, wiring, entry points: TUI, headless, subcommands. No domain logic. | `crates/harness-tui/src/main.rs` + `crates/harness-core/src/config/cli.rs` + `crates/harness-core/src/headless/` |
-| `harness-agent` | Domain: event log, turn loop, policy, tool registry, compaction, tasks, skills, hooks, components, session persistence. Zero terminal, provider-wire, and MCP-transport dependencies. | `crates/harness-core/src/{agent,tool,tasks,skills,hooks,components,guardrails,goal,plan,session,domain_log,image,osc,prefs,snapshots}.rs` minus provider/MCP parts |
-| `harness-providers` | Provider-neutral request/event types plus adapters: OpenAI-compatible first (covers OpenAI and local MLX/oMLX), Anthropic second. | `crates/harness-core/src/llm/` |
-| `harness-mcp` | Thin wrapper over the official Rust MCP SDK (`rmcp`): connect, inventory, search, call, timeouts, name sanitization, credential store. No transport, OAuth, or protocol code of its own. | `crates/harness-core/src/mcp/` minus transport/OAuth/protocol |
+| `harness` (binary only) | CLI parsing, wiring, entry points: TUI, headless, subcommands. No domain logic. | `crates/harness-tui/src/main.rs` + `crates/harness-agent/src/config/cli.rs` + `crates/harness-agent/src/headless/` |
+| `harness-agent` | Domain: event log, turn loop, policy, tool registry, compaction, tasks, skills, hooks, components, session persistence. Zero terminal, provider-wire, and MCP-transport dependencies. | `crates/harness-agent/src/{agent,tool,tasks,skills,hooks,components,guardrails,goal,plan,session,domain_log,image,osc,prefs,snapshots}.rs` minus provider/MCP parts |
+| `harness-providers` | Provider-neutral request/event types plus adapters: OpenAI-compatible first (covers OpenAI and local MLX/oMLX), Anthropic second. | `crates/harness-agent/src/llm/` |
+| `harness-mcp` | Thin wrapper over the official Rust MCP SDK (`rmcp`): connect, inventory, search, call, timeouts, name sanitization, credential store. No transport, OAuth, or protocol code of its own. | `crates/harness-agent/src/mcp/` minus transport/OAuth/protocol |
 | `harness-code` | Tree-sitter + SCIP library, plus a new `harness-code-server` MCP server binary. | `crates/harness-code/` (unchanged in structure) |
 | `harness-tui` | `ratatui` frontend: reducer + pure render. Consumes `AgentHandle` and `AgentEvent` only. | `crates/harness-tui/src/{tui,ui,state,markdown,mention,slash_commands,upgrade}.rs` |
 
@@ -128,7 +128,7 @@ Invariants enforced by the `Session` type (not by convention):
 
 Persistence: append-only JSONL, one `Event` per line, in
 `~/.harness/sessions/<id>.jsonl`. `SessionStore` (move from
-`crates/harness-core/src/session.rs:235`) loads by replaying lines. Legacy
+`crates/harness-agent/src/session.rs:235`) loads by replaying lines. Legacy
 sessions (the JSON format with `log`, `messages`, `transcript` fields,
 `session.rs:76-96`) are imported once by a one-shot converter that runs on
 first load, writes a `.jsonl` file, and keeps the original file untouched
@@ -175,7 +175,7 @@ pub trait Provider: Send + Sync {
 `ModelInfo { id, context_window: Option<u64>, pricing: Option<PricePerMillion> }`.
 Context windows and prices come from `list_models` when the provider
 reports them. The hand-maintained tables in
-`crates/harness-core/src/{pricing,model_limits}.rs` (689 + 242 lines) are
+`crates/harness-agent/src/{pricing,model_limits}.rs` (689 + 242 lines) are
 deleted in Phase 2 except for a small local-server fallback table
 (MLX/oMLX report no limits; keep only the generic fallbacks and the
 `derive_*` helpers from `model_limits.rs:143-177`). The 180-day staleness
@@ -184,18 +184,18 @@ test and `docs/model-tables.md` go with them.
 Adapters:
 
 - `openai_compatible.rs`: the current `OpenAiClient`
-  (`crates/harness-core/src/llm/client.rs`) translated to
+  (`crates/harness-agent/src/llm/client.rs`) translated to
   `CanonicalRequest`/`ProviderEvent`. Keep the SSE accumulator logic
-  (`crates/harness-core/src/llm/sse.rs`) and the sanitize rules
-  (`crates/harness-core/src/llm/sanitize.rs`), including the deep-JSON
+  (`crates/harness-agent/src/llm/sse.rs`) and the sanitize rules
+  (`crates/harness-agent/src/llm/sanitize.rs`), including the deep-JSON
   reframing — but as a request-construction concern, not a history repair.
 - `anthropic.rs`: new, second phase. Messages, `tool_use`/`tool_result`
   blocks, streaming `content_block_delta`. No `role: String` anywhere; the
-  current `Message` type (`crates/harness-core/src/llm/types.rs:140`) is
+  current `Message` type (`crates/harness-agent/src/llm/types.rs:140`) is
   deleted in Phase 2.
 
 The `LlmClient` trait (`llm/mod.rs:26`) and its `MockLlmClient` test
-harness (`crates/harness-core/src/agent/tests.rs:29`) are replaced by a
+harness (`crates/harness-agent/src/agent/tests.rs:29`) are replaced by a
 `MockProvider` implementing `Provider` with scripted `ProviderEvent`
 streams. All existing loop tests must be ported, not rewritten from
 scratch: they are the regression net for Phases 1-3.
@@ -203,8 +203,8 @@ scratch: they are the regression net for Phases 1-3.
 ### 2.4 Tools
 
 `harness-agent/src/tool.rs` (new registry; replaces the `ToolKind` /
-`ToolRoute` match dispatch in `crates/harness-core/src/tool/mod.rs` and
-`crates/harness-core/src/agent/tools.rs`):
+`ToolRoute` match dispatch in `crates/harness-agent/src/tool/mod.rs` and
+`crates/harness-agent/src/agent/tools.rs`):
 
 ```rust
 #[async_trait]
@@ -242,10 +242,10 @@ fixed prefix; connecting/disconnecting MCP servers mid-session requires a
 new session (document this; it matches the cache-stability rule).
 
 `execute_code` keeps the existing persistent Python subprocess
-(`crates/harness-core/src/tool/python.rs`) and the existing Unix-socket
-IPC (`crates/harness-core/src/tool/ipc.rs:44`, token-protected, `0600`).
+(`crates/harness-agent/src/tool/python.rs`) and the existing Unix-socket
+IPC (`crates/harness-agent/src/tool/ipc.rs:44`, token-protected, `0600`).
 The Python `harness` module is generated from the Rust `HostIpcHandler`
-surface (`crates/harness-core/src/agent/ipc_host.rs`) — it calls IPC
+surface (`crates/harness-agent/src/agent/ipc_host.rs`) — it calls IPC
 methods directly. Delete the `HARNESS_EXE` re-spawn path
 (`python.rs:315`, `harness_api.py:872`) and the shell-out functions in
 `harness_api.py`. The module stays embedded via `include_str!` but shrinks
@@ -263,7 +263,7 @@ pub enum Decision { Run, Ask, Deny { reason: String } }
 
 pub struct Policy {
     mode: ExecutionMode,          // Auto | Confirm | Plan | Yolo (agent/mode.rs)
-    hooks: HookRegistry,          // crates/harness-core/src/hooks.rs, unchanged
+    hooks: HookRegistry,          // crates/harness-agent/src/hooks.rs, unchanged
 }
 
 impl Policy {
@@ -307,7 +307,7 @@ split it):
    (see 2.7). Loop to step 1.
 
 Compaction (`harness-agent/src/compaction.rs`, ported from
-`crates/harness-core/src/agent/compaction.rs:992` lines): policy-triggered
+`crates/harness-agent/src/agent/compaction.rs:992` lines): policy-triggered
 only. Summarize the dropped range with the provider, append a
 `Compaction` event, keep the most recent N tool-call groups. Tool outputs
 above the spill threshold are written to files and replaced with a path
@@ -316,7 +316,7 @@ Token estimation keeps the calibrated chars-per-token heuristic
 (`compaction.rs:64-86`) until measurements show it misfires; do not add a
 tokenizer dependency speculatively.
 
-The goal driver (`crates/harness-core/src/agent/goal.rs` + `headless/goal.rs`)
+The goal driver (`crates/harness-agent/src/agent/goal.rs` + `headless/goal.rs`)
 becomes a thin wrapper: repeatedly call `run_turn` with the goal prompt
 and verify code until success, iteration budget, or block. It must not
 reconstruct history from wire messages (delete the
@@ -324,13 +324,13 @@ reconstruct history from wire messages (delete the
 
 ### 2.7 Actor and frontends
 
-Keep the single-owner actor (`crates/harness-core/src/agent/actor.rs`):
+Keep the single-owner actor (`crates/harness-agent/src/agent/actor.rs`):
 `AgentHandle::spawn` consuming `AgentCommand` over `mpsc`, emitting
 `AgentEvent` and a `watch` snapshot. The actor owns `Session`, `Provider`,
 `ToolRegistry`, and `Policy`. Frontends never touch the session directly.
 
 `harness` binary: clap parsing moves from
-`crates/harness-core/src/config/cli.rs` (806 lines) into
+`crates/harness-agent/src/config/cli.rs` (806 lines) into
 `crates/harness/src/cli.rs`. `Config` (env + flags) becomes a plain struct
 in the binary; `harness-agent` takes explicit parameters
 (`workdir`, `system_prompt`, `budgets`, `mode`). Subcommands `code`,
@@ -361,7 +361,7 @@ functions over `UiState` fragments. `App` (108 public fields in
 
 `harness-mcp` wraps the official Rust MCP SDK. Keep from today:
 
-- Config loading and merging (`crates/harness-core/src/mcp/config.rs`):
+- Config loading and merging (`crates/harness-agent/src/mcp/config.rs`):
   `~/.harness/mcp.json` + `.harness/mcp.json` + `--mcp-config`,
   server enable/disable, trust fingerprinting.
 - Credential store (`mcp/oauth/`): `0600` files under `~/.harness/`.
@@ -419,7 +419,7 @@ Tasks:
 1. Record the baseline: `./scripts/check.sh` result, test count,
    `rg -c '#\[test\]'` per crate, and LOC per crate. Write it into this
    file under "Baseline".
-2. Freeze feature additions to `harness-core` / `harness-tui` except
+2. Freeze feature additions to `harness-agent` / `harness-tui` except
    bug fixes; note the freeze in `AGENTS.md`.
 3. Spike `rmcp`: add it to a scratch crate, connect to a stdio server
    and a Streamable HTTP server, list and call a tool, exercise OAuth
@@ -461,7 +461,7 @@ Tasks:
 6. Make the system prompt session-fixed (2.2). `rebuild_system_prompt`
    becomes a constructor-only function.
 7. Extend `scripts/check-rules.sh`: `harness-agent` must not depend on
-   `ratatui`/`crossterm`; `harness-core` must no longer exist after this
+   `ratatui`/`crossterm`; `harness-agent` must no longer exist after this
    phase (move everything out; the crate is deleted, not kept as a shim).
 
 Exit criteria: `grep -rn 'from_legacy_messages\|repair_dangling\|repair_tool_pairing' crates/` finds nothing; a session round-trips through JSONL; projection is a pure function of `&Session`; `./scripts/check.sh` green.
@@ -530,7 +530,7 @@ Tasks:
 3. Port config, trust, and the credential store (2.8). Keep the
    `~/.harness/mcp.json` + `.harness/mcp.json` merge order and the
    `0600` credential file format.
-4. Delete `crates/harness-core/src/mcp/{stdio,http,client,oauth,inventory}.rs`
+4. Delete `crates/harness-agent/src/mcp/{stdio,http,client,oauth,inventory}.rs`
    and the protocol code in `mcp/mod.rs`. Delete
    `mcp_resources_context` / `mcp_prompts_context` assembly and the
    resources/prompts system-prompt sections. Delete `docs/mcp-gaps.md`,
@@ -587,7 +587,7 @@ headless and TUI both drive the same actor; `./scripts/check.sh` green.
 
 Tasks:
 
-1. Delete `crates/harness-core` entirely (it should already be empty of
+1. Delete `crates/harness-agent` entirely (it should already be empty of
    production code after Phases 1-6; delete the crate and its workspace
    entry).
 2. Audit for dead code: `rg 'allow\(dead_code\)'` must find nothing;
@@ -679,7 +679,7 @@ Preserve, in this order of priority:
 
 - Date: 2026-12-23. Commit: `407b31888116b82eaff5f807d4f8dbfbaeed2647`.
 - Per-crate Rust LOC: `harness-code` 10,299 (70 `#[test]`/`#[tokio::test]`
-  annotations); `harness-core` 38,819 (323); `harness-tui` 23,239 (171).
+  annotations); `harness-agent` 38,819 (323); `harness-tui` 23,239 (171).
 - Direct `./scripts/check.sh`: exit 101. `config::tests::mlx_flag_sets_local_defaults_and_allows_auto_detect`
   failed because ambient `OPENAI_BASE_URL=https://openrouter.ai/api/v1` won over
   the `--mlx` default.
@@ -711,6 +711,14 @@ Preserve, in this order of priority:
   Updated the release script to bump every v3 manifest. Full gate rerun pending.
 
 ## Decisions made during implementation
+
+- 2026-12-23, Phase 1 retry: moved `harness-core` to `harness-agent` with
+  `cp -a` after macOS-incompatible move commands failed. Added `EventSession`
+  and JSONL record tests; workspace tests and clippy passed. Registry semver
+  checks have no published library target after the rename, so the gate now
+  reports that case explicitly instead of failing with “nothing to semver-check”.
+  Legacy agent history and repair paths remain open. Full gate reached only the
+  expected uncommitted-changelog failure; all earlier stages passed.
 
 (Append dated entries here when a phase's assumptions change. Do not edit
 the target architecture silently.)

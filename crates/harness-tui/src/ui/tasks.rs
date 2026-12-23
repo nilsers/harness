@@ -5,7 +5,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
 use crate::theme::Palette;
-use harness_core::tasks::{TaskList, TaskStatus};
+use harness_agent::tasks::{TaskList, TaskStatus};
 
 use super::format::truncate_preview;
 use super::{badge_style, muted_style, SPINNER_FRAMES};

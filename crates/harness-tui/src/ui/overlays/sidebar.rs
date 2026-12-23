@@ -8,7 +8,7 @@ use ratatui::Frame;
 
 use crate::state::SessionSelection;
 use crate::theme::Palette;
-use harness_core::session::{format_relative_age, Session};
+use harness_agent::session::{format_relative_age, Session};
 
 use super::shared::render_vertical_scrollbar;
 use crate::ui::{badge_style, format_compact_tokens, muted_style};

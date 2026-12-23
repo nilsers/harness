@@ -3,8 +3,8 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use harness_core::session::TranscriptItem;
-use harness_core::tool::{ToolKind, ToolRoute};
+use harness_agent::session::TranscriptItem;
+use harness_agent::tool::{ToolKind, ToolRoute};
 
 use crate::state::{App, ToastLevel};
 
@@ -183,7 +183,7 @@ impl App {
 
 fn copy_to_clipboard(text: &str) -> Result<()> {
     let stdout = std::io::stdout();
-    let prefer_osc52 = harness_core::browser::is_remote_terminal_session();
+    let prefer_osc52 = harness_agent::browser::is_remote_terminal_session();
     if stdout.is_terminal() {
         let mut handle = stdout.lock();
         return copy_to_clipboard_with_osc52(
@@ -204,7 +204,7 @@ pub(crate) fn copy_to_clipboard_with_osc52<W: Write>(
 ) -> Result<()> {
     if prefer_osc52 {
         if let Some(writer) = osc52_writer {
-            if harness_core::osc::write_osc52(writer, text).is_ok() {
+            if harness_agent::osc::write_osc52(writer, text).is_ok() {
                 return Ok(());
             }
         }
@@ -215,7 +215,7 @@ pub(crate) fn copy_to_clipboard_with_osc52<W: Write>(
         Ok(()) => Ok(()),
         Err(local_err) => {
             if let Some(writer) = osc52_writer {
-                if harness_core::osc::write_osc52(writer, text).is_ok() {
+                if harness_agent::osc::write_osc52(writer, text).is_ok() {
                     return Ok(());
                 }
             }
@@ -283,7 +283,7 @@ fn read_macos_clipboard_image_or_files() -> Result<Option<ClipboardPasteItem>> {
     let tmp = std::env::temp_dir().join(format!(
         "harness-clip-{}-{}.png",
         std::process::id(),
-        harness_core::session::unix_now()
+        harness_agent::session::unix_now()
     ));
     let tmp_str = tmp.to_string_lossy().into_owned();
     let script = r#"

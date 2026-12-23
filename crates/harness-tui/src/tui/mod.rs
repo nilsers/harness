@@ -32,19 +32,19 @@ use tokio::sync::mpsc;
 use crate::markdown::IconMode;
 use crate::theme::Theme;
 use crate::ui;
-use harness_core::agent::{Agent, AgentEvent, AgentHandle, ExecutionMode};
-use harness_core::debug_log;
-use harness_core::herdr::{
+use harness_agent::agent::{Agent, AgentEvent, AgentHandle, ExecutionMode};
+use harness_agent::debug_log;
+use harness_agent::herdr::{
     build_resume_argv, format_approval_message, HerdrReporter, HerdrResumeDefaults,
     HerdrSessionInfo, HerdrSnapshot, HerdrState, ResumeContext,
 };
-use harness_core::llm::LlmClient;
-use harness_core::model_limits::ModelBudgets;
-use harness_core::osc::{BlockedKind, Osc7501Reporter, Osc7577Reporter, OscStatus};
-use harness_core::prefs::PrefsStore;
-pub use harness_core::session::TranscriptItem;
-use harness_core::session::{Session, SessionStore};
-use harness_core::tasks::TaskStore;
+use harness_agent::llm::LlmClient;
+use harness_agent::model_limits::ModelBudgets;
+use harness_agent::osc::{BlockedKind, Osc7501Reporter, Osc7577Reporter, OscStatus};
+use harness_agent::prefs::PrefsStore;
+pub use harness_agent::session::TranscriptItem;
+use harness_agent::session::{Session, SessionStore};
+use harness_agent::tasks::TaskStore;
 
 use events::{
     dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event,
@@ -58,7 +58,7 @@ use crate::state::{AgentStatus, App, ModelSelection, ScrollState, ToastLevel, Vi
 pub use clipboard::CopyTarget;
 
 pub struct TuiOptions {
-    pub mcp: Arc<harness_core::mcp::McpManager>,
+    pub mcp: Arc<harness_agent::mcp::McpManager>,
     pub model: String,
     pub workdir: PathBuf,
     pub workdir_display: String,
@@ -82,7 +82,7 @@ pub struct TuiOptions {
     pub scip_auto_interval: u64,
     pub tasks_enabled: bool,
     pub mouse_capture: bool,
-    pub initial_images: Vec<harness_core::image::ImageAttachment>,
+    pub initial_images: Vec<harness_agent::image::ImageAttachment>,
 }
 
 struct TerminalGuard {
@@ -380,7 +380,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
             }
             Some(ev) = event_rx.recv() => {
                 let mut turn_finished = match ev {
-                    harness_core::agent::AgentEvent::UserShellDone {
+                    harness_agent::agent::AgentEvent::UserShellDone {
                         command,
                         output,
                         success,
@@ -401,7 +401,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                 };
                 for _ in 0..256 {
                     match event_rx.try_recv() {
-                        Ok(harness_core::agent::AgentEvent::UserShellDone {
+                        Ok(harness_agent::agent::AgentEvent::UserShellDone {
                             command,
                             output,
                             success,
@@ -474,10 +474,10 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                 app.title_rx = None;
                 if let Ok((sid, title)) = maybe_title {
                     if app.session.id == sid
-                        && app.session.title_source != harness_core::session::TitleSource::Manual
+                        && app.session.title_source != harness_agent::session::TitleSource::Manual
                     {
                         app.session.title = title;
-                        app.session.title_source = harness_core::session::TitleSource::Generated;
+                        app.session.title_source = harness_agent::session::TitleSource::Generated;
                         app.refresh_recent_sessions();
                         needs_redraw = true;
                     }

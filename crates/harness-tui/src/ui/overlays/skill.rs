@@ -23,7 +23,7 @@ pub(in crate::ui) fn render_skill_selection(
     frame.render_widget(Clear, popup);
 
     sel.clamp_selection();
-    let skill_info: Vec<harness_core::skills::SkillSpec> =
+    let skill_info: Vec<harness_agent::skills::SkillSpec> =
         sel.filtered_skills().into_iter().cloned().collect();
 
     match sel.view {
@@ -39,7 +39,7 @@ fn render_skill_list(
     frame: &mut Frame,
     area: Rect,
     sel: &mut SkillSelection,
-    skills: &[harness_core::skills::SkillSpec],
+    skills: &[harness_agent::skills::SkillSpec],
     palette: &Palette,
 ) {
     let popup = centered_rect(80, 64, area);
@@ -135,12 +135,12 @@ fn render_skill_list(
                 " "
             };
             let scope_label = match info.scope {
-                harness_core::skills::SkillScope::Project => "[project]",
-                harness_core::skills::SkillScope::User => "[user]",
+                harness_agent::skills::SkillScope::Project => "[project]",
+                harness_agent::skills::SkillScope::User => "[user]",
             };
             let scope_style = match info.scope {
-                harness_core::skills::SkillScope::Project => Style::default().fg(palette.green),
-                harness_core::skills::SkillScope::User => Style::default().fg(palette.blue),
+                harness_agent::skills::SkillScope::Project => Style::default().fg(palette.green),
+                harness_agent::skills::SkillScope::User => Style::default().fg(palette.blue),
             };
             let name_style = if idx == sel.selected_index {
                 badge_style(palette.cyan)
@@ -212,7 +212,7 @@ fn render_skill_detail(
     area: Rect,
     _sel: &mut SkillSelection,
     scroll: u16,
-    skill: Option<&harness_core::skills::SkillSpec>,
+    skill: Option<&harness_agent::skills::SkillSpec>,
     palette: &Palette,
     icon_mode: crate::markdown::IconMode,
 ) {
@@ -246,8 +246,8 @@ fn render_skill_detail(
 
     if let Some(s) = skill {
         let scope_label = match s.scope {
-            harness_core::skills::SkillScope::Project => "project",
-            harness_core::skills::SkillScope::User => "user",
+            harness_agent::skills::SkillScope::Project => "project",
+            harness_agent::skills::SkillScope::User => "user",
         };
         let origin_label = s.origin.dir_label();
         let path_display = crate::ui::shorten_home(&s.skill_md_path.display().to_string());

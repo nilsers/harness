@@ -1,4 +1,4 @@
-pub use harness_core::icons::IconMode;
+pub use harness_agent::icons::IconMode;
 
 const NERD_HEADINGS: [&str; 6] = ["󰲡 ", "󰲣 ", "󰲥 ", "󰲧 ", "󰲩 ", "󰲫 "];
 const UNICODE_HEADINGS: [&str; 6] = ["◈ ", "◆ ", "◇ ", "▸ ", "▹ ", "· "];

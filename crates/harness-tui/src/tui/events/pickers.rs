@@ -5,8 +5,8 @@ use super::ActiveTask;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use harness_core::agent::AgentHandle;
-use harness_core::session::Session;
+use harness_agent::agent::AgentHandle;
+use harness_agent::session::Session;
 
 use crate::state::{
     App, McpModalView, McpSelection, SkillModalView, SkillSelection, ToastLevel, UpgradeSelection,
@@ -228,7 +228,7 @@ fn delete_selected_session(app: &mut App, session_id: &str, is_sidebar: bool) {
 pub(super) fn handle_effort_picker_key(
     picker: &mut Option<crate::state::EffortSelection>,
     key: KeyEvent,
-) -> Option<Option<harness_core::config::ReasoningEffort>> {
+) -> Option<Option<harness_agent::config::ReasoningEffort>> {
     let sel = picker.as_mut()?;
     let total = crate::state::EFFORT_OPTIONS.len();
     match key.code {

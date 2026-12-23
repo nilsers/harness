@@ -1,9 +1,9 @@
 use ratatui::style::Color;
 
-pub use harness_core::theme::{detect_terminal_theme, resolve_auto_theme, Theme};
+pub use harness_agent::theme::{detect_terminal_theme, resolve_auto_theme, Theme};
 
 pub fn init_theme_detection() {
-    harness_core::theme::set_osc11_probe(probe_osc11_theme);
+    harness_agent::theme::set_osc11_probe(probe_osc11_theme);
 }
 
 fn probe_osc11_theme() -> Option<Theme> {
@@ -22,7 +22,7 @@ fn probe_osc11_theme() -> Option<Theme> {
         }
     }
     let _raw_guard = RawModeGuard { restore: !was_raw };
-    harness_core::theme::probe_osc11_theme()
+    harness_agent::theme::probe_osc11_theme()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

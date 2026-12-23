@@ -10,11 +10,11 @@ Before you finish a change, run this command:
 ./scripts/check.sh
 ```
 
-The workspace has two crates: `crates/harness-core` (frontend-free agent runtime, library) and `crates/harness-tui` (ratatui frontend, library plus the `harness` binary at `crates/harness-tui/src/main.rs`).
+The workspace has two crates: `crates/harness-agent` (frontend-free agent runtime, library) and `crates/harness-tui` (ratatui frontend, library plus the `harness` binary at `crates/harness-tui/src/main.rs`).
 
 ## Phase freeze
 
-From 2026-12-23, freeze feature additions to `harness-core` and `harness-tui`
+From 2026-12-23, freeze feature additions to `harness-agent` and `harness-tui`
 except bug fixes while `plans/from-scratch-rebuild.md` is implemented. Put new
 domain work in the crates named by the plan.
 
@@ -38,8 +38,8 @@ Use `./scripts/release.sh <version> --local-macos`.
 
 `scripts/check-rules.sh` checks these rules automatically:
 
-- `crates/harness-core` must not use `ratatui` or `crossterm`. The TUI layer (`crates/harness-tui`) owns the terminal stack.
-- `crates/harness-core` must not print to stdout or stderr, except the `headless` module and `lib.rs`.
+- `crates/harness-agent` must not use `ratatui` or `crossterm`. The TUI layer (`crates/harness-tui`) owns the terminal stack.
+- `crates/harness-agent` must not print to stdout or stderr, except the `headless` module and `lib.rs`.
 - Do not use `#[allow(dead_code)]`. Remove dead code instead. There are no exceptions.
 
 ## Working Rules

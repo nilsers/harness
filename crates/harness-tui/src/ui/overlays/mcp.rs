@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use harness_core::mcp::{McpServerDetail, McpServerStateKind};
+use harness_agent::mcp::{McpServerDetail, McpServerStateKind};
 
 use crate::state::{McpModalView, McpSelection};
 use crate::theme::Palette;

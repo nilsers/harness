@@ -4,8 +4,8 @@ use super::*;
 use crate::theme::Theme;
 use crate::tui::events::{handle_key_event_for_test, refresh_mention_for_test};
 use clap::Parser;
-use harness_core::agent::ExecutionMode;
-use harness_core::config::Config;
+use harness_agent::agent::ExecutionMode;
+use harness_agent::config::Config;
 use std::sync::Arc;
 
 fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
@@ -13,10 +13,10 @@ fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
 }
 
 fn harness() -> (
-    harness_core::agent::AgentHandle,
-    tokio::sync::mpsc::UnboundedSender<harness_core::agent::AgentEvent>,
+    harness_agent::agent::AgentHandle,
+    tokio::sync::mpsc::UnboundedSender<harness_agent::agent::AgentEvent>,
 ) {
-    use harness_core::agent::{Agent, AgentHandle, ExecutionMode};
+    use harness_agent::agent::{Agent, AgentHandle, ExecutionMode};
     let client = Arc::new(crate::tui::tests::MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();

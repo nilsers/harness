@@ -4,7 +4,7 @@ use super::ActiveTask;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc;
 
-use harness_core::agent::{AgentEvent, AgentHandle};
+use harness_agent::agent::{AgentEvent, AgentHandle};
 
 use super::super::commands::{handle_slash_command, matching_slash_commands};
 use super::{apply_mention_completion, is_complete_slash_command, refresh_mention};

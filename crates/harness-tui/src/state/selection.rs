@@ -1,7 +1,7 @@
-use harness_core::config::ReasoningEffort;
-use harness_core::mcp::{McpInventory, McpServerDetail};
-use harness_core::model_limits::ModelBudgets;
-use harness_core::session::SessionSummary;
+use harness_agent::config::ReasoningEffort;
+use harness_agent::mcp::{McpInventory, McpServerDetail};
+use harness_agent::model_limits::ModelBudgets;
+use harness_agent::session::SessionSummary;
 
 #[derive(Debug, Clone, Default)]
 pub struct FilterState {
@@ -87,7 +87,7 @@ pub struct ModelSelection {
 impl ModelSelection {
     #[cfg(test)]
     pub fn new(models: Vec<String>, current_model: String) -> Self {
-        use harness_core::model_limits::resolve_default_budgets;
+        use harness_agent::model_limits::resolve_default_budgets;
         let context_windows = models
             .iter()
             .map(|m| {
@@ -209,7 +209,7 @@ pub enum SkillModalView {
 }
 
 pub struct SkillSelection {
-    pub skills: Vec<harness_core::skills::SkillSpec>,
+    pub skills: Vec<harness_agent::skills::SkillSpec>,
     pub selected_index: usize,
     pub scroll_offset: usize,
     pub filter: FilterState,
@@ -217,7 +217,7 @@ pub struct SkillSelection {
 }
 
 impl SkillSelection {
-    pub fn new(skills: Vec<harness_core::skills::SkillSpec>) -> Self {
+    pub fn new(skills: Vec<harness_agent::skills::SkillSpec>) -> Self {
         Self {
             skills,
             selected_index: 0,
@@ -227,7 +227,7 @@ impl SkillSelection {
         }
     }
 
-    pub fn filtered_skills(&self) -> Vec<&harness_core::skills::SkillSpec> {
+    pub fn filtered_skills(&self) -> Vec<&harness_agent::skills::SkillSpec> {
         let needle = self.filter.text.trim().to_lowercase();
         if needle.is_empty() {
             return self.skills.iter().collect();

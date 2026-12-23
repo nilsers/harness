@@ -6,35 +6,35 @@ use clap::Parser;
 use ratatui::layout::Rect;
 
 use crate::theme::Theme;
-use harness_core::agent::{Agent, AgentEvent, AgentHandle, CancelToken, ExecutionMode};
-use harness_core::config::Config;
-use harness_core::tool::{ToolKind, ToolOutput, ToolRoute};
+use harness_agent::agent::{Agent, AgentEvent, AgentHandle, CancelToken, ExecutionMode};
+use harness_agent::config::Config;
+use harness_agent::tool::{ToolKind, ToolOutput, ToolRoute};
 
 use super::events::{handle_agent_event, is_complete_slash_command};
 use super::CopyTarget;
 use crate::state::QueuedPrompt;
 use crate::state::{App, MouseSelection, PendingApproval, ScrollState};
-use harness_core::session::TranscriptItem;
+use harness_agent::session::TranscriptItem;
 
 pub(crate) struct MockLlmClient;
 
 #[async_trait::async_trait]
-impl harness_core::llm::LlmClient for MockLlmClient {
+impl harness_agent::llm::LlmClient for MockLlmClient {
     async fn chat_completion(
         &self,
-        _messages: &[harness_core::llm::Message],
-        _tools: &[harness_core::llm::ToolDefinition],
-    ) -> anyhow::Result<harness_core::llm::ChatCompletionResponse> {
-        Ok(harness_core::llm::ChatCompletionResponse {
-            choices: vec![harness_core::llm::Choice {
-                message: harness_core::llm::Message {
+        _messages: &[harness_agent::llm::Message],
+        _tools: &[harness_agent::llm::ToolDefinition],
+    ) -> anyhow::Result<harness_agent::llm::ChatCompletionResponse> {
+        Ok(harness_agent::llm::ChatCompletionResponse {
+            choices: vec![harness_agent::llm::Choice {
+                message: harness_agent::llm::Message {
                     role: "assistant".to_string(),
-                    content: Some(harness_core::llm::MessageContent::Text("ok".to_string())),
+                    content: Some(harness_agent::llm::MessageContent::Text("ok".to_string())),
                     tool_calls: None,
                     tool_call_id: None,
                 },
             }],
-            usage: Some(harness_core::llm::Usage {
+            usage: Some(harness_agent::llm::Usage {
                 prompt_tokens: 10,
                 completion_tokens: 0,
                 total_tokens: 10,
@@ -428,7 +428,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
     );
     let (reply_tx, mut reply_rx) = oneshot::channel();
     app.pending_approval = Some(PendingApproval {
-        kind: harness_core::tool::ToolRoute::Builtin(harness_core::tool::ToolKind::Bash),
+        kind: harness_agent::tool::ToolRoute::Builtin(harness_agent::tool::ToolKind::Bash),
         command: "rm -rf /tmp/test".to_string(),
         timeout_secs: 30,
         warning: Some("Destructive delete".to_string()),
@@ -465,7 +465,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
     assert!(app.pending_approval.is_none());
     assert_eq!(
         reply_rx.try_recv().ok(),
-        Some(harness_core::agent::ApprovalDecision::Decline)
+        Some(harness_agent::agent::ApprovalDecision::Decline)
     );
 }
 
@@ -675,7 +675,7 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
 
     handle_agent_event(
         &mut app,
-        harness_core::agent::AgentEvent::McpAuthFinished {
+        harness_agent::agent::AgentEvent::McpAuthFinished {
             name: "remote".to_string(),
             result: Ok(3),
         },
@@ -1228,22 +1228,22 @@ fn auto_index_policy_due_respects_interval() {
 
 #[test]
 fn auto_index_policy_detects_manifest_fingerprint_changes() {
-    use harness_core::code::scip::manifest::{IndexerManifest, Manifest, ManifestSource};
+    use harness_agent::code::scip::manifest::{IndexerManifest, Manifest, ManifestSource};
     use std::collections::BTreeMap;
 
     let dir = temp_test_dir("auto_idx_fp");
     std::fs::create_dir_all(dir.join("src")).ok();
     write_test_file(&dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n");
     write_test_file(&dir.join("src/main.rs"), "fn main() {}\n");
-    let cache_dir = harness_core::code::scip::config::default_cache_dir(&dir)
+    let cache_dir = harness_agent::code::scip::config::default_cache_dir(&dir)
         .unwrap_or_else(|err| panic!("cache dir: {err}"));
     std::fs::create_dir_all(&cache_dir).ok();
     std::fs::write(
         cache_dir.join("rust.scip"),
-        harness_core::code::scip::proto::write_min_index(&scip_index_with_main()),
+        harness_agent::code::scip::proto::write_min_index(&scip_index_with_main()),
     )
     .unwrap_or_else(|err| panic!("write index: {err}"));
-    let manifest_path = harness_core::code::scip::manifest::manifest_path(&cache_dir);
+    let manifest_path = harness_agent::code::scip::manifest::manifest_path(&cache_dir);
 
     let app = App::new(
         "m".to_string(),
@@ -1260,11 +1260,11 @@ fn auto_index_policy_detects_manifest_fingerprint_changes() {
     };
     let mut manifest = Manifest::new();
     manifest.indexers.insert("rust".to_string(), entry);
-    harness_core::code::scip::manifest::write_manifest(&cache_dir, &manifest);
+    harness_agent::code::scip::manifest::write_manifest(&cache_dir, &manifest);
 
     assert!(policy.needs_run(&app), "first check sees new manifest");
     assert!(
-        !harness_core::code::scip::indexer::cache_needs_rebuild(&app.workdir),
+        !harness_agent::code::scip::indexer::cache_needs_rebuild(&app.workdir),
         "cache should be considered fresh"
     );
     assert!(!policy.needs_run(&app), "unchanged manifest is not re-run");
@@ -1282,7 +1282,7 @@ fn auto_index_policy_detects_manifest_fingerprint_changes() {
         index: Some("rust.scip".to_string()),
     };
     manifest.indexers.insert("rust".to_string(), entry);
-    harness_core::code::scip::manifest::write_manifest(&cache_dir, &manifest);
+    harness_agent::code::scip::manifest::write_manifest(&cache_dir, &manifest);
     assert!(policy.needs_run(&app), "changed manifest triggers a run");
     assert!(!policy.needs_run(&app), "and only once");
 
@@ -1290,8 +1290,8 @@ fn auto_index_policy_detects_manifest_fingerprint_changes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn scip_index_with_main() -> harness_core::code::scip::model::ScipIndex {
-    use harness_core::code::scip::model::{
+fn scip_index_with_main() -> harness_agent::code::scip::model::ScipIndex {
+    use harness_agent::code::scip::model::{
         PositionEncoding, ScipDocument, ScipIndex, ScipOccurrence, ScipRange, SymbolRoles,
     };
     let mut index = ScipIndex::default();
@@ -1321,7 +1321,7 @@ fn scip_index_with_main() -> harness_core::code::scip::model::ScipIndex {
 #[test]
 fn code_auto_toggle_persists_preference() {
     let dir = temp_test_dir("code_auto");
-    let store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+    let store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
 
     let mut app = App::new(
         "m".to_string(),
@@ -1414,7 +1414,7 @@ fn code_index_finished_events_clear_guard_and_toast() {
 #[test]
 fn theme_cmd_auto_clears_saved_pref_and_selects_tinted_theme() {
     let dir = temp_test_dir("theme_auto");
-    let store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+    let store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
 
     let mut app = App::new(
         "m".to_string(),
@@ -1521,7 +1521,7 @@ fn type_enter(app: &mut App, text: &str) {
 #[tokio::test]
 async fn effort_selection_survives_model_switches_and_persists_per_model() {
     let dir = temp_test_dir("effort_models");
-    let store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+    let store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
     let mut app = App::new(
         "gpt-4o".to_string(),
         dir.display().to_string(),
@@ -1532,7 +1532,7 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
     app.prefs_store = Some(store.clone());
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(harness_core::llm::OpenAiClient::new(
+    let client = Arc::new(harness_agent::llm::OpenAiClient::new(
         "https://api.openai.com/v1".to_string(),
         None,
         "gpt-4o".to_string(),
@@ -1546,14 +1546,14 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
         .await;
     assert_eq!(
         app.reasoning_effort,
-        Some(harness_core::config::ReasoningEffort::High)
+        Some(harness_agent::config::ReasoningEffort::High)
     );
     let prefs = store
         .load()
         .unwrap_or_else(|err| panic!("failed to load prefs: {err}"));
     assert_eq!(
         prefs.reasoning_effort_pref_for("gpt-4o"),
-        Some(Some(harness_core::config::ReasoningEffort::High))
+        Some(Some(harness_agent::config::ReasoningEffort::High))
     );
 
     super::commands::handle_slash_command(&mut app, "/model gpt-5", &agent, &tx, &mut active_task)
@@ -1566,14 +1566,14 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
         .await;
     assert_eq!(
         app.reasoning_effort,
-        Some(harness_core::config::ReasoningEffort::Low)
+        Some(harness_agent::config::ReasoningEffort::Low)
     );
 
     super::commands::handle_slash_command(&mut app, "/model gpt-4o", &agent, &tx, &mut active_task)
         .await;
     assert_eq!(
         app.reasoning_effort,
-        Some(harness_core::config::ReasoningEffort::High)
+        Some(harness_agent::config::ReasoningEffort::High)
     );
 
     let prefs = store
@@ -1581,11 +1581,11 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
         .unwrap_or_else(|err| panic!("failed to load prefs: {err}"));
     assert_eq!(
         prefs.reasoning_effort_pref_for("gpt-4o"),
-        Some(Some(harness_core::config::ReasoningEffort::High))
+        Some(Some(harness_agent::config::ReasoningEffort::High))
     );
     assert_eq!(
         prefs.reasoning_effort_pref_for("gpt-5"),
-        Some(Some(harness_core::config::ReasoningEffort::Low))
+        Some(Some(harness_agent::config::ReasoningEffort::Low))
     );
     assert_eq!(prefs.model.as_deref(), Some("gpt-4o"));
 
@@ -1826,7 +1826,7 @@ async fn form_elicitation_enter_submits_typed_json() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::{mpsc, oneshot};
 
-    use harness_core::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
+    use harness_agent::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
 
     let mut app = App::new(
         "m".to_string(),
@@ -1899,11 +1899,11 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
             .push(TranscriptItem::User(format!("msg {i}")));
     }
     app.scroll_state = ScrollState::Manual(5);
-    app.tasks = harness_core::tasks::TaskList {
-        items: vec![harness_core::tasks::TaskItem {
+    app.tasks = harness_agent::tasks::TaskList {
+        items: vec![harness_agent::tasks::TaskItem {
             id: 1,
             title: "Verify bar click".to_string(),
-            status: harness_core::tasks::TaskStatus::InProgress,
+            status: harness_agent::tasks::TaskStatus::InProgress,
             note: None,
         }],
         next_id: 2,
@@ -1965,8 +1965,8 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     use tokio::sync::mpsc;
 
     let dir = temp_test_dir("slash_tasks");
-    let task_store = harness_core::tasks::TaskStore::in_dir(dir.join("tasks"));
-    let prefs_store = harness_core::prefs::PrefsStore::at_path(dir.join("prefs.json"));
+    let task_store = harness_agent::tasks::TaskStore::in_dir(dir.join("tasks"));
+    let prefs_store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
 
     let mut app = App::new(
         "gpt-4o".to_string(),
@@ -1982,9 +1982,9 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     let mut raw_agent = Agent::new(client, &cfg, app.mode);
     raw_agent.bind_task_session(app.session.id.clone(), Some(task_store.clone()));
 
-    let mut seed_list = harness_core::tasks::TaskList::default();
-    let _ = seed_list.apply_action(harness_core::tool::TasksArgs {
-        action: harness_core::tool::TaskAction::Plan,
+    let mut seed_list = harness_agent::tasks::TaskList::default();
+    let _ = seed_list.apply_action(harness_agent::tool::TasksArgs {
+        action: harness_agent::tool::TaskAction::Plan,
         steps: Some(vec!["Persist task".to_string()]),
         id: None,
         next_id: None,
@@ -2052,7 +2052,7 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
 #[tokio::test]
 async fn image_slash_commands_backspace_and_dropped_paste_work() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use harness_core::image::{AttachmentStore, ImageFormat};
+    use harness_agent::image::{AttachmentStore, ImageFormat};
 
     let dir = std::env::temp_dir().join(format!(
         "harness_tui_img_test_{}_{:?}",
@@ -2133,7 +2133,7 @@ fn renders_code_index_finished_toast_cleanly() {
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
-        harness_core::agent::ExecutionMode::Auto,
+        harness_agent::agent::ExecutionMode::Auto,
         Theme::Ansi,
     );
     app.code_indexing = true;
@@ -2141,7 +2141,7 @@ fn renders_code_index_finished_toast_cleanly() {
     let mut active_task = None;
     handle_agent_event(
         &mut app,
-        harness_core::agent::AgentEvent::CodeIndexFinished {
+        harness_agent::agent::AgentEvent::CodeIndexFinished {
             result: Ok("SCIP index updated.".to_string()),
         },
         &mut active_task,
@@ -2197,21 +2197,21 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
 
     // Populate modal with sample inventory to test filtering, detail view, and Esc close
     if let Some(ref mut sel) = app.mcp_selection {
-        let mut alpha = harness_core::mcp::McpServerDetail::new(
+        let mut alpha = harness_agent::mcp::McpServerDetail::new(
             "alpha",
-            harness_core::mcp::McpServerStateKind::Up,
-            harness_core::mcp::ConfigSource::Global,
-            harness_core::mcp::McpTransportInfo::Stdio {
+            harness_agent::mcp::McpServerStateKind::Up,
+            harness_agent::mcp::ConfigSource::Global,
+            harness_agent::mcp::McpTransportInfo::Stdio {
                 command: "echo".to_string(),
                 args: Vec::new(),
             },
         );
         alpha.protocol_version = Some("2025-03-26".to_string());
-        let mut beta = harness_core::mcp::McpServerDetail::new(
+        let mut beta = harness_agent::mcp::McpServerDetail::new(
             "beta",
-            harness_core::mcp::McpServerStateKind::Down,
-            harness_core::mcp::ConfigSource::Project,
-            harness_core::mcp::McpTransportInfo::Stdio {
+            harness_agent::mcp::McpServerStateKind::Down,
+            harness_agent::mcp::ConfigSource::Project,
+            harness_agent::mcp::McpTransportInfo::Stdio {
                 command: "false".to_string(),
                 args: Vec::new(),
             },
@@ -2300,7 +2300,7 @@ fn copy_to_clipboard_uses_osc52_for_remote_and_fallback() {
     );
     assert_eq!(
         osc_buf,
-        harness_core::osc::format_osc52("remote text").into_bytes()
+        harness_agent::osc::format_osc52("remote text").into_bytes()
     );
 
     let mut osc_buf_local = Vec::new();
@@ -2328,7 +2328,7 @@ fn copy_to_clipboard_uses_osc52_for_remote_and_fallback() {
     assert!(res_fallback.is_ok());
     assert_eq!(
         osc_buf_fallback,
-        harness_core::osc::format_osc52("fallback text").into_bytes()
+        harness_agent::osc::format_osc52("fallback text").into_bytes()
     );
 }
 

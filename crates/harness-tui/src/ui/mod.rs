@@ -22,7 +22,7 @@ use ratatui::Frame;
 use crate::slash_commands::matching_slash_commands;
 use crate::state::{AgentStatus, App, ToastLevel};
 use crate::theme::Palette;
-use harness_core::agent::ExecutionMode;
+use harness_agent::agent::ExecutionMode;
 
 pub use cache::TranscriptRow;
 pub use format::suggest_error_remediation;
@@ -409,7 +409,7 @@ fn render_toast(
 fn render_attachment_bar(
     frame: &mut Frame,
     area: Rect,
-    images: &[harness_core::image::ImageAttachment],
+    images: &[harness_agent::image::ImageAttachment],
     palette: &Palette,
 ) {
     let mut spans: Vec<Span<'static>> = vec![
@@ -498,7 +498,7 @@ fn topbar_visible(app: &App) -> bool {
 
 fn custom_session_title(app: &App) -> Option<&str> {
     let title = app.session.title.trim();
-    (title != harness_core::session::Session::DEFAULT_TITLE && !title.is_empty()).then_some(title)
+    (title != harness_agent::session::Session::DEFAULT_TITLE && !title.is_empty()).then_some(title)
 }
 
 fn render_topbar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
