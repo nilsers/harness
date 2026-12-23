@@ -41,8 +41,9 @@ pub fn try_build_jobs_command(args: &JobsArgs) -> Result<JobCommand<'static>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::Config;
     use clap::Parser;
-    use harness_agent::config::{Config, JobsArgs, SubCommand};
+    use harness_agent::config::{JobsArgs, SubCommand};
 
     fn args(action: &str, id: Option<u64>) -> JobsArgs {
         let mut argv = vec![

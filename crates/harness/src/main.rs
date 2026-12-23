@@ -2,26 +2,30 @@ mod cli;
 mod events;
 mod goal;
 mod jobs;
+mod parser;
 use anyhow::Result;
 use clap::Parser;
 use std::sync::Arc;
 
 use harness_agent::agent::{Agent, ExecutionMode};
 use harness_agent::components::{runner::run_component, ComponentRegistry};
-use harness_agent::config::{Config, SubCommand, DEFAULT_OPENAI_MODEL};
+use harness_agent::config::{SubCommand, DEFAULT_OPENAI_MODEL};
 use harness_agent::herdr::HerdrResumeDefaults;
 use harness_agent::llm::{LlmClient, ModelEntry, OpenAiClient};
 use harness_agent::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
 use harness_agent::prefs::PrefsStore;
 use harness_agent::session::{format_relative_age, SessionStore};
 use harness_agent::tool::jobs::run_job_command;
+use parser::Config;
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 #[tokio::main]
 async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
 
-    let config = Config::parse();
+    let parsed = Config::parse();
+    let command = parsed.command.clone();
+    let config = harness_agent::config::Config::from(parsed);
 
     if let Some(log_path) = config.resolved_debug_log_path() {
         let actual_path = harness_agent::debug_log::init(log_path)?;
@@ -49,7 +53,7 @@ async fn main() -> Result<()> {
         );
     }
 
-    if let Some(SubCommand::Code(ref code_args)) = config.command {
+    if let Some(SubCommand::Code(ref code_args)) = command {
         let workdir = config.resolved_workdir();
         let exit_code = cli::run_code_subcommand(
             code_args,
@@ -65,7 +69,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(SubCommand::Jobs(ref jobs_args)) = config.command {
+    if let Some(SubCommand::Jobs(ref jobs_args)) = command {
         let cmd = match jobs::try_build_jobs_command(jobs_args) {
             Ok(cmd) => cmd,
             Err(msg) => {
@@ -78,7 +82,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(SubCommand::Upgrade(ref upgrade_args)) = config.command {
+    if let Some(SubCommand::Upgrade(ref upgrade_args)) = command {
         match harness_tui::upgrade::run_upgrade(
             upgrade_args.check,
             upgrade_args.version.as_deref(),
@@ -104,7 +108,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(SubCommand::Mcp(ref mcp_args)) = config.command {
+    if let Some(SubCommand::Mcp(ref mcp_args)) = command {
         let workdir = config.resolved_workdir();
         let cred_store = match harness_agent::mcp::oauth::CredentialStore::global() {
             Ok(c) => c,
@@ -127,7 +131,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(SubCommand::Run(ref run_args)) = config.command {
+    if let Some(SubCommand::Run(ref run_args)) = command {
         let workdir = config.resolved_workdir();
         let registry = ComponentRegistry::load(&workdir);
 
@@ -175,7 +179,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(SubCommand::Sessions(ref sessions_args)) = config.command {
+    if let Some(SubCommand::Sessions(ref sessions_args)) = command {
         let store = SessionStore::global()?;
         match sessions_args.command {
             None | Some(harness_agent::config::SessionsCommands::List) => {

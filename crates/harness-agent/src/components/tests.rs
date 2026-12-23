@@ -4,9 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::config::{Config, SubCommand};
 use crate::tool::ToolOutput;
-use clap::Parser;
 
 use super::filters::{
     apply_filter, filter_cargo_test, filter_go_test, filter_pytest, filter_rustc_diagnostics,
@@ -766,18 +764,4 @@ async fn harness_run_component_with_default_filter_still_filters_known_test_comm
     assert!(!raw.output.contains("FAIL ("));
 
     let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn cli_parses_harness_run_subcommand() {
-    let cfg = Config::parse_from(["harness", "run", "--raw", "test", "--", "foo::bar"]);
-    match cfg.command {
-        Some(SubCommand::Run(args)) => {
-            assert!(args.raw);
-            assert!(!args.list);
-            assert_eq!(args.name.as_deref(), Some("test"));
-            assert_eq!(args.extra_args, vec!["foo::bar"]);
-        }
-        other => panic!("expected Run subcommand, got {other:?}"),
-    }
 }

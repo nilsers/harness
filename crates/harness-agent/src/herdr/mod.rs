@@ -17,7 +17,6 @@ mod tests {
     use crate::herdr::reporter::SeqGenerator;
     use crate::herdr::resume::{MAX_MESSAGE_CHARS, MAX_RESUME_BYTES};
     use crate::tool::ToolRoute;
-    use clap::Parser;
     use std::collections::HashMap;
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -72,22 +71,17 @@ mod tests {
 
     #[test]
     fn build_resume_argv_includes_options_and_excludes_secrets() {
-        let cfg = Config::parse_from([
-            "harness",
-            "--mlx",
-            "--api-key",
-            "sk-secret-123",
-            "--base-url",
-            "http://127.0.0.1:9999/v1",
-            "--model",
-            "qwen-coder",
-            "--reasoning-effort",
-            "high",
-            "--confirm",
-            "--theme",
-            "dark",
-            "--no-stream",
-        ]);
+        let cfg = Config {
+            mlx: true,
+            api_key: Some("sk-secret-123".to_string()),
+            base_url: Some("http://127.0.0.1:9999/v1".to_string()),
+            model: Some("qwen-coder".to_string()),
+            reasoning_effort: Some(ReasoningEffort::High),
+            confirm: true,
+            theme: crate::theme::Theme::Dark,
+            no_stream: true,
+            ..Config::default()
+        };
         let defaults = HerdrResumeDefaults::from_config(&cfg);
         let argv = build_resume_argv(&ResumeContext {
             session_id: Some("1700-abcd"),
