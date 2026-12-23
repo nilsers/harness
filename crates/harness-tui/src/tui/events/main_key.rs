@@ -13,24 +13,16 @@ use crate::state::{AgentStatus, App, InputState, QueuedPrompt, ScrollState, Toas
 use harness_agent::session::TranscriptItem;
 
 fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
-    let mut state = InputState::new(app.input.clone());
-    state.cursor = app.cursor;
-    match key.code {
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            state.insert(c);
-        }
-        KeyCode::Backspace if !app.input.is_empty() => state.backspace(),
-        KeyCode::Delete => state.delete(),
-        KeyCode::Left => state.move_left(),
-        KeyCode::Right => state.move_right(),
-        _ => return false,
+    let mut state = InputState::from_app(app);
+    if state.reduce(key) {
+        state.apply_to(app);
+        app.slash_selected = 0;
+        app.mention_selected = 0;
+        app.mention_dismissed = false;
+        true
+    } else {
+        false
     }
-    app.input = state.text;
-    app.cursor = state.cursor;
-    app.slash_selected = 0;
-    app.mention_selected = 0;
-    app.mention_dismissed = false;
-    true
 }
 
 pub(super) async fn handle_main_key(
@@ -251,33 +243,13 @@ pub(super) async fn handle_main_key(
             if app.move_cursor_vertical(-1) {
                 return;
             }
-            let mut state = InputState::new(app.input.clone());
-            state.cursor = app.cursor;
-            state.history = app.history.clone();
-            state.history_index = app.history_idx;
-            state.draft = app.history_draft.clone();
-            if state.previous_history() {
-                app.input = state.text;
-                app.cursor = state.cursor;
-                app.history_idx = state.history_index;
-                app.history_draft = state.draft;
-            }
+            reduce_plain_edit(app, key);
         }
         KeyCode::Down => {
             if app.move_cursor_vertical(1) {
                 return;
             }
-            let mut state = InputState::new(app.input.clone());
-            state.cursor = app.cursor;
-            state.history = app.history.clone();
-            state.history_index = app.history_idx;
-            state.draft = app.history_draft.clone();
-            if state.next_history() {
-                app.input = state.text;
-                app.cursor = state.cursor;
-                app.history_idx = state.history_index;
-                app.history_draft = state.draft;
-            }
+            reduce_plain_edit(app, key);
         }
         _ => {}
     }

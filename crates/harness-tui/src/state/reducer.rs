@@ -62,6 +62,45 @@ impl InputState {
         self.cursor = (self.cursor + 1).min(self.text.chars().count());
     }
 
+    pub fn from_app(app: &crate::state::App) -> Self {
+        Self {
+            text: app.input.clone(),
+            cursor: app.cursor,
+            history: app.history.clone(),
+            history_index: app.history_idx,
+            draft: app.history_draft.clone(),
+        }
+    }
+
+    pub fn apply_to(&self, app: &mut crate::state::App) {
+        app.input = self.text.clone();
+        app.cursor = self.cursor.min(self.text.chars().count());
+        app.history = self.history.clone();
+        app.history_idx = self.history_index;
+        app.history_draft = self.draft.clone();
+    }
+
+    pub fn reduce(&mut self, key: crossterm::event::KeyEvent) -> bool {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        match key.code {
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.insert(c);
+            }
+            KeyCode::Backspace if !self.text.is_empty() => self.backspace(),
+            KeyCode::Delete => self.delete(),
+            KeyCode::Left => self.move_left(),
+            KeyCode::Right => self.move_right(),
+            KeyCode::Up => {
+                return self.previous_history();
+            }
+            KeyCode::Down => {
+                return self.next_history();
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn previous_history(&mut self) -> bool {
         if self.history.is_empty() {
             return false;
