@@ -4,6 +4,10 @@ mod commands;
 pub(crate) mod events;
 #[cfg(not(test))]
 mod events;
+#[cfg(test)]
+mod mention_tests;
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 pub(crate) mod tests;

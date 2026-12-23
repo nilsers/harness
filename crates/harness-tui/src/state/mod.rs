@@ -1,8 +1,6 @@
 mod git;
 mod gutter;
 mod input;
-#[cfg(test)]
-mod mention_tests;
 mod reducer;
 mod selection;
 mod ui_impl;

@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::test_support::{handle_key_event_for_test, refresh_mention_for_test};
 use super::*;
-use crate::test_support::{handle_key_event_for_test, refresh_mention_for_test};
+use crate::mention::{candidates_for, find_mention};
 use crate::theme::Theme;
 use harness_agent::agent::ExecutionMode;
 use harness_agent::config::Config;
@@ -16,7 +17,7 @@ fn harness() -> (
     tokio::sync::mpsc::UnboundedSender<harness_agent::agent::AgentEvent>,
 ) {
     use harness_agent::agent::{Agent, AgentHandle, ExecutionMode};
-    let client = Arc::new(crate::test_support::MockLlmClient);
+    let client = Arc::new(super::test_support::MockLlmClient);
     let cfg = Config {
         no_stream: true,
         ..Config::default()
