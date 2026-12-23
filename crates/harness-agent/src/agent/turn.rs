@@ -105,7 +105,7 @@ pub async fn run_turn_inner<C: LlmClient>(
     let user_msg = Message::user_with_images(user_input, images);
     let user_msg_tokens = estimate_message_tokens(&user_msg);
     reframe_deep_tool_json(&mut agent.messages);
-    agent.messages.push(user_msg);
+    agent.record_message(&user_msg);
     if agent.context_tokens == 0 {
         agent.context_tokens = estimate_messages_tokens(&agent.messages) + tool_tokens;
     } else {
@@ -205,7 +205,7 @@ pub async fn run_turn_inner<C: LlmClient>(
             };
         agent.pending_ephemeral_nudge = None;
 
-        agent.messages.push(assistant_msg);
+        agent.record_message(&assistant_msg);
 
         if !text_content.trim().is_empty() {
             last_assistant_text = text_content.clone();
@@ -1045,7 +1045,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
         agent.context_tokens = agent
             .context_tokens
             .saturating_add(estimate_message_tokens(&img_msg));
-        agent.messages.push(img_msg);
+        agent.record_message(&img_msg);
     }
     Ok(tools_used_this_round)
 }

@@ -712,6 +712,10 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, first agent integration: new turn events now go through
+  `SessionLog` with a snapshot fallback for legacy direct mutations. All 67 agent
+  tests and the full gate passed. Compaction remains the next isolated change.
+
 - 2026-12-23, snapshot compatibility increment: added observation and snapshot
   events with projection and transcript mappings. The full gate passed. Agent
   integration will use snapshots for explicit observation/compaction updates,

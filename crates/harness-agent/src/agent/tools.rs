@@ -650,5 +650,5 @@ pub(super) fn push_tool_message<C: LlmClient>(
     agent.context_tokens = agent
         .context_tokens
         .saturating_add(estimate_message_tokens(&msg));
-    agent.messages.push(msg);
+    agent.record_message(&msg);
 }
