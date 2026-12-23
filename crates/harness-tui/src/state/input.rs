@@ -84,46 +84,30 @@ impl App {
     }
 
     pub(crate) fn delete_word_back(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
-        let chars: Vec<char> = self.input.chars().collect();
-        let mut new_cursor = self.cursor.min(chars.len());
-        while new_cursor > 0 && chars[new_cursor - 1].is_whitespace() {
-            new_cursor -= 1;
-        }
-        while new_cursor > 0 && !chars[new_cursor - 1].is_whitespace() {
-            new_cursor -= 1;
-        }
-        let start = self.char_to_byte_index(new_cursor);
-        let end = self.char_to_byte_index(self.cursor);
-        self.input.replace_range(start..end, "");
-        self.cursor = new_cursor;
+        let mut state = crate::state::InputState::from_app(self);
+        state.delete_word_back();
+        state.apply_to(self);
         self.slash_selected = 0;
         self.mention_selected = 0;
         self.mention_dismissed = false;
     }
 
     pub(crate) fn kill_to_start(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
-        let end = self.char_to_byte_index(self.cursor);
-        self.input.replace_range(0..end, "");
-        self.cursor = 0;
+        let mut state = crate::state::InputState::from_app(self);
+        state.kill_to_start();
+        state.apply_to(self);
         self.slash_selected = 0;
         self.mention_selected = 0;
         self.mention_dismissed = false;
     }
 
     pub(crate) fn kill_to_end(&mut self) {
-        let start = self.char_to_byte_index(self.cursor);
-        if start < self.input.len() {
-            self.input.truncate(start);
-            self.slash_selected = 0;
-            self.mention_selected = 0;
-            self.mention_dismissed = false;
-        }
+        let mut state = crate::state::InputState::from_app(self);
+        state.kill_to_end();
+        state.apply_to(self);
+        self.slash_selected = 0;
+        self.mention_selected = 0;
+        self.mention_dismissed = false;
     }
 
     pub(crate) fn move_word_left(&mut self) {

@@ -62,6 +62,62 @@ impl InputState {
         self.cursor = (self.cursor + 1).min(self.text.chars().count());
     }
 
+    pub fn delete_word_back(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut start = self.cursor.min(chars.len());
+        while start > 0 && chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let byte_start = self.byte_index(start);
+        let byte_end = self.byte_index(self.cursor);
+        self.text.replace_range(byte_start..byte_end, "");
+        self.cursor = start;
+    }
+
+    pub fn kill_to_start(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let end = self.byte_index(self.cursor);
+        self.text.replace_range(..end, "");
+        self.cursor = 0;
+    }
+
+    pub fn kill_to_end(&mut self) {
+        let start = self.byte_index(self.cursor);
+        self.text.truncate(start);
+    }
+
+    pub fn move_word_left(&mut self) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut position = self.cursor.min(chars.len());
+        while position > 0 && chars[position - 1].is_whitespace() {
+            position -= 1;
+        }
+        while position > 0 && !chars[position - 1].is_whitespace() {
+            position -= 1;
+        }
+        self.cursor = position;
+    }
+
+    pub fn move_word_right(&mut self) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut position = self.cursor.min(chars.len());
+        while position < chars.len() && chars[position].is_whitespace() {
+            position += 1;
+        }
+        while position < chars.len() && !chars[position].is_whitespace() {
+            position += 1;
+        }
+        self.cursor = position;
+    }
+
     pub fn from_app(app: &crate::state::App) -> Self {
         Self {
             text: app.input.clone(),
@@ -83,6 +139,27 @@ impl InputState {
     pub fn reduce(&mut self, key: crossterm::event::KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         match key.code {
+            KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
+                self.delete_word_back();
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.kill_to_start();
+            }
+            KeyCode::Char('k') if key.modifiers == KeyModifiers::CONTROL => {
+                self.kill_to_end();
+            }
+            KeyCode::Char('b') if key.modifiers == KeyModifiers::ALT => {
+                self.move_word_left();
+            }
+            KeyCode::Char('f') if key.modifiers == KeyModifiers::ALT => {
+                self.move_word_right();
+            }
+            KeyCode::Left if key.modifiers == KeyModifiers::ALT => {
+                self.move_word_left();
+            }
+            KeyCode::Right if key.modifiers == KeyModifiers::ALT => {
+                self.move_word_right();
+            }
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.insert(c);
             }
@@ -184,5 +261,18 @@ mod tests {
         assert!(state.next_history());
         assert_eq!(state.text, "draft 🚀");
         assert_eq!(state.history_index, None);
+    }
+
+    #[test]
+    fn control_and_alt_editing_preserve_utf8() {
+        let mut state = InputState::new("one two 🚀");
+        state.move_word_left();
+        assert_eq!(state.cursor, 8);
+        state.delete_word_back();
+        assert_eq!(state.text, "one 🚀");
+        state.kill_to_end();
+        assert_eq!(state.text, "one ");
+        state.kill_to_start();
+        assert_eq!(state.text, "");
     }
 }
