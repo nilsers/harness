@@ -712,6 +712,10 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, session boundary: `load_session` and `load_messages` now refresh
+  the wire vector through `SessionLog` projection. All 68 agent tests and the
+  full gate passed. Provider requests and persistence are the next boundaries.
+
 - 2026-12-23, restored-session compatibility: added an explicit restored-session
   projection test covering tool calls and results. All 68 agent tests and clippy
   passed. Session loading can now use the event projection without changing the

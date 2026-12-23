@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Record complete wire messages and observation updates in `SessionLog` while preserving image content and tool ordering [#57fb090] (`complete_messages_and_observations_preserve_wire_history`, 67 agent tests passed, full gate passed)
 - Fold snapshots and observations into `SessionLog` projection while preserving valid tool results and legacy repair behavior [#0590562] (`snapshot_events_preserve_observation_and_compaction_projection`, 67 agent tests passed, full gate passed)
 - Prove restored-session projection matches legacy sessions [#f8f26f2] (`restored_session_projection_matches_legacy_session`, 68 agent tests passed, clippy clean)
+- Load sessions and refresh wire messages through `SessionLog` projection [#8524b36] (68 agent tests passed, full gate passed)
 
 ## [2.3.0] – 2026-12-22
 

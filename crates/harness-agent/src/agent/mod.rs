@@ -670,6 +670,12 @@ impl<C: LlmClient> Agent<C> {
         SessionLog::from_legacy_messages(&self.messages)
     }
 
+    fn refresh_projection_from_log(&mut self) {
+        self.messages = self.log.project_openai_messages();
+        self.wire_cache.invalidate();
+        self.wire_cache.sync(&self.log);
+    }
+
     pub fn load_session(&mut self, session: &crate::session::Session) {
         if !session.log.is_empty() {
             self.log = session.log.clone();
@@ -679,6 +685,7 @@ impl<C: LlmClient> Agent<C> {
         } else {
             self.load_messages(session.resolved_messages());
         }
+        self.refresh_projection_from_log();
     }
 
     pub fn system_prompt_tokens(&self) -> u64 {
@@ -729,8 +736,7 @@ impl<C: LlmClient> Agent<C> {
             self.recount_context_tokens();
         }
         self.log = SessionLog::from_legacy_messages(&self.messages);
-        self.wire_cache.invalidate();
-        self.wire_cache.sync(&self.log);
+        self.refresh_projection_from_log();
         self.recompute_context_tokens();
     }
 
