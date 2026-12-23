@@ -2810,3 +2810,38 @@ async fn cooperative_cancellation_closes_in_flight_tool_calls_without_dangling()
         "expected no dangling tool calls after cooperative cancellation, got {pending_ids:?}"
     );
 }
+
+#[test]
+fn restored_session_projection_matches_legacy_session() {
+    let client = Arc::new(MockLlmClient::new(vec![]));
+    let mut agent = Agent::new(client, &test_config(), ExecutionMode::Auto);
+    let messages = vec![
+        Message::system("sys"),
+        Message::user("hello"),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "call".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("call", "ok"),
+    ];
+    let legacy = crate::domain_log::SessionLog::from_legacy_messages(&messages);
+    let mut session =
+        crate::session::Session::new("model".to_string(), std::path::PathBuf::from("/tmp"));
+    session.log = legacy.clone();
+    session.messages = legacy.project_openai_messages();
+    agent.load_session(&session);
+    assert_eq!(agent.messages(), session.resolved_messages().as_slice());
+    assert_eq!(
+        agent.log.project_openai_messages(),
+        legacy.project_openai_messages()
+    );
+}

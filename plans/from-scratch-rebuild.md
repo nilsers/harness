@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, restored-session compatibility: added an explicit restored-session
+  projection test covering tool calls and results. All 68 agent tests and clippy
+  passed. Session loading can now use the event projection without changing the
+  TUI contract.
+
 - 2026-12-23, projection fold: snapshots replace current history, complete messages
   append, and observations update matching tool results. Legacy imports preserve
   valid results and ignore orphans. All 67 agent tests and the full gate passed.
