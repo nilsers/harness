@@ -9,8 +9,29 @@ use harness_agent::agent::{AgentEvent, AgentHandle};
 use super::super::clipboard::CopyTarget;
 use super::modals::latest_collapsible_item;
 use super::{attach_from_clipboard, dispatch_user_prompt, dispatch_user_shell, refresh_mention};
-use crate::state::{AgentStatus, App, QueuedPrompt, ScrollState, ToastLevel, VimMode};
+use crate::state::{AgentStatus, App, InputState, QueuedPrompt, ScrollState, ToastLevel, VimMode};
 use harness_agent::session::TranscriptItem;
+
+fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
+    let mut state = InputState::new(app.input.clone());
+    state.cursor = app.cursor;
+    match key.code {
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            state.insert(c);
+        }
+        KeyCode::Backspace if !app.input.is_empty() => state.backspace(),
+        KeyCode::Delete => state.delete(),
+        KeyCode::Left => state.move_left(),
+        KeyCode::Right => state.move_right(),
+        _ => return false,
+    }
+    app.input = state.text;
+    app.cursor = state.cursor;
+    app.slash_selected = 0;
+    app.mention_selected = 0;
+    app.mention_dismissed = false;
+    true
+}
 
 pub(super) async fn handle_main_key(
     app: &mut App,
@@ -171,8 +192,8 @@ pub(super) async fn handle_main_key(
         KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL && c == 'j' => {
             app.insert_char('\n');
         }
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.insert_char(c);
+        KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            reduce_plain_edit(app, key);
         }
         KeyCode::Backspace => {
             if app.input.is_empty() && !app.pending_images.is_empty() {
@@ -180,11 +201,11 @@ pub(super) async fn handle_main_key(
                     app.show_toast(format!("Removed {}", removed.label), ToastLevel::Info);
                 }
             } else {
-                app.backspace();
+                reduce_plain_edit(app, key);
             }
         }
         KeyCode::Delete => {
-            app.delete_char();
+            reduce_plain_edit(app, key);
         }
         KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
             app.move_word_left();
@@ -193,14 +214,10 @@ pub(super) async fn handle_main_key(
             app.move_word_right();
         }
         KeyCode::Left => {
-            if app.cursor > 0 {
-                app.cursor -= 1;
-            }
+            reduce_plain_edit(app, key);
         }
         KeyCode::Right => {
-            if app.cursor < app.input.chars().count() {
-                app.cursor += 1;
-            }
+            reduce_plain_edit(app, key);
         }
         KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.scroll_to_top();

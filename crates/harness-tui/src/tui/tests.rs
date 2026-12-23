@@ -543,6 +543,57 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
     }
 }
 
+#[tokio::test]
+async fn plain_editing_reducer_preserves_utf8_input() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
+    let mut active_task = None;
+
+    for character in ['a', '🚀', 'é'] {
+        super::handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE),
+            &agent,
+            &tx,
+            &mut active_task,
+        )
+        .await;
+    }
+    assert_eq!(app.input, "a🚀é");
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    super::handle_key_event(
+        &mut app,
+        KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.input, "aé");
+    assert_eq!(app.cursor, 1);
+    if let Some(task) = active_task.take() {
+        task.abort();
+    }
+}
+
 #[test]
 fn parses_file_paths_from_tool_headlines() {
     let bash = ToolRoute::Builtin(ToolKind::Bash);

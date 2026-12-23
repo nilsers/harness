@@ -5,10 +5,12 @@ mod gutter;
 mod input;
 #[cfg(test)]
 mod mention_tests;
+mod reducer;
 mod selection;
 pub mod url;
 
 pub use app_struct::App;
+pub use reducer::InputState;
 
 pub use selection::*;
 
