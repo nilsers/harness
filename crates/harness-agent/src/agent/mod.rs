@@ -429,6 +429,7 @@ impl<C: LlmClient> Agent<C> {
             system_prompt_tokens: self.system_prompt_tokens(),
             context_breakdown: self.context_breakdown(),
             messages: self.projected_messages(),
+            log: self.log.clone(),
             message_count: self.projected_messages().len(),
             tasks: self.tasks.clone(),
         }

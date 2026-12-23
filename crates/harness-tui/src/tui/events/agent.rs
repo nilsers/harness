@@ -245,8 +245,8 @@ Press Enter or 'u' in the popup to upgrade.",
         }
         AgentEvent::Checkpoint { .. } => {
             if let Some(ref handle) = app.agent {
-                let messages = handle.snapshot().messages;
-                app.persist_session(messages);
+                let snapshot = handle.snapshot();
+                app.persist_session(snapshot.messages, snapshot.log);
             }
         }
         AgentEvent::JobFinished { .. } => {

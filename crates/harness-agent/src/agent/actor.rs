@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::config::ReasoningEffort;
+use crate::domain_log::SessionLog;
 use crate::image::ImageAttachment;
 use crate::llm::{LlmClient, Message};
 use crate::model_limits::ModelBudgets;
@@ -76,6 +77,7 @@ pub struct AgentSnapshot {
     pub system_prompt_tokens: u64,
     pub context_breakdown: (u64, u64, u64),
     pub messages: Vec<Message>,
+    pub log: SessionLog,
     pub message_count: usize,
     pub tasks: TaskList,
 }

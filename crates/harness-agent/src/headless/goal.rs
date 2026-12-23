@@ -515,7 +515,8 @@ fn save_headless_checkpoint(
     let Some(store) = session_store else {
         return;
     };
-    session.messages = actor.snapshot().messages;
-    session.log = crate::domain_log::SessionLog::from_legacy_messages(&session.messages);
+    let snapshot = actor.snapshot();
+    session.messages = snapshot.messages;
+    session.log = snapshot.log;
     let _ = store.save(session);
 }

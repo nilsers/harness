@@ -432,7 +432,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                 if turn_finished {
                     let snapshot = agent.snapshot();
                     app.session_cost = snapshot.session_cost;
-                    app.persist_session(snapshot.messages);
+                    app.persist_session(snapshot.messages, snapshot.log);
                     maybe_generate_session_title(&mut app, &agent);
                     if active_task.is_none() {
                         if let Some(next_prompt) = app.queued_messages.pop_front() {

@@ -95,6 +95,28 @@ pub struct Session {
     pub session_cost: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum StoredSessionRecord {
+    Metadata(SessionMetadata),
+    Event(crate::event_log::EventRecord),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionMetadata {
+    id: String,
+    title: String,
+    title_source: TitleSource,
+    created_at: u64,
+    updated_at: u64,
+    model: String,
+    workdir: PathBuf,
+    transcript: Vec<TranscriptItem>,
+    transcript_timestamps: Vec<u64>,
+    usage: Usage,
+    session_cost: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionSummary {
     pub id: String,
@@ -260,12 +282,40 @@ impl SessionStore {
         fs::create_dir_all(&self.dir)
             .with_context(|| format!("Failed to create sessions dir {}", self.dir.display()))?;
         session.updated_at = unix_now();
+        if session.log.is_empty() && !session.messages.is_empty() {
+            session.log = SessionLog::from_legacy_messages(&session.messages);
+        }
+        session.messages = session.resolved_messages();
 
         let final_path = self.session_path(&session.id);
-        let tmp_path = self.dir.join(format!("{}.json.tmp", session.id));
-        let json = serde_json::to_string_pretty(session).context("Failed to serialize session")?;
-
-        fs::write(&tmp_path, json)
+        let tmp_path = self.dir.join(format!("{}.jsonl.tmp", session.id));
+        let metadata = StoredSessionRecord::Metadata(SessionMetadata {
+            id: session.id.clone(),
+            title: session.title.clone(),
+            title_source: session.title_source,
+            created_at: session.created_at,
+            updated_at: session.updated_at,
+            model: session.model.clone(),
+            workdir: session.workdir.clone(),
+            transcript: session.transcript.clone(),
+            transcript_timestamps: session.transcript_timestamps.clone(),
+            usage: session.usage.clone(),
+            session_cost: session.session_cost,
+        });
+        let mut text = serde_json::to_string(&metadata)
+            .context("Failed to serialize session metadata")?
+            + "\n";
+        for (index, event) in session.log.entries().iter().enumerate() {
+            let record = StoredSessionRecord::Event(crate::event_log::EventRecord {
+                sequence: index as u64 + 1,
+                event: event.clone(),
+            });
+            text.push_str(
+                &serde_json::to_string(&record).context("Failed to serialize session event")?,
+            );
+            text.push('\n');
+        }
+        fs::write(&tmp_path, text)
             .with_context(|| format!("Failed to write temp session {}", tmp_path.display()))?;
         fs::rename(&tmp_path, &final_path)
             .with_context(|| format!("Failed to commit session {}", final_path.display()))?;
@@ -282,6 +332,10 @@ impl SessionStore {
         if exact.exists() {
             return read_session_file(&exact);
         }
+        let legacy = self.legacy_session_path(needle);
+        if legacy.exists() {
+            return read_session_file(&legacy);
+        }
 
         let summaries = self.list()?;
         let matches: Vec<&SessionSummary> = summaries
@@ -291,7 +345,7 @@ impl SessionStore {
 
         match matches.len() {
             0 => Err(anyhow!("No session found matching '{needle}'.")),
-            1 => read_session_file(&self.session_path(&matches[0].id)),
+            1 => read_session_file(&self.stored_session_path(&matches[0].id)),
             _ => Err(anyhow!(
                 "Session prefix '{needle}' is ambiguous ({} matches). Use a longer ID.",
                 matches.len()
@@ -312,7 +366,10 @@ impl SessionStore {
                 Err(_) => continue,
             };
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            if !matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("json" | "jsonl")
+            ) {
                 continue;
             }
             if let Ok(meta) = read_session_meta(&path) {
@@ -322,7 +379,9 @@ impl SessionStore {
                     updated_at: meta.updated_at,
                     model: meta.model,
                     workdir: meta.workdir,
-                    message_count: meta.log.entries.len().max(meta.messages.len()),
+                    message_count: meta
+                        .message_count
+                        .unwrap_or_else(|| meta.log.entries.len().max(meta.messages.len())),
                     total_tokens: meta.usage.total_tokens,
                 });
             }
@@ -346,7 +405,7 @@ impl SessionStore {
                 workdir.display()
             ));
         };
-        read_session_file(&self.session_path(&chosen.id))
+        read_session_file(&self.stored_session_path(&chosen.id))
     }
 
     pub fn rename(&self, id_or_prefix: &str, new_title: &str) -> Result<(), String> {
@@ -363,7 +422,7 @@ impl SessionStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        let path = self.session_path(id);
+        let path = self.stored_session_path(id);
         fs::remove_file(&path)
             .map_err(|e| format!("Failed to delete session {}: {e}", path.display()))?;
         if self.delete_tasks {
@@ -375,7 +434,20 @@ impl SessionStore {
     }
 
     fn session_path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.jsonl"))
+    }
+
+    fn legacy_session_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.json"))
+    }
+
+    fn stored_session_path(&self, id: &str) -> PathBuf {
+        let jsonl = self.session_path(id);
+        if jsonl.exists() {
+            jsonl
+        } else {
+            self.legacy_session_path(id)
+        }
     }
 }
 
@@ -397,10 +469,44 @@ struct SessionMeta {
     #[serde(default)]
     messages: Vec<serde::de::IgnoredAny>,
     #[serde(default)]
+    message_count: Option<usize>,
+    #[serde(default)]
     usage: Usage,
 }
 
 fn read_session_meta(path: &Path) -> Result<SessionMeta> {
+    if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("Failed to open session file {}", path.display()))?;
+        let first = text
+            .lines()
+            .next()
+            .ok_or_else(|| anyhow!("Session file {} is empty", path.display()))?;
+        let record: StoredSessionRecord = serde_json::from_str(first)
+            .with_context(|| format!("Failed to parse session metadata {}", path.display()))?;
+        let StoredSessionRecord::Metadata(metadata) = record else {
+            return Err(anyhow!(
+                "Session file {} has no metadata header",
+                path.display()
+            ));
+        };
+        let message_count = text
+            .lines()
+            .skip(1)
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        return Ok(SessionMeta {
+            id: metadata.id,
+            title: metadata.title,
+            updated_at: metadata.updated_at,
+            model: metadata.model,
+            workdir: metadata.workdir,
+            log: LogMeta::default(),
+            messages: Vec::new(),
+            message_count: Some(message_count),
+            usage: metadata.usage,
+        });
+    }
     let file = fs::File::open(path)
         .with_context(|| format!("Failed to open session file {}", path.display()))?;
     serde_json::from_reader(std::io::BufReader::new(file))
@@ -408,6 +514,9 @@ fn read_session_meta(path: &Path) -> Result<SessionMeta> {
 }
 
 fn read_session_file(path: &Path) -> Result<Session> {
+    if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+        return read_jsonl_session(path);
+    }
     let file = fs::File::open(path)
         .with_context(|| format!("Failed to open session file {}", path.display()))?;
     let mut session: Session = serde_json::from_reader(std::io::BufReader::new(file))
@@ -416,6 +525,64 @@ fn read_session_file(path: &Path) -> Result<Session> {
         session.log = SessionLog::from_legacy_messages(&session.messages);
     }
     Ok(session)
+}
+
+fn read_jsonl_session(path: &Path) -> Result<Session> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("Failed to open session file {}", path.display()))?;
+    let mut metadata = None;
+    let mut entries = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record: StoredSessionRecord = serde_json::from_str(line).with_context(|| {
+            format!(
+                "Failed to parse session file {} at line {}",
+                path.display(),
+                index + 1
+            )
+        })?;
+        match record {
+            StoredSessionRecord::Metadata(value) if metadata.is_none() => metadata = Some(value),
+            StoredSessionRecord::Event(crate::event_log::EventRecord { sequence, event }) => {
+                if sequence as usize != entries.len() + 1 {
+                    return Err(anyhow!(
+                        "Invalid event sequence in session file {} at line {}",
+                        path.display(),
+                        index + 1
+                    ));
+                }
+                entries.push(event);
+            }
+            _ => {
+                return Err(anyhow!(
+                    "Unexpected session record in {} at line {}",
+                    path.display(),
+                    index + 1
+                ));
+            }
+        }
+    }
+    let metadata =
+        metadata.ok_or_else(|| anyhow!("Session file {} has no metadata", path.display()))?;
+    let mut log = SessionLog::new();
+    log.replace_with(entries);
+    Ok(Session {
+        id: metadata.id,
+        title: metadata.title,
+        title_source: metadata.title_source,
+        created_at: metadata.created_at,
+        updated_at: metadata.updated_at,
+        model: metadata.model,
+        workdir: metadata.workdir,
+        log,
+        messages: Vec::new(),
+        transcript: metadata.transcript,
+        transcript_timestamps: metadata.transcript_timestamps,
+        usage: metadata.usage,
+        session_cost: metadata.session_cost,
+    })
 }
 
 pub fn unix_now() -> u64 {
@@ -520,29 +687,155 @@ mod tests {
 
         let mut s1 = Session::new("gpt-4o".to_string(), PathBuf::from("/tmp/proj_a"));
         s1.set_title_from_prompt_if_default("First task");
-        s1.messages.push(Message::user("First task"));
+        s1.log.push_message(Message::user("First task"));
         s1.transcript
             .push(TranscriptItem::User("First task".to_string()));
-        store.save(&mut s1).unwrap();
+        store
+            .save(&mut s1)
+            .unwrap_or_else(|error| panic!("{error:?}"));
 
         let mut s2 = Session::new("qwen".to_string(), PathBuf::from("/tmp/proj_b"));
         s2.set_title_from_prompt_if_default("Second task");
         s2.updated_at = s1.updated_at + 10;
-        store.save(&mut s2).unwrap();
+        store
+            .save(&mut s2)
+            .unwrap_or_else(|error| panic!("{error:?}"));
 
-        let loaded = store.load(&s1.id).unwrap();
+        let loaded = store
+            .load(&s1.id)
+            .unwrap_or_else(|error| panic!("{error:?}"));
         assert_eq!(loaded.title, "First task");
-        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(loaded.resolved_messages().len(), 1);
         assert_eq!(loaded.transcript.len(), 1);
 
-        let listed = store.list().unwrap();
+        let listed = store.list().unwrap_or_else(|error| panic!("{error:?}"));
         assert_eq!(listed.len(), 2);
 
         let latest_a = store
             .load_latest_for_workdir(Path::new("/tmp/proj_a"))
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{error:?}"));
         assert_eq!(latest_a.id, s1.id);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_upgrades_messages_only_sessions_and_loads_legacy_prefixes() {
+        let dir = std::env::temp_dir().join(format!(
+            "harness_legacy_save_{}",
+            generate_session_id(unix_now())
+        ));
+        let store = SessionStore::in_dir(dir.clone());
+        let mut session = Session::new("model".to_string(), PathBuf::from("/tmp"));
+        session.messages = vec![Message::user("héllo")];
+        let path = store
+            .save(&mut session)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        assert_eq!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("jsonl")
+        );
+        assert_eq!(
+            store
+                .load(&session.id[..8])
+                .unwrap_or_else(|error| panic!("{error:?}"))
+                .resolved_messages(),
+            session.messages
+        );
+        store
+            .delete(&session.id)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jsonl_round_trip_preserves_images_observations_and_snapshots() {
+        let dir = std::env::temp_dir().join(format!(
+            "harness_jsonl_round_trip_{}",
+            generate_session_id(unix_now())
+        ));
+        let store = SessionStore::in_dir(dir.clone());
+        let mut session = Session::new("model".to_string(), PathBuf::from("/tmp"));
+        let image = ImageAttachment {
+            id: "0123456789abcdef".to_string(),
+            format: crate::image::ImageFormat::Png,
+            width: Some(1),
+            height: Some(1),
+            byte_len: 4,
+            label: "héllo.png".to_string(),
+            resize_note: None,
+        };
+        session.log.push_message(Message::user_with_images(
+            "look 🚀",
+            std::slice::from_ref(&image),
+        ));
+        session
+            .log
+            .push_observation("call".to_string(), " masked ".to_string());
+        session
+            .log
+            .push_snapshot(vec![Message::system("sys"), Message::user("compacted")]);
+        session
+            .log
+            .push_compaction("summary".to_string(), 3, 1)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        session
+            .transcript
+            .push(TranscriptItem::User("look 🚀".to_string()));
+        session.transcript_timestamps.push(42);
+        session.usage = Usage {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            total_tokens: 15,
+            ..Default::default()
+        };
+        let path = store
+            .save(&mut session)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        assert_eq!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("jsonl")
+        );
+        let loaded = store
+            .load(&session.id)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        assert_eq!(loaded.log, session.log);
+        assert_eq!(
+            loaded.resolved_messages(),
+            session.log.project_openai_messages()
+        );
+        assert_eq!(loaded.transcript, session.transcript);
+        assert_eq!(loaded.transcript_timestamps, vec![42]);
+        assert_eq!(loaded.usage.total_tokens, 15);
+        assert_eq!(
+            store.list().unwrap_or_else(|error| panic!("{error:?}"))[0].message_count,
+            4
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jsonl_rejects_nonsequential_events() {
+        let dir = std::env::temp_dir().join(format!(
+            "harness_jsonl_sequence_{}",
+            generate_session_id(unix_now())
+        ));
+        let store = SessionStore::in_dir(dir.clone());
+        let mut session = Session::new("model".to_string(), PathBuf::from("/tmp"));
+        session.log.push_user("first".to_string(), Vec::new());
+        session.log.push_user("second".to_string(), Vec::new());
+        let path = store
+            .save(&mut session)
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{error:?}"));
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let mut record: serde_json::Value =
+            serde_json::from_str(&lines[2]).unwrap_or_else(|error| panic!("{error:?}"));
+        record["sequence"] = serde_json::json!(3);
+        lines[2] = serde_json::to_string(&record).unwrap_or_else(|error| panic!("{error:?}"));
+        fs::write(&path, lines.join("\n") + "\n").unwrap_or_else(|error| panic!("{error:?}"));
+        assert!(store.load(&session.id).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -576,7 +869,8 @@ mod tests {
         assert_eq!(normalize_session_title(""), None);
         assert_eq!(normalize_session_title("   \n  "), None);
         let long = "x".repeat(100);
-        let normalized = normalize_session_title(&long).unwrap();
+        let normalized =
+            normalize_session_title(&long).unwrap_or_else(|| panic!("missing normalized title"));
         assert_eq!(normalized.chars().count(), 61);
         assert!(normalized.ends_with('…'));
     }
@@ -609,8 +903,8 @@ mod tests {
                 "output": { "exit_code": 0, "timed_out": false, "stdout": "ok\n", "stderr": "" }
             }
         }"#;
-        let item: TranscriptItem =
-            serde_json::from_str(legacy_json).expect("legacy ToolKind string must deserialize");
+        let item: TranscriptItem = serde_json::from_str(legacy_json)
+            .unwrap_or_else(|error| panic!("legacy ToolKind string must deserialize: {error:?}"));
         assert!(matches!(
             item,
             TranscriptItem::ToolResult {
@@ -625,8 +919,8 @@ mod tests {
                 "command": "{}"
             }
         }"#;
-        let mcp_item: TranscriptItem =
-            serde_json::from_str(v011_mcp_json).expect("v0.11 ToolRoute::Mcp must deserialize");
+        let mcp_item: TranscriptItem = serde_json::from_str(v011_mcp_json)
+            .unwrap_or_else(|error| panic!("v0.11 ToolRoute::Mcp must deserialize: {error:?}"));
         match mcp_item {
             TranscriptItem::ToolDeclined { kind, .. } => {
                 assert_eq!(kind.display_name(), "mcp_github_create_issue");
@@ -666,7 +960,7 @@ mod tests {
         );
 
         let loaded = store.load("legacy-123").unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(loaded.log.len(), 3);
+        assert_eq!(loaded.resolved_messages().len(), 3);
         assert_eq!(loaded.resolved_messages().len(), 3);
         let projected_ui = loaded.log.project_transcript();
         assert_eq!(projected_ui.len(), 2);

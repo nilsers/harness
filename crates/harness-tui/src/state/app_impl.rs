@@ -504,14 +504,18 @@ impl App {
         self.title_generating = true;
     }
 
-    pub(crate) fn persist_session(&mut self, messages: Vec<Message>) {
+    pub(crate) fn persist_session(
+        &mut self,
+        messages: Vec<Message>,
+        log: harness_agent::domain_log::SessionLog,
+    ) {
         if !self.session_dirty {
             return;
         }
         let Some(ref store) = self.session_store else {
             return;
         };
-        self.session.log = harness_agent::domain_log::SessionLog::from_legacy_messages(&messages);
+        self.session.log = log;
         self.session.messages = messages;
         self.session.transcript = self.transcript.clone();
         self.session.transcript_timestamps = self.transcript_timestamps.clone();
