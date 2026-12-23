@@ -1,6 +1,6 @@
 //! Key/mouse event dispatch and user-prompt launching.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use harness_agent::agent::{AgentEvent, AgentHandle, CancelToken};
 use harness_agent::image::{has_image_extension, resolve_image_path, ImageAttachment};
 use tokio::sync::mpsc;
@@ -22,9 +22,7 @@ impl ActiveTask {
 use harness_agent::session::{build_session_title_prompt, TranscriptItem};
 
 use crate::mention::{candidates_for, find_mention, MentionMatches};
-use crate::state::{
-    AgentStatus, MouseClick, MouseSelection, SkillModalView, ToastLevel, UiState, VimMode,
-};
+use crate::state::{AgentStatus, MouseClick, MouseSelection, SkillModalView, ToastLevel, UiState};
 
 mod agent;
 pub(crate) mod cancel;
@@ -34,6 +32,7 @@ mod modals;
 mod mouse;
 mod pickers;
 mod pickers_keys;
+mod reducer;
 mod rename;
 mod vim;
 
@@ -42,6 +41,7 @@ use completions::handle_completion_keys;
 use main_key::{handle_main_key, reduce_cursor_edit, reduce_plain_edit};
 use pickers::handle_upgrade_selection_key;
 use pickers_keys::handle_picker_keys;
+use reducer::{reduce_key, KeyEffect};
 use rename::handle_rename_keys;
 
 use mouse::classify_click;
@@ -407,111 +407,73 @@ pub(crate) async fn handle_key_event(
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
-    if key.modifiers == KeyModifiers::SUPER
-        && key.code == KeyCode::Char('c')
-        && !app.has_blocking_modal()
-    {
-        if let Some(sel) = app.selection.filter(|s| s.anchor != s.focus) {
-            let text = app.extract_selection_text(sel);
-            if !text.trim().is_empty() {
-                app.selection = None;
-                app.copy_text_with_label("selection", text);
+    let effect = reduce_key(app, key, active_task.is_some());
+    apply_key_effect(app, effect, key, agent, event_tx, active_task).await;
+}
+
+async fn apply_key_effect(
+    app: &mut UiState,
+    effect: KeyEffect,
+    key: KeyEvent,
+    agent: &AgentHandle,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    active_task: &mut Option<ActiveTask>,
+) {
+    match effect {
+        KeyEffect::CopySelection => {
+            if let Some(sel) = app.selection.filter(|s| s.anchor != s.focus) {
+                let text = app.extract_selection_text(sel);
+                if !text.trim().is_empty() {
+                    app.selection = None;
+                    app.copy_text_with_label("selection", text);
+                }
             }
         }
-        return;
-    }
-
-    if key.modifiers == KeyModifiers::CONTROL
-        && key.code == KeyCode::Char('c')
-        && !app.has_blocking_modal()
-        && app.session_sidebar.is_none()
-        && app.rename_mode.is_none()
-    {
-        handle_cancel_key(app, key, event_tx, active_task);
-        return;
-    }
-
-    let esc_may_cancel_turn = key.modifiers == KeyModifiers::NONE
-        && key.code == KeyCode::Esc
-        && !app.has_blocking_modal()
-        && app.session_sidebar.is_none()
-        && app.rename_mode.is_none()
-        && !matches!(app.vim_mode, Some(VimMode::Normal))
-        && (active_task.is_some()
-            || matches!(
-                app.status,
-                AgentStatus::Thinking | AgentStatus::Streaming | AgentStatus::Executing(_, _)
-            ));
-    if esc_may_cancel_turn {
-        handle_cancel_key(app, key, event_tx, active_task);
-        return;
-    }
-
-    if app.pending_approval.is_some() {
-        handle_approval_key(app, key);
-        return;
-    }
-
-    if app.pending_elicitation.is_some() {
-        handle_elicitation_key(app, key);
-        return;
-    }
-
-    if app.show_help_modal {
-        handle_help_modal_key(app, key);
-        return;
-    }
-
-    if app.show_system_prompt_modal {
-        handle_system_prompt_modal_key(app, key);
-        return;
-    }
-
-    if app.upgrade_selection.is_some() {
-        if handle_upgrade_selection_key(&mut app.upgrade_selection, key) {
-            if app.upgrade_rx.is_some() || app.upgrade_pending {
-                app.show_toast("Upgrade already in progress", ToastLevel::Warning);
-            } else {
-                app.push_transcript(TranscriptItem::System(
-                    "Downloading and installing update…".to_string(),
-                ));
-                app.scroll_to_bottom();
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                tokio::spawn(async move {
-                    let result = crate::upgrade::run_upgrade(false, None, false).await;
-                    let _ = tx.send(result);
-                });
-                app.upgrade_rx = Some(rx);
+        KeyEffect::Cancel => handle_cancel_key(app, key, event_tx, active_task),
+        KeyEffect::Approval => handle_approval_key(app, key),
+        KeyEffect::Elicitation => handle_elicitation_key(app, key),
+        KeyEffect::Help => handle_help_modal_key(app, key),
+        KeyEffect::SystemPrompt => handle_system_prompt_modal_key(app, key),
+        KeyEffect::Upgrade => {
+            if handle_upgrade_selection_key(&mut app.upgrade_selection, key) {
+                if app.upgrade_rx.is_some() || app.upgrade_pending {
+                    app.show_toast("Upgrade already in progress", ToastLevel::Warning);
+                } else {
+                    app.push_transcript(TranscriptItem::System(
+                        "Downloading and installing update…".to_string(),
+                    ));
+                    app.scroll_to_bottom();
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    tokio::spawn(async move {
+                        let result = crate::upgrade::run_upgrade(false, None, false).await;
+                        let _ = tx.send(result);
+                    });
+                    app.upgrade_rx = Some(rx);
+                }
             }
         }
-        return;
+        KeyEffect::Picker => {
+            handle_picker_keys(app, key, agent, event_tx, active_task).await;
+        }
+        KeyEffect::Search => handle_search_key(app, key),
+        KeyEffect::Rename => {
+            handle_rename_keys(app, key, agent, event_tx, active_task).await;
+        }
+        KeyEffect::Vim => {
+            if handle_vim_normal_key(app, key) {
+                return;
+            }
+            if !handle_completion_keys(app, key, agent, event_tx, active_task).await {
+                handle_main_key(app, key, agent, event_tx, active_task).await;
+            }
+        }
+        KeyEffect::Completion => {
+            if !handle_completion_keys(app, key, agent, event_tx, active_task).await {
+                handle_main_key(app, key, agent, event_tx, active_task).await;
+            }
+        }
+        KeyEffect::Main => handle_main_key(app, key, agent, event_tx, active_task).await,
     }
-
-    if handle_picker_keys(app, key, agent, event_tx, active_task).await {
-        return;
-    }
-
-    if app.search.active {
-        handle_search_key(app, key);
-        return;
-    }
-
-    if handle_rename_keys(app, key, agent, event_tx, active_task).await {
-        return;
-    }
-
-    if app.vim_mode == Some(VimMode::Normal)
-        && !app.input.starts_with('/')
-        && handle_vim_normal_key(app, key)
-    {
-        return;
-    }
-
-    if handle_completion_keys(app, key, agent, event_tx, active_task).await {
-        return;
-    }
-
-    handle_main_key(app, key, agent, event_tx, active_task).await;
 }
 
 pub(super) async fn handle_mouse_event(
