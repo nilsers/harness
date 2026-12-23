@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::state::App;
+use crate::state::UiState;
 use crate::theme::Palette;
 
 use super::shared::{centered_rect, render_vertical_scrollbar};
@@ -15,7 +15,7 @@ use crate::ui::{format_compact_tokens, muted_style};
 pub(in crate::ui) fn render_system_prompt_modal(
     frame: &mut Frame,
     area: Rect,
-    app: &App,
+    app: &UiState,
     palette: &Palette,
 ) {
     let popup = centered_rect(80, 76, area);

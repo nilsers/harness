@@ -1,6 +1,6 @@
-use crate::state::{App, MouseClick};
+use crate::state::{MouseClick, UiState};
 
-pub(super) fn classify_click(app: &mut App, col: u16, row: u16) -> MouseClick {
+pub(super) fn classify_click(app: &mut UiState, col: u16, row: u16) -> MouseClick {
     let now = std::time::Instant::now();
     let is_double = app
         .last_click_at

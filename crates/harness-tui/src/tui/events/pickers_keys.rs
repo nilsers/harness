@@ -12,10 +12,10 @@ use super::pickers::{
     handle_model_picker_key, handle_session_picker_key, handle_skill_picker_key, McpPickerAction,
     SkillPickerAction,
 };
-use crate::state::{App, ToastLevel};
+use crate::state::{ToastLevel, UiState};
 
 pub(super) async fn handle_picker_keys(
-    app: &mut App,
+    app: &mut UiState,
     key: KeyEvent,
     agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -106,7 +106,7 @@ pub(super) async fn handle_picker_keys(
 }
 
 async fn apply_mcp_picker_action(
-    app: &mut App,
+    app: &mut UiState,
     action: McpPickerAction,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
@@ -219,7 +219,7 @@ async fn apply_mcp_picker_action(
     }
 }
 
-async fn refresh_mcp_modal(app: &mut App) {
+async fn refresh_mcp_modal(app: &mut UiState) {
     let inv = app.mcp_inventory().await;
     let active_sign_in = app.pending_mcp_auth.as_ref().map(|p| p.server_name.clone());
     if let Some(ref mut sel) = app.mcp_selection {

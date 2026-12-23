@@ -9,10 +9,12 @@ use harness_agent::agent::{AgentEvent, AgentHandle};
 use super::super::clipboard::CopyTarget;
 use super::modals::latest_collapsible_item;
 use super::{attach_from_clipboard, dispatch_user_prompt, dispatch_user_shell, refresh_mention};
-use crate::state::{AgentStatus, App, InputState, QueuedPrompt, ScrollState, ToastLevel, VimMode};
+use crate::state::{
+    AgentStatus, InputState, QueuedPrompt, ScrollState, ToastLevel, UiState, VimMode,
+};
 use harness_agent::session::TranscriptItem;
 
-pub(super) fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
+pub(super) fn reduce_plain_edit(app: &mut UiState, key: KeyEvent) -> bool {
     let mut state = InputState::from_app(app);
     if state.reduce(key) {
         state.apply_to(app);
@@ -25,7 +27,7 @@ pub(super) fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
     }
 }
 
-pub(super) fn reduce_cursor_edit(app: &mut App, key: KeyEvent) -> bool {
+pub(super) fn reduce_cursor_edit(app: &mut UiState, key: KeyEvent) -> bool {
     let mut state = InputState::from_app(app);
     if state.reduce(key) {
         state.apply_to(app);
@@ -36,7 +38,7 @@ pub(super) fn reduce_cursor_edit(app: &mut App, key: KeyEvent) -> bool {
 }
 
 pub(super) async fn handle_main_key(
-    app: &mut App,
+    app: &mut UiState,
     key: KeyEvent,
     agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,

@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use harness_agent::agent::AgentEvent;
 use harness_agent::session::TranscriptItem;
 
-use crate::state::{App, ToastLevel};
+use crate::state::{ToastLevel, UiState};
 
 /// Parse `/code` arguments into an action and operands.
 pub(crate) fn parse_code_args(rest: &str) -> CodeAction {
@@ -173,7 +173,7 @@ pub(crate) fn run_code_action(
 }
 
 /// Spawn a non-blocking background SCIP index run guarded by `app.code_indexing`.
-pub(crate) fn spawn_auto_index(app: &mut App, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
+pub(crate) fn spawn_auto_index(app: &mut UiState, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
     if app.code_indexing {
         return;
     }
@@ -222,7 +222,7 @@ impl AutoIndexPolicy {
     }
 
     /// Whether a background index run should start now.
-    pub(crate) fn needs_run(&mut self, app: &App) -> bool {
+    pub(crate) fn needs_run(&mut self, app: &UiState) -> bool {
         if !self.enabled {
             return false;
         }
@@ -296,7 +296,7 @@ fn manifest_fingerprint(workdir: &std::path::Path) -> Option<String> {
 }
 
 /// Persist the auto-index preference and confirm via toast.
-pub(crate) fn set_auto_index(app: &mut App, enabled: bool) {
+pub(crate) fn set_auto_index(app: &mut UiState, enabled: bool) {
     if let Some(store) = app.prefs_store.as_ref() {
         let mut prefs = match store.load() {
             Ok(prefs) => prefs,
@@ -362,7 +362,7 @@ async fn run_indexers_summary(
 
 /// Spawn a background indexer run guarded by `app.code_indexing`.
 pub(super) fn spawn_code_index(
-    app: &mut App,
+    app: &mut UiState,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     strategy: harness_agent::code::scip::indexer::Strategy,
 ) {
@@ -388,7 +388,7 @@ pub(super) fn spawn_code_index(
 
 /// `/code` — run a `harness code` intelligence action against the workspace.
 pub(super) async fn code_cmd(
-    app: &mut App,
+    app: &mut UiState,
     rest: &str,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {

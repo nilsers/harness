@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use harness_agent::session::TranscriptItem;
 use harness_agent::tool::{ToolKind, ToolRoute};
 
-use crate::state::{App, ToastLevel};
+use crate::state::{ToastLevel, UiState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardPasteItem {
@@ -22,7 +22,7 @@ pub enum CopyTarget {
     All,
 }
 
-impl App {
+impl UiState {
     pub fn copy_text_with_label(&mut self, label: &'static str, text: String) {
         if text.is_empty() {
             self.show_toast("Nothing to copy yet.", ToastLevel::Warning);

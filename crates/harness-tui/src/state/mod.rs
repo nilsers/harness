@@ -1,5 +1,3 @@
-mod app_impl;
-mod app_struct;
 mod git;
 mod gutter;
 mod input;
@@ -7,10 +5,12 @@ mod input;
 mod mention_tests;
 mod reducer;
 mod selection;
+mod ui_impl;
+mod ui_struct;
 pub mod url;
 
-pub use app_struct::App;
 pub use reducer::InputState;
+pub use ui_struct::UiState;
 
 pub use selection::*;
 

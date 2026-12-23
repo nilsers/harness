@@ -7,12 +7,12 @@ use tokio::sync::mpsc;
 use harness_agent::agent::AgentEvent;
 
 use super::ActiveTask;
-use crate::state::{AgentStatus, App, ToastLevel};
+use crate::state::{AgentStatus, ToastLevel, UiState};
 
 pub use crate::events::ESC_DOUBLE_PRESS_WINDOW;
 
 pub(super) fn handle_cancel_key(
-    app: &mut App,
+    app: &mut UiState,
     key: KeyEvent,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,

@@ -10,10 +10,10 @@ use harness_agent::session::TranscriptItem;
 
 use super::super::events::ActiveTask;
 use super::{apply_model_switch_to_app, parse_context_tokens_arg};
-use crate::state::{AgentStatus, App, EffortSelection, ToastLevel};
+use crate::state::{AgentStatus, EffortSelection, ToastLevel, UiState};
 
 pub(super) async fn plan_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
@@ -57,7 +57,7 @@ pub(super) async fn plan_cmd(
 }
 
 pub(super) async fn execute_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
@@ -104,7 +104,7 @@ pub(super) async fn execute_cmd(
 }
 
 pub(super) async fn goal_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
@@ -156,7 +156,7 @@ pub(super) async fn goal_cmd(
 }
 
 pub(super) async fn model_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
@@ -192,7 +192,7 @@ pub(super) async fn model_cmd(
 }
 
 pub(super) async fn context_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
@@ -275,7 +275,7 @@ pub(super) async fn context_cmd(
 }
 
 pub(super) async fn effort_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
@@ -310,7 +310,7 @@ pub(super) async fn effort_cmd(
 }
 
 pub(super) async fn compact_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
@@ -330,7 +330,7 @@ pub(super) async fn compact_cmd(
 }
 
 pub(super) async fn stats_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) {
@@ -367,7 +367,7 @@ pub(super) async fn stats_cmd(
 }
 
 pub(super) async fn upgrade_cmd(
-    app: &mut App,
+    app: &mut UiState,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
@@ -427,7 +427,7 @@ pub(super) async fn upgrade_cmd(
 }
 
 pub(super) async fn skills_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,

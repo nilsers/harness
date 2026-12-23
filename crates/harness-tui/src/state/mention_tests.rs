@@ -43,7 +43,7 @@ fn temp_project() -> std::path::PathBuf {
 
 #[test]
 fn mention_state_fields_default() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -71,7 +71,7 @@ fn candidates_include_files_and_skip_dirs() {
 #[tokio::test]
 async fn tab_completes_file_path() {
     let dir = temp_project();
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.to_string_lossy().to_string(),
         false,
@@ -98,7 +98,7 @@ async fn tab_completes_file_path() {
 #[tokio::test]
 async fn directory_completion_adds_trailing_slash() {
     let dir = temp_project();
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.to_string_lossy().to_string(),
         false,
@@ -123,7 +123,7 @@ async fn directory_completion_adds_trailing_slash() {
 #[test]
 fn no_popup_state_for_plain_text() {
     let dir = temp_project();
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.to_string_lossy().to_string(),
         false,
@@ -138,7 +138,7 @@ fn no_popup_state_for_plain_text() {
 #[test]
 fn cache_invalidated_on_input_change() {
     let dir = temp_project();
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.to_string_lossy().to_string(),
         false,
@@ -157,7 +157,7 @@ fn cache_invalidated_on_input_change() {
 #[tokio::test]
 async fn typing_at_populates_mention_popup_cache() {
     let dir = temp_project();
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.to_string_lossy().to_string(),
         false,
@@ -196,7 +196,7 @@ async fn typing_at_populates_mention_popup_cache() {
 async fn mention_down_tab_selects_second_candidate_and_unmatched_space_is_not_hijacked() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let dir = temp_project();
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.to_string_lossy().to_string(),
         false,

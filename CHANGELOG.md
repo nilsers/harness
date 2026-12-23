@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Rename the TUI state container to `UiState` across event, reducer, and render modules [#7dc9d67] (`./scripts/check.sh` all stages passed)
 - Route Vim input motions and line deletion through the input reducer [#7c4dced] (`vim_motions_and_line_deletion_preserve_utf8`, `./scripts/check.sh` all stages passed)
 - Keep clap value parsing in the `harness` binary and remove clap from the agent, provider, and TUI crates [#5692ab4] (`parser::tests`, `cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
 - Remove the unused agent headless goal driver; the `harness` binary owns goal execution and JSON event output [#dbb928b] (`events::tests`, `./scripts/check.sh` all stages passed)

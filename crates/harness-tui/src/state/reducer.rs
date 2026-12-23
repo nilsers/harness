@@ -185,7 +185,7 @@ impl InputState {
         }
     }
 
-    pub fn from_app(app: &crate::state::App) -> Self {
+    pub fn from_app(app: &crate::state::UiState) -> Self {
         Self {
             text: app.input.clone(),
             cursor: app.cursor,
@@ -195,7 +195,7 @@ impl InputState {
         }
     }
 
-    pub fn apply_to(&self, app: &mut crate::state::App) {
+    pub fn apply_to(&self, app: &mut crate::state::UiState) {
         app.input = self.text.clone();
         app.cursor = self.cursor.min(self.text.chars().count());
         app.history = self.history.clone();

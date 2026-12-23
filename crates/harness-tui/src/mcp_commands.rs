@@ -5,10 +5,10 @@ use harness_agent::agent::AgentEvent;
 use harness_agent::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
 use harness_agent::session::TranscriptItem;
 
-use crate::state::{App, PendingMcpAuth};
+use crate::state::{PendingMcpAuth, UiState};
 
 pub(crate) fn start_mcp_login(
-    app: &mut App,
+    app: &mut UiState,
     server_name: &str,
     open_browser: bool,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,

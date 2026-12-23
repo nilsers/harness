@@ -29,7 +29,7 @@ pub type ModelListResult = (
     harness_agent::model_limits::ModelBudgets,
 );
 
-pub struct App {
+pub struct UiState {
     pub model: String,
     pub workdir: PathBuf,
     pub workdir_display: String,

@@ -4,14 +4,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::state::App;
+use crate::state::UiState;
 use crate::theme::Palette;
 use harness_agent::agent::ExecutionMode;
 
 use super::format::truncate_preview;
 use super::{badge_style, muted_style};
 
-pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+pub(super) fn render_welcome_card(frame: &mut Frame, area: Rect, app: &UiState, palette: &Palette) {
     let mode_desc = match app.mode {
         ExecutionMode::Auto => ("AUTO", palette.green, "commands execute without prompting"),
         ExecutionMode::Confirm => ("CONFIRM", palette.yellow, "prompts before each command"),

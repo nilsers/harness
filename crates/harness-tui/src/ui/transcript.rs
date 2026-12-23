@@ -5,7 +5,7 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::state::url::{find_urls, split_gutter, UrlHit};
-use crate::state::{AgentStatus, App, ScrollState};
+use crate::state::{AgentStatus, ScrollState, UiState};
 use crate::theme::Palette;
 
 use super::badge_style;
@@ -19,7 +19,12 @@ use super::status::{append_status_lines, StatusContext};
 use super::welcome::render_welcome_card;
 use crate::ui::TranscriptRow;
 
-pub(super) fn render_transcript(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palette) {
+pub(super) fn render_transcript(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut UiState,
+    palette: &Palette,
+) {
     let inner = area;
     let wrap_width = inner.width.max(1);
     app.jump_pill_area = None;

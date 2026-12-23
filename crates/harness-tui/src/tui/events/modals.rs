@@ -6,9 +6,9 @@ use harness_agent::agent::ApprovalDecision;
 use harness_agent::mcp::types::{ElicitKind, ElicitReply};
 use harness_agent::session::TranscriptItem;
 
-use crate::state::{AgentStatus, App, ScrollState, ToastLevel};
+use crate::state::{AgentStatus, ScrollState, ToastLevel, UiState};
 
-pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
+pub(super) fn handle_approval_key(app: &mut UiState, key: KeyEvent) {
     if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
         if let Some(approval) = app.pending_approval.take() {
             app.approval_scroll = 0;
@@ -59,7 +59,7 @@ pub(super) fn handle_approval_key(app: &mut App, key: KeyEvent) {
         app.set_status(AgentStatus::Idle);
     }
 }
-pub(super) fn handle_elicitation_key(app: &mut App, key: KeyEvent) {
+pub(super) fn handle_elicitation_key(app: &mut UiState, key: KeyEvent) {
     if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
         if let Some(elicitation) = app.pending_elicitation.take() {
             app.approval_scroll = 0;
@@ -137,7 +137,7 @@ pub(super) fn handle_elicitation_key(app: &mut App, key: KeyEvent) {
     }
 }
 
-pub(super) fn handle_help_modal_key(app: &mut App, key: KeyEvent) {
+pub(super) fn handle_help_modal_key(app: &mut UiState, key: KeyEvent) {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
             app.show_help_modal = false;
@@ -165,7 +165,7 @@ pub(super) fn handle_help_modal_key(app: &mut App, key: KeyEvent) {
     }
 }
 
-pub(super) fn handle_system_prompt_modal_key(app: &mut App, key: KeyEvent) {
+pub(super) fn handle_system_prompt_modal_key(app: &mut UiState, key: KeyEvent) {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
             app.show_system_prompt_modal = false;
@@ -193,7 +193,7 @@ pub(super) fn handle_system_prompt_modal_key(app: &mut App, key: KeyEvent) {
         _ => {}
     }
 }
-pub(super) fn handle_search_key(app: &mut App, key: KeyEvent) {
+pub(super) fn handle_search_key(app: &mut UiState, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
             app.search.active = false;
@@ -224,7 +224,7 @@ pub(super) fn handle_search_key(app: &mut App, key: KeyEvent) {
         _ => {}
     }
 }
-fn jump_search_match(app: &mut App, delta: isize) {
+fn jump_search_match(app: &mut UiState, delta: isize) {
     let count = app.search.match_rows.len();
     if count == 0 {
         return;

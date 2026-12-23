@@ -23,7 +23,7 @@ use harness_agent::session::{build_session_title_prompt, TranscriptItem};
 
 use crate::mention::{candidates_for, find_mention, MentionMatches};
 use crate::state::{
-    AgentStatus, App, MouseClick, MouseSelection, SkillModalView, ToastLevel, VimMode,
+    AgentStatus, MouseClick, MouseSelection, SkillModalView, ToastLevel, UiState, VimMode,
 };
 
 mod agent;
@@ -54,7 +54,7 @@ use modals::{
 };
 
 pub(super) fn dispatch_user_prompt(
-    app: &mut App,
+    app: &mut UiState,
     input: String,
     images: Vec<ImageAttachment>,
     agent: &AgentHandle,
@@ -125,7 +125,7 @@ pub(super) fn dispatch_user_prompt(
 }
 
 pub(crate) fn attach_image_from_path(
-    app: &mut App,
+    app: &mut UiState,
     raw_path: &str,
 ) -> Result<ImageAttachment, String> {
     let Some(ref store) = app.attachment_store else {
@@ -156,7 +156,7 @@ pub(crate) fn attach_image_from_path(
     }
 }
 
-pub(crate) fn attach_from_clipboard(app: &mut App) {
+pub(crate) fn attach_from_clipboard(app: &mut UiState) {
     use super::clipboard::{read_clipboard_image_or_files, ClipboardPasteItem};
 
     match read_clipboard_image_or_files() {
@@ -221,7 +221,7 @@ pub(crate) fn attach_from_clipboard(app: &mut App) {
 
 /// If `pasted` is dropped/pasted into an empty input and every line resolves
 /// to an existing image file, attach them instead of inserting raw escaped paths.
-pub(crate) fn try_attach_dropped_image_paste(app: &mut App, pasted: &str) -> bool {
+pub(crate) fn try_attach_dropped_image_paste(app: &mut UiState, pasted: &str) -> bool {
     if !app.input.trim().is_empty() {
         return false;
     }
@@ -250,7 +250,7 @@ pub(crate) fn try_attach_dropped_image_paste(app: &mut App, pasted: &str) -> boo
 }
 
 pub(super) async fn dispatch_user_shell(
-    app: &mut App,
+    app: &mut UiState,
     command: String,
     agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -333,7 +333,7 @@ pub(super) fn is_complete_slash_command(input: &str) -> bool {
     let name = trimmed.split_whitespace().next().unwrap_or("");
     name.len() > 1 && !name[1..].contains('/')
 }
-pub(crate) fn refresh_mention(app: &mut App) -> Option<MentionMatches> {
+pub(crate) fn refresh_mention(app: &mut UiState) -> Option<MentionMatches> {
     if app.mention_dismissed {
         return None;
     }
@@ -367,7 +367,11 @@ pub(crate) fn refresh_mention(app: &mut App) -> Option<MentionMatches> {
     })
 }
 
-fn apply_mention_completion(app: &mut App, mention: &MentionMatches, candidate: &std::path::Path) {
+fn apply_mention_completion(
+    app: &mut UiState,
+    mention: &MentionMatches,
+    candidate: &std::path::Path,
+) {
     let rel = candidate
         .strip_prefix(&app.workdir)
         .unwrap_or(candidate)
@@ -397,7 +401,7 @@ fn char_byte_index(chars: &[char], idx: usize) -> usize {
 }
 
 pub(crate) async fn handle_key_event(
-    app: &mut App,
+    app: &mut UiState,
     key: KeyEvent,
     agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -511,7 +515,7 @@ pub(crate) async fn handle_key_event(
 }
 
 pub(super) async fn handle_mouse_event(
-    app: &mut App,
+    app: &mut UiState,
     mouse: MouseEvent,
     agent: &AgentHandle,
     active_task: &Option<ActiveTask>,
@@ -599,23 +603,23 @@ pub(super) async fn handle_mouse_event(
             }
             let click = classify_click(app, mouse.column, mouse.row);
             if let Some(pill) = app.jump_pill_area {
-                if App::rect_contains(pill, mouse.column, mouse.row) {
+                if UiState::rect_contains(pill, mouse.column, mouse.row) {
                     app.scroll_to_bottom();
                     return true;
                 }
             }
             if let Some(bar) = app.tasks_bar_area {
-                if App::rect_contains(bar, mouse.column, mouse.row) {
+                if UiState::rect_contains(bar, mouse.column, mouse.row) {
                     app.show_tasks_drawer = !app.show_tasks_drawer;
                     return true;
                 }
             }
             if let Some(sb_area) = app.sidebar_area {
-                if App::rect_contains(sb_area, mouse.column, mouse.row) {
+                if UiState::rect_contains(sb_area, mouse.column, mouse.row) {
                     if let Some((_, filtered_idx)) = app
                         .sidebar_item_rects
                         .iter()
-                        .find(|(r, _)| App::rect_contains(*r, mouse.column, mouse.row))
+                        .find(|(r, _)| UiState::rect_contains(*r, mouse.column, mouse.row))
                         .copied()
                     {
                         let chosen_id = app.session_sidebar.as_ref().and_then(|sel| {
@@ -638,7 +642,7 @@ pub(super) async fn handle_mouse_event(
                     return true;
                 }
             }
-            if App::rect_contains(app.transcript_area, mouse.column, mouse.row) {
+            if UiState::rect_contains(app.transcript_area, mouse.column, mouse.row) {
                 if let Some(&(_, item_idx)) = app
                     .collapsible_header_rows
                     .iter()
@@ -683,7 +687,7 @@ pub(super) async fn handle_mouse_event(
 /// After a turn finishes, ask the model for a short session title when the
 /// session is still unset or prompt-derived. The call is fire-and-forget;
 /// failures are silent and the fallback title stays in place.
-pub(crate) fn maybe_generate_session_title(app: &mut App, agent: &AgentHandle) {
+pub(crate) fn maybe_generate_session_title(app: &mut UiState, agent: &AgentHandle) {
     if !app.title_generating {
         return;
     }

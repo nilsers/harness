@@ -10,9 +10,9 @@ use harness_agent::tasks::{TaskList, TaskStore};
 
 use super::super::events::{attach_from_clipboard, attach_image_from_path, ActiveTask};
 use super::SLASH_COMMANDS;
-use crate::state::{App, ToastLevel};
+use crate::state::{ToastLevel, UiState};
 
-pub(super) fn help_cmd(app: &mut App) {
+pub(super) fn help_cmd(app: &mut UiState) {
     let mut lines = vec!["Commands:".to_string()];
     for spec in SLASH_COMMANDS {
         let usage = if spec.args.is_empty() {
@@ -31,7 +31,7 @@ pub(super) fn help_cmd(app: &mut App) {
 }
 
 pub(super) async fn tasks_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
@@ -140,7 +140,7 @@ pub(super) async fn tasks_cmd(
     }
 }
 pub(super) async fn mcp_cmd(
-    app: &mut App,
+    app: &mut UiState,
     rest: &str,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
@@ -405,7 +405,7 @@ pub(super) async fn mcp_cmd(
     }
 }
 
-pub(super) fn debug_cmd(app: &mut App, rest: &str) {
+pub(super) fn debug_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim();
     if arg.eq_ignore_ascii_case("status") {
         let msg = if let Some(path) = debug_log::log_path() {
@@ -494,7 +494,7 @@ pub(super) fn debug_cmd(app: &mut App, rest: &str) {
         }
     }
 }
-pub(super) fn vim_cmd(app: &mut App, rest: &str) {
+pub(super) fn vim_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim();
     let enabled = match arg {
         "" | "on" | "true" => true,
@@ -527,7 +527,7 @@ pub(super) fn vim_cmd(app: &mut App, rest: &str) {
     app.show_toast(msg, ToastLevel::Info);
 }
 
-pub(super) fn mouse_cmd(app: &mut App, rest: &str) {
+pub(super) fn mouse_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim().to_ascii_lowercase();
     let enabled = match arg.as_str() {
         "" => !app.mouse_capture,
@@ -556,7 +556,7 @@ pub(super) fn mouse_cmd(app: &mut App, rest: &str) {
     app.show_toast(msg, ToastLevel::Info);
 }
 
-pub(super) fn icons_cmd(app: &mut App, rest: &str) {
+pub(super) fn icons_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim();
     if arg.is_empty() {
         app.push_transcript(TranscriptItem::System(format!(
@@ -586,7 +586,7 @@ pub(super) fn icons_cmd(app: &mut App, rest: &str) {
     }
 }
 
-pub(crate) fn theme_cmd(app: &mut App, rest: &str) {
+pub(crate) fn theme_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim();
     if arg.is_empty() {
         app.push_transcript(TranscriptItem::System(format!(
@@ -627,10 +627,10 @@ pub(crate) fn theme_cmd(app: &mut App, rest: &str) {
         }
     }
 }
-pub(super) fn auto_cmd(app: &mut App) {
+pub(super) fn auto_cmd(app: &mut UiState) {
     app.toggle_auto_approve();
 }
-pub(super) fn yolo_cmd(app: &mut App, rest: &str) {
+pub(super) fn yolo_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim().to_ascii_lowercase();
     let enable = match arg.as_str() {
         "" | "on" | "1" | "true" => true,
@@ -659,7 +659,7 @@ pub(super) fn yolo_cmd(app: &mut App, rest: &str) {
         app.show_toast(msg, ToastLevel::Info);
     }
 }
-pub(super) async fn jobs_cmd(app: &mut App, rest: &str) {
+pub(super) async fn jobs_cmd(app: &mut UiState, rest: &str) {
     use harness_agent::tool::jobs;
     let arg = rest.trim();
     let result = if arg.is_empty() || arg == "list" {
@@ -705,11 +705,11 @@ pub(super) async fn jobs_cmd(app: &mut App, rest: &str) {
     app.push_transcript(TranscriptItem::System(result));
     app.scroll_to_bottom();
 }
-pub(super) fn quit_cmd(app: &mut App) {
+pub(super) fn quit_cmd(app: &mut UiState) {
     app.should_quit = true;
 }
 
-pub(super) fn notify_cmd(app: &mut App, rest: &str) {
+pub(super) fn notify_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim().to_ascii_lowercase();
     let mode = match arg.as_str() {
         "" | "bell" => harness_agent::prefs::NotifyMode::Bell,
@@ -743,7 +743,7 @@ pub(super) fn notify_cmd(app: &mut App, rest: &str) {
     app.show_toast(msg, ToastLevel::Info);
 }
 
-pub(super) fn image_cmd(app: &mut App, rest: &str) {
+pub(super) fn image_cmd(app: &mut UiState, rest: &str) {
     let trimmed = rest.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("list") {
         if app.pending_images.is_empty() {

@@ -9,11 +9,13 @@ use harness_agent::session::TranscriptItem;
 use harness_agent::tool::ToolKind;
 use harness_agent::tool::ToolRoute;
 
-use crate::state::{ActiveGoal, AgentStatus, App, PendingApproval, PendingElicitation, ToastLevel};
+use crate::state::{
+    ActiveGoal, AgentStatus, PendingApproval, PendingElicitation, ToastLevel, UiState,
+};
 use harness_agent::agent::ExecutionMode;
 
 pub(crate) fn handle_agent_event(
-    app: &mut App,
+    app: &mut UiState,
     ev: AgentEvent,
     active_task: &mut Option<ActiveTask>,
 ) -> bool {
@@ -354,7 +356,11 @@ Press Enter or 'u' in the popup to upgrade.",
     }
     false
 }
-pub(crate) async fn load_selected_session(app: &mut App, session_id: &str, agent: &AgentHandle) {
+pub(crate) async fn load_selected_session(
+    app: &mut UiState,
+    session_id: &str,
+    agent: &AgentHandle,
+) {
     if session_id == app.session.id {
         return;
     }
@@ -387,7 +393,7 @@ pub(crate) async fn load_selected_session(app: &mut App, session_id: &str, agent
     }
 }
 
-fn notify_turn_finished(app: &mut App) {
+fn notify_turn_finished(app: &mut UiState) {
     let Some(started) = app.turn_started_at.take() else {
         return;
     };
@@ -413,7 +419,7 @@ fn notify_turn_finished(app: &mut App) {
 }
 
 pub(crate) async fn handle_user_shell_done(
-    app: &mut App,
+    app: &mut UiState,
     command: String,
     output: harness_agent::tool::ToolOutput,
     success: bool,

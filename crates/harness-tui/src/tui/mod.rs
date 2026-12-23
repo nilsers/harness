@@ -53,7 +53,7 @@ use events::{
 
 pub use crate::mention::find_mention;
 pub use crate::slash_commands::{matching_slash_commands, SlashCommandSpec, SLASH_COMMANDS};
-use crate::state::{AgentStatus, App, ModelSelection, ScrollState, ToastLevel, VimMode};
+use crate::state::{AgentStatus, ModelSelection, ScrollState, ToastLevel, UiState, VimMode};
 #[cfg(test)]
 pub use clipboard::CopyTarget;
 
@@ -147,7 +147,7 @@ pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> R
 async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
     install_panic_hook();
     let mut guard = TerminalGuard::enter(opts.mouse_capture)?;
-    let mut app = App::new(
+    let mut app = UiState::new(
         opts.model,
         opts.workdir_display,
         opts.is_mlx,
@@ -612,7 +612,7 @@ fn sync_terminal_integrations<W: Write>(
     osc_status: &mut Osc7501Reporter,
     osc_resume: &mut Osc7577Reporter,
     writer: &mut W,
-    app: &App,
+    app: &UiState,
     task_active: bool,
     defaults: &HerdrResumeDefaults,
     workdir: &Path,

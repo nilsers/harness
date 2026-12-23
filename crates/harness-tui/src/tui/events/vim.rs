@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::reduce_cursor_edit;
-use crate::state::{App, VimMode};
+use crate::state::{UiState, VimMode};
 
 enum VimMotion {
     WordEnd,
@@ -9,7 +9,7 @@ enum VimMotion {
     LineEnd,
 }
 
-fn reduce_vim_motion(app: &mut App, motion: VimMotion) {
+fn reduce_vim_motion(app: &mut UiState, motion: VimMotion) {
     let mut state = crate::state::InputState::from_app(app);
     match motion {
         VimMotion::WordEnd => state.move_word_end(),
@@ -19,7 +19,7 @@ fn reduce_vim_motion(app: &mut App, motion: VimMotion) {
     state.apply_to(app);
 }
 
-fn reduce_vim_line_delete(app: &mut App) {
+fn reduce_vim_line_delete(app: &mut UiState) {
     let mut state = crate::state::InputState::from_app(app);
     state.delete_logical_line();
     state.apply_to(app);
@@ -28,7 +28,7 @@ fn reduce_vim_line_delete(app: &mut App) {
     app.mention_dismissed = false;
 }
 
-pub(super) fn handle_vim_normal_key(app: &mut App, key: KeyEvent) -> bool {
+pub(super) fn handle_vim_normal_key(app: &mut UiState, key: KeyEvent) -> bool {
     if let Some(pending) = app.vim_pending_op.take() {
         if key.modifiers.is_empty() {
             match (pending, key.code) {

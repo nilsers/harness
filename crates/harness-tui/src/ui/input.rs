@@ -7,13 +7,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use crate::state::{AgentStatus, App};
+use crate::state::{AgentStatus, UiState};
 use crate::theme::Palette;
 use harness_agent::agent::ExecutionMode;
 
 use super::muted_style;
 
-pub(super) fn input_prefix(app: &App) -> &'static str {
+pub(super) fn input_prefix(app: &UiState) -> &'static str {
     if app.rename_mode.is_some() {
         " rename> "
     } else if matches!(app.mode, ExecutionMode::Plan) && matches!(app.status, AgentStatus::Idle) {
@@ -81,7 +81,7 @@ fn classify_input_fences(input: &str) -> Vec<(bool, String)> {
 pub(super) fn render_input(
     frame: &mut Frame,
     area: Rect,
-    app: &App,
+    app: &UiState,
     visual_lines: &[(String, usize, usize)],
     palette: &Palette,
 ) {

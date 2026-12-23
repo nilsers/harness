@@ -9,10 +9,10 @@ use harness_agent::agent::{AgentEvent, AgentHandle};
 use super::super::commands::{handle_slash_command, matching_slash_commands};
 use super::{apply_mention_completion, is_complete_slash_command, refresh_mention};
 use crate::mention::find_mention;
-use crate::state::App;
+use crate::state::UiState;
 
 pub(super) async fn handle_completion_keys(
-    app: &mut App,
+    app: &mut UiState,
     key: KeyEvent,
     agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,

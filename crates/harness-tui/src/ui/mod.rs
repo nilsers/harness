@@ -20,7 +20,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::slash_commands::matching_slash_commands;
-use crate::state::{AgentStatus, App, ToastLevel};
+use crate::state::{AgentStatus, ToastLevel, UiState};
 use crate::theme::Palette;
 use harness_agent::agent::ExecutionMode;
 
@@ -44,7 +44,7 @@ pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", 
 
 const MAX_INPUT_VISIBLE_LINES: usize = 6;
 
-pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
+pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     let area = frame.area();
     app.tasks_bar_area = None;
     let prefix = input_prefix(app);
@@ -313,7 +313,7 @@ pub(super) fn shorten_home(path: &str) -> String {
     path.to_string()
 }
 
-fn render_search_bar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+fn render_search_bar(frame: &mut Frame, area: Rect, app: &UiState, palette: &Palette) {
     let total = app.search.match_rows.len();
     let counter = if app.search.query.is_empty() {
         String::new()
@@ -346,7 +346,7 @@ fn render_search_bar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette
     frame.set_cursor_position((cursor_x, area.y));
 }
 
-fn render_toast_stack(frame: &mut Frame, transcript_area: Rect, app: &App, palette: &Palette) {
+fn render_toast_stack(frame: &mut Frame, transcript_area: Rect, app: &UiState, palette: &Palette) {
     let jump_pill_visible = app.unread_below || app.jump_pill_area.is_some();
     let count = app.toast_stack.len();
     for (idx, toast) in app.toast_stack.iter().enumerate() {
@@ -446,7 +446,7 @@ fn render_attachment_bar(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_queue_banner(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+fn render_queue_banner(frame: &mut Frame, area: Rect, app: &UiState, palette: &Palette) {
     let count = app.queued_messages.len();
     let (first, img_count) = app
         .queued_messages
@@ -492,16 +492,16 @@ fn push_shortcut(
     spans.push(Span::styled(format!(" {label}"), muted_style()));
 }
 
-fn topbar_visible(app: &App) -> bool {
+fn topbar_visible(app: &UiState) -> bool {
     app.vim_mode.is_some() || custom_session_title(app).is_some()
 }
 
-fn custom_session_title(app: &App) -> Option<&str> {
+fn custom_session_title(app: &UiState) -> Option<&str> {
     let title = app.session.title.trim();
     (title != harness_agent::session::Session::DEFAULT_TITLE && !title.is_empty()).then_some(title)
 }
 
-fn render_topbar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+fn render_topbar(frame: &mut Frame, area: Rect, app: &UiState, palette: &Palette) {
     let mut spans = Vec::new();
     if let Some(mode) = app.vim_mode {
         let (label, color) = match mode {
@@ -527,11 +527,11 @@ fn render_topbar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
 /// Footer is always two lines: the summary line, plus an optional modal/approval
 /// shortcut row. Pickers and the session sidebar draw their own key hints, so
 /// they do not need the shortcut row here.
-fn status_footer_height(_app: &App) -> usize {
+fn status_footer_height(_app: &UiState) -> usize {
     2
 }
 
-fn render_status_footer(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+fn render_status_footer(frame: &mut Frame, area: Rect, app: &UiState, palette: &Palette) {
     if area.height == 0 {
         return;
     }

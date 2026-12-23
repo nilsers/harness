@@ -9,10 +9,10 @@ use harness_agent::agent::{AgentEvent, AgentHandle};
 
 use harness_agent::session::TranscriptItem;
 
-use crate::state::{App, ToastLevel};
+use crate::state::{ToastLevel, UiState};
 
 pub(super) async fn handle_rename_keys(
-    app: &mut App,
+    app: &mut UiState,
     key: KeyEvent,
     agent: &AgentHandle,
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,

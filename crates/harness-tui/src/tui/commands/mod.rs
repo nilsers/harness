@@ -6,7 +6,7 @@ use harness_agent::agent::{AgentEvent, AgentHandle, ModelSwitchOutcome};
 use harness_agent::model_limits::{MAX_PLAUSIBLE_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW};
 use harness_agent::session::TranscriptItem;
 
-use crate::state::{App, ToastLevel};
+use crate::state::{ToastLevel, UiState};
 
 mod agent_cmds;
 pub(crate) mod code_cmds;
@@ -21,7 +21,7 @@ use session_cmds::*;
 pub use crate::slash_commands::{matching_slash_commands, SLASH_COMMANDS};
 
 pub(super) async fn handle_slash_command(
-    app: &mut App,
+    app: &mut UiState,
     rest: &str,
     agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
@@ -145,7 +145,11 @@ pub(super) async fn handle_slash_command(
     }
 }
 
-pub(super) fn apply_model_switch_to_app(app: &mut App, model: &str, outcome: ModelSwitchOutcome) {
+pub(super) fn apply_model_switch_to_app(
+    app: &mut UiState,
+    model: &str,
+    outcome: ModelSwitchOutcome,
+) {
     app.model = model.to_string();
     app.session.model = model.to_string();
     app.session_dirty = true;
@@ -191,7 +195,7 @@ pub(super) fn parse_context_tokens_arg(raw: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 pub(super) async fn skills_cmd_for_test(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,

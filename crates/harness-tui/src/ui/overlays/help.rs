@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::slash_commands::SLASH_COMMANDS;
-use crate::state::App;
+use crate::state::UiState;
 use crate::theme::Palette;
 
 use super::shared::{centered_rect, render_vertical_scrollbar};
@@ -97,7 +97,7 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
 pub(in crate::ui) fn render_help_overlay(
     frame: &mut Frame,
     area: Rect,
-    app: &mut App,
+    app: &mut UiState,
     palette: &Palette,
 ) {
     let popup = centered_rect(76, 84, area);

@@ -7,12 +7,12 @@ use harness_agent::session::{Session, TranscriptItem};
 use harness_agent::tasks::{TaskList, TaskStore};
 
 use super::super::clipboard::CopyTarget;
-use crate::state::{App, SessionSelection, ToastLevel};
+use crate::state::{SessionSelection, ToastLevel, UiState};
 
-pub(super) fn sessions_cmd(app: &mut App) {
+pub(super) fn sessions_cmd(app: &mut UiState) {
     app.toggle_session_sidebar();
 }
-pub(super) fn copy_cmd(app: &mut App, rest: &str) {
+pub(super) fn copy_cmd(app: &mut UiState, rest: &str) {
     let target = match rest.trim().to_ascii_lowercase().as_str() {
         "all" => CopyTarget::All,
         "tool" => CopyTarget::LastTool,
@@ -23,7 +23,7 @@ pub(super) fn copy_cmd(app: &mut App, rest: &str) {
 }
 
 pub(super) async fn resume_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
@@ -63,7 +63,7 @@ pub(super) async fn resume_cmd(
 }
 
 pub(super) async fn new_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) {
@@ -100,7 +100,7 @@ pub(super) async fn new_cmd(
 }
 
 pub(super) async fn rename_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
     rest: &str,
@@ -126,7 +126,7 @@ pub(super) async fn rename_cmd(
 }
 
 pub(super) async fn clear_cmd(
-    app: &mut App,
+    app: &mut UiState,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) {
@@ -153,7 +153,7 @@ pub(super) async fn clear_cmd(
     app.scroll_to_bottom();
     app.push_transcript(TranscriptItem::System("Conversation cleared.".to_string()));
 }
-pub(super) fn history_cmd(app: &mut App, rest: &str) {
+pub(super) fn history_cmd(app: &mut UiState, rest: &str) {
     let count = rest
         .trim()
         .parse::<usize>()
@@ -187,7 +187,7 @@ pub(super) fn history_cmd(app: &mut App, rest: &str) {
     app.scroll_to_bottom();
 }
 
-pub(super) fn undo_cmd(app: &mut App, rest: &str) {
+pub(super) fn undo_cmd(app: &mut UiState, rest: &str) {
     let Some(store) = app.snapshots.as_ref() else {
         app.push_transcript(TranscriptItem::Error(
             "Snapshot store is unavailable for this folder.".to_string(),
@@ -235,7 +235,7 @@ pub(super) fn undo_cmd(app: &mut App, rest: &str) {
     app.scroll_to_bottom();
 }
 
-pub(super) fn diff_cmd(app: &mut App, rest: &str) {
+pub(super) fn diff_cmd(app: &mut UiState, rest: &str) {
     let Some(store) = app.snapshots.as_ref() else {
         app.push_transcript(TranscriptItem::Error(
             "Snapshot store is unavailable for this folder.".to_string(),

@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 
 use crate::state::{ActiveGoal, QueuedPrompt};
 use crate::state::{
-    AgentStatus, App, ModelSelection, MouseSelection, PendingApproval, ScrollState, VimMode,
+    AgentStatus, ModelSelection, MouseSelection, PendingApproval, ScrollState, UiState, VimMode,
 };
 use crate::theme::{Palette, Theme};
 use harness_agent::agent::ExecutionMode;
@@ -18,7 +18,7 @@ use super::render;
 
 fn draw_checked(
     terminal: &mut Terminal<TestBackend>,
-    app: &mut App,
+    app: &mut UiState,
     palette: &Palette,
 ) -> Result<(), std::io::Error> {
     terminal.draw(|f| render(f, app, palette))?;
@@ -43,7 +43,7 @@ fn buffer_to_string(terminal: &Terminal<TestBackend>) -> String {
 
 fn draw_to_string(
     terminal: &mut Terminal<TestBackend>,
-    app: &mut App,
+    app: &mut UiState,
     palette: &Palette,
 ) -> String {
     match terminal.draw(|f| render(f, app, palette)) {
@@ -54,7 +54,7 @@ fn draw_to_string(
 
 #[test]
 fn topbar_shows_only_custom_title_and_vim_mode() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -94,7 +94,7 @@ fn topbar_shows_only_custom_title_and_vim_mode() {
 
 #[test]
 fn footer_is_compact_and_keeps_summary_with_shortcuts() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -147,7 +147,7 @@ fn footer_is_compact_and_keeps_summary_with_shortcuts() {
 
 #[test]
 fn input_meta_omits_character_and_token_estimates() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -167,7 +167,7 @@ fn input_meta_omits_character_and_token_estimates() {
 #[test]
 fn renders_idle_transcript_and_tool_output() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -209,7 +209,7 @@ fn renders_idle_transcript_and_tool_output() {
 #[test]
 fn renders_yolo_mode_footer_tag() {
     let mode = ExecutionMode::Yolo;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -230,7 +230,7 @@ fn renders_yolo_mode_footer_tag() {
 #[test]
 fn renders_plan_mode_header_and_input() {
     let mode = ExecutionMode::Plan;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -254,7 +254,7 @@ fn renders_plan_mode_header_and_input() {
 #[test]
 fn renders_approval_modal_when_pending() {
     let mode = ExecutionMode::Confirm;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -288,7 +288,7 @@ fn renders_approval_modal_when_pending() {
 #[test]
 fn renders_mlx_badge_and_live_streaming_output() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "mlx-community/Qwen2.5-Coder-7B".to_string(),
         "/tmp/test".to_string(),
         true,
@@ -316,7 +316,7 @@ fn renders_mlx_badge_and_live_streaming_output() {
 #[test]
 fn highlights_selected_transcript_cells_and_populates_visible_cells() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -346,7 +346,7 @@ fn highlights_selected_transcript_cells_and_populates_visible_cells() {
 #[test]
 fn auto_scroll_shows_end_of_word_wrapped_response() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -381,7 +381,7 @@ fn auto_scroll_shows_end_of_word_wrapped_response() {
 #[test]
 fn auto_scroll_shows_end_of_wide_unicode_wrapped_response() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -415,7 +415,7 @@ fn auto_scroll_shows_end_of_wide_unicode_wrapped_response() {
 #[test]
 fn manual_scroll_stays_pinned_when_new_items_arrive() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -461,7 +461,7 @@ fn manual_scroll_stays_pinned_when_new_items_arrive() {
 #[test]
 fn uses_only_terminal_theme_colors() {
     let mode = ExecutionMode::Confirm;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         true,
@@ -519,7 +519,7 @@ fn uses_only_terminal_theme_colors() {
 
 #[test]
 fn renders_typed_input_and_positions_cursor() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -547,7 +547,7 @@ fn renders_typed_input_and_positions_cursor() {
 
 #[test]
 fn renders_wrapped_long_input_around_cursor() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -575,7 +575,7 @@ fn renders_wrapped_long_input_around_cursor() {
 
 #[test]
 fn renders_non_ascii_input_without_clipping_or_panic() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -600,7 +600,7 @@ fn renders_non_ascii_input_without_clipping_or_panic() {
 
 #[test]
 fn status_is_hidden_when_idle_and_removed_from_header() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -621,7 +621,7 @@ fn status_is_hidden_when_idle_and_removed_from_header() {
 
 #[test]
 fn renders_thinking_status_in_conversation() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -644,7 +644,7 @@ fn renders_thinking_status_in_conversation() {
 
 #[test]
 fn renders_executing_status_in_conversation_with_utf8_preview() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -677,7 +677,7 @@ fn renders_executing_status_in_conversation_with_utf8_preview() {
 
 #[test]
 fn renders_awaiting_approval_status_in_conversation() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -700,7 +700,7 @@ fn renders_awaiting_approval_status_in_conversation() {
 
 #[test]
 fn collapses_and_expands_long_tool_output_and_reasoning() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -756,7 +756,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
 
 #[test]
 fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -809,7 +809,7 @@ fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
 
 #[test]
 fn renders_slash_command_autocomplete_popover() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -833,7 +833,7 @@ fn renders_slash_command_autocomplete_popover() {
 
 #[test]
 fn renders_explicit_multiline_input_and_positions_cursor() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -859,7 +859,7 @@ fn renders_explicit_multiline_input_and_positions_cursor() {
 
 #[test]
 fn transcript_cache_reuses_committed_and_streaming_renders() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -945,7 +945,7 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
 
 #[test]
 fn skips_visible_cells_snapshot_when_selection_inactive() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -982,7 +982,7 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
 
 #[test]
 fn viewport_slicing_renders_committed_and_long_streaming_across_scroll_positions() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1022,7 +1022,7 @@ fn viewport_slicing_renders_committed_and_long_streaming_across_scroll_positions
 
 #[test]
 fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1062,7 +1062,7 @@ fn renders_session_sidebar_and_context_aware_footer() {
     use harness_agent::session::SessionSummary;
     use std::path::PathBuf;
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1115,7 +1115,7 @@ fn renders_session_sidebar_and_context_aware_footer() {
 
 #[test]
 fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o-mini-2025".to_string(),
         "/Users/dev/very/long/workspace/project".to_string(),
         false,
@@ -1138,7 +1138,7 @@ fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
 
 #[test]
 fn renders_welcome_card_when_transcript_is_empty() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/project".to_string(),
         false,
@@ -1158,7 +1158,7 @@ fn renders_welcome_card_when_transcript_is_empty() {
 
 #[test]
 fn renders_multiline_line_indicator_and_vertical_cursor_navigation() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1188,7 +1188,7 @@ fn renders_multiline_line_indicator_and_vertical_cursor_navigation() {
 
 #[test]
 fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1240,7 +1240,7 @@ fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
 
 #[test]
 fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1293,7 +1293,7 @@ fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
 
 #[test]
 fn renders_model_selection_modal_with_active_marker_and_filtering() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "qwen3-coder".to_string(),
         "/tmp/test".to_string(),
         true,
@@ -1343,7 +1343,7 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
 
 #[test]
 fn renders_effort_selection_modal_with_preselected_active_level() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1368,7 +1368,7 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
 
 #[test]
 fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1399,7 +1399,7 @@ fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
 
 #[test]
 fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1465,7 +1465,7 @@ fn debug_command_appears_in_slash_autocomplete() {
 
 #[test]
 fn read_tool_command_renders_compact_shaded_band_with_line_range() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1523,7 +1523,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
 
 #[test]
 fn assistant_paragraphs_align_flush_left_without_leading_space() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1550,7 +1550,7 @@ fn assistant_paragraphs_align_flush_left_without_leading_space() {
 
 #[test]
 fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1584,7 +1584,7 @@ fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
 
 #[test]
 fn footer_and_model_picker_reflect_model_specific_context_windows() {
-    let mut small_mlx = App::new(
+    let mut small_mlx = UiState::new(
         "custom-local-model".to_string(),
         "/tmp/test".to_string(),
         true,
@@ -1625,7 +1625,7 @@ fn footer_and_model_picker_reflect_model_specific_context_windows() {
 
 #[test]
 fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1687,7 +1687,7 @@ fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
 fn headings_extend_full_width_for_dark_and_light_even_with_block_glyphs() {
     for theme in [Theme::Dark, Theme::Light] {
         let palette = crate::theme::palette_for(theme);
-        let mut app = App::new(
+        let mut app = UiState::new(
             "gpt-4o".to_string(),
             "/tmp/test".to_string(),
             false,
@@ -1730,7 +1730,7 @@ fn transcript_cache_invalidates_committed_and_streaming_on_icon_mode_change() {
         .iter()
         .any(|c| c.name == "/icons"));
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1758,7 +1758,7 @@ fn transcript_cache_invalidates_committed_and_streaming_on_icon_mode_change() {
 
 #[test]
 fn skill_detail_modal_renders_markdown_with_heading_bands() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1800,7 +1800,7 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
 
 #[test]
 fn transcript_row_map_attributes_visible_rows_to_tool_items() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1855,7 +1855,7 @@ fn renders_mention_autocomplete_popup() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src").join("main.rs"), "fn main() {}\n").unwrap();
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         dir.to_string_lossy().to_string(),
         false,
@@ -1881,7 +1881,7 @@ fn renders_mention_autocomplete_popup() {
 
 #[test]
 fn records_url_hits_for_rendered_transcript_rows() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1910,7 +1910,7 @@ fn records_url_hits_for_rendered_transcript_rows() {
 
 #[test]
 fn markdown_link_shows_url_and_records_hit() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1935,7 +1935,7 @@ fn markdown_link_shows_url_and_records_hit() {
 
 #[test]
 fn renders_help_overlay_with_keybindings() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1962,7 +1962,7 @@ fn renders_help_overlay_with_keybindings() {
 
 #[test]
 fn stacks_multiple_toasts_bottom_up() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -1994,7 +1994,7 @@ fn stacks_multiple_toasts_bottom_up() {
 
 #[test]
 fn highlights_fenced_code_in_input() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2018,7 +2018,7 @@ fn highlights_fenced_code_in_input() {
 
 #[test]
 fn streaming_status_shows_token_rate() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2045,7 +2045,7 @@ fn streaming_status_shows_token_rate() {
 
 #[test]
 fn narrow_terminal_shrinks_sidebar() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2105,9 +2105,9 @@ fn truncate_preview_uses_display_width_for_wide_chars() {
     assert!(preview.ends_with('…'));
 }
 
-fn approval_app() -> App {
+fn approval_app() -> UiState {
     let (tx, _rx) = oneshot::channel();
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2148,7 +2148,7 @@ fn renders_overlays_at_extreme_terminal_sizes_without_panic() {
             panic!("draw approval {w}x{h}");
         }
 
-        let mut app = App::new(
+        let mut app = UiState::new(
             "gpt-4o".to_string(),
             "/tmp/test".to_string(),
             false,
@@ -2164,7 +2164,7 @@ fn renders_overlays_at_extreme_terminal_sizes_without_panic() {
             panic!("draw help {w}x{h}");
         }
 
-        let mut app = App::new(
+        let mut app = UiState::new(
             "gpt-4o".to_string(),
             "/tmp/test".to_string(),
             false,
@@ -2200,7 +2200,7 @@ fn renders_overlays_at_extreme_terminal_sizes_without_panic() {
 
 #[test]
 fn renders_transcript_scrollbar_with_scrolled_history() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2237,7 +2237,7 @@ fn renders_transcript_scrollbar_with_scrolled_history() {
 fn renders_transcript_scrollbar_at_extreme_terminal_sizes_without_panic() {
     let sizes = [(1u16, 1u16), (3, 1), (10, 2), (80, 1), (1, 40)];
     for (w, h) in sizes {
-        let mut app = App::new(
+        let mut app = UiState::new(
             "gpt-4o".to_string(),
             "/tmp/test".to_string(),
             false,
@@ -2261,7 +2261,7 @@ fn renders_transcript_scrollbar_at_extreme_terminal_sizes_without_panic() {
 
 #[test]
 fn tasks_bar_hidden_when_empty_or_disabled_and_renders_when_populated() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2307,7 +2307,7 @@ fn tasks_bar_hidden_when_empty_or_disabled_and_renders_when_populated() {
 
 #[test]
 fn tasks_drawer_suppresses_on_short_terminal_and_preserves_transcript_wrap_width() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2357,7 +2357,7 @@ fn tasks_drawer_suppresses_on_short_terminal_and_preserves_transcript_wrap_width
 
 #[test]
 fn tasks_bar_truncates_narrow_utf8_titles_without_panic() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2388,7 +2388,7 @@ fn tasks_bar_truncates_narrow_utf8_titles_without_panic() {
 fn renders_attachment_chip_bar_and_multimodal_transcript_badges() {
     use harness_agent::image::{ImageAttachment, ImageFormat};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2496,7 +2496,7 @@ fn renders_mcp_selection_modal_list_and_detail() {
         McpSkipReason::Disabled,
     )];
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/project".to_string(),
         false,
@@ -2542,7 +2542,7 @@ fn renders_mcp_selection_modal_list_and_detail() {
 
 #[test]
 fn renders_colorized_mcp_list_transcript_item() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/project".to_string(),
         false,

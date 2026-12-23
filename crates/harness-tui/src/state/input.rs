@@ -1,6 +1,6 @@
-use super::App;
+use super::UiState;
 
-impl App {
+impl UiState {
     pub fn move_cursor_vertical(&mut self, delta: isize) -> bool {
         let width = self.last_input_width.max(1);
         let visual = crate::ui::compute_visual_input_lines(&self.input, width);

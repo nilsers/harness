@@ -9,7 +9,8 @@ use harness_agent::agent::AgentHandle;
 use harness_agent::session::Session;
 
 use crate::state::{
-    App, McpModalView, McpSelection, SkillModalView, SkillSelection, ToastLevel, UpgradeSelection,
+    McpModalView, McpSelection, SkillModalView, SkillSelection, ToastLevel, UiState,
+    UpgradeSelection,
 };
 
 use super::agent::load_selected_session;
@@ -167,7 +168,7 @@ pub(super) fn handle_session_picker_key(
     }
 }
 pub(super) async fn apply_session_picker_action(
-    app: &mut App,
+    app: &mut UiState,
     action: SessionPickerAction,
     agent: &AgentHandle,
     active_task: &Option<ActiveTask>,
@@ -197,7 +198,7 @@ pub(super) async fn apply_session_picker_action(
         SessionPickerAction::None => {}
     }
 }
-fn delete_selected_session(app: &mut App, session_id: &str, is_sidebar: bool) {
+fn delete_selected_session(app: &mut UiState, session_id: &str, is_sidebar: bool) {
     if session_id == app.session.id {
         app.show_toast("Cannot delete the active session", ToastLevel::Warning);
         return;

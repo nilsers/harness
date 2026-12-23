@@ -12,7 +12,7 @@ use harness_agent::tool::{ToolKind, ToolOutput, ToolRoute};
 use super::events::{handle_agent_event, is_complete_slash_command};
 use super::CopyTarget;
 use crate::state::QueuedPrompt;
-use crate::state::{App, MouseSelection, PendingApproval, ScrollState};
+use crate::state::{MouseSelection, PendingApproval, ScrollState, UiState};
 use harness_agent::session::TranscriptItem;
 
 fn test_config() -> Config {
@@ -27,7 +27,7 @@ pub(crate) use crate::test_support::MockLlmClient;
 #[test]
 fn extracts_last_assistant_tool_and_full_transcript() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -71,7 +71,7 @@ fn extracts_last_assistant_tool_and_full_transcript() {
 #[test]
 fn extracts_single_and_multiline_mouse_selection() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -100,7 +100,7 @@ fn extracts_single_and_multiline_mouse_selection() {
 #[test]
 fn manual_scroll_is_preserved_across_agent_events() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -162,7 +162,7 @@ fn manual_scroll_is_preserved_across_agent_events() {
 #[test]
 fn scroll_up_when_nothing_to_scroll_keeps_follow_bottom() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -178,7 +178,7 @@ fn scroll_up_when_nothing_to_scroll_keeps_follow_bottom() {
 #[test]
 fn toggling_plan_mode_from_auto_enters_plan() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -199,7 +199,7 @@ fn toggling_plan_mode_from_auto_enters_plan() {
 #[test]
 fn toggling_plan_mode_from_confirm_enters_plan_and_restores() {
     let mode = ExecutionMode::Confirm;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -219,7 +219,7 @@ fn toggling_plan_mode_from_confirm_enters_plan_and_restores() {
 #[test]
 fn toggle_auto_approve_from_plan_exits_to_auto() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -236,7 +236,7 @@ fn toggle_auto_approve_from_plan_exits_to_auto() {
 #[test]
 fn toggle_auto_approve_from_plan_then_confirm_exits_to_confirm() {
     let mode = ExecutionMode::Confirm;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -253,7 +253,7 @@ fn toggle_auto_approve_from_plan_then_confirm_exits_to_confirm() {
 
 #[test]
 fn extracts_last_code_block_and_strips_selection_gutters() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -282,7 +282,7 @@ fn extracts_last_code_block_and_strips_selection_gutters() {
 
 #[test]
 fn readline_editing_and_paste_normalization_work_on_utf8() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -310,7 +310,7 @@ fn readline_editing_and_paste_normalization_work_on_utf8() {
 
 #[test]
 fn compaction_and_reasoning_events_populate_transcript_and_unread_flag() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -382,7 +382,7 @@ fn complete_slash_command_detection_routes_args_aliases_and_unknown() {
 
 #[test]
 fn toggle_auto_approve_never_enters_yolo() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -403,7 +403,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::oneshot;
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -460,7 +460,7 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
     use super::AgentStatus;
 
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -530,7 +530,7 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
 async fn plain_editing_reducer_preserves_utf8_input() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -634,7 +634,7 @@ fn expands_relative_and_home_paths_against_workdir() {
 
 #[test]
 fn resolves_and_copies_path_for_tool_result_cell() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp/project".to_string(),
         false,
@@ -667,7 +667,7 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
     use crate::state::PendingMcpAuth;
     use tokio::sync::{mpsc, oneshot};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp/project".to_string(),
         false,
@@ -730,7 +730,7 @@ async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
     use super::VimMode as PubVimMode;
     use crate::state::VimMode;
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -811,7 +811,7 @@ async fn vim_normal_j_k_scroll_transcript() {
 
     use crate::state::VimMode;
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -932,7 +932,7 @@ fn resume_hint_silent_without_conversation() {
 async fn cmd_c_copies_mouse_selection() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -973,7 +973,7 @@ async fn cmd_c_copies_mouse_selection() {
 async fn double_esc_cancels_running_turn() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -1049,7 +1049,7 @@ async fn double_esc_cancels_running_turn() {
 async fn stale_first_esc_does_not_cancel() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -1091,7 +1091,7 @@ async fn stale_first_esc_does_not_cancel() {
 async fn single_esc_while_idle_pops_queued_message_without_cancel() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -1239,7 +1239,7 @@ fn code_status_action_reports_tree_sitter_and_scip_state() {
 #[test]
 fn auto_index_policy_disabled_never_runs() {
     let dir = temp_test_dir("auto_idx_off");
-    let app = App::new(
+    let app = UiState::new(
         "m".to_string(),
         dir.display().to_string(),
         false,
@@ -1280,7 +1280,7 @@ fn auto_index_policy_detects_manifest_fingerprint_changes() {
     .unwrap_or_else(|err| panic!("write index: {err}"));
     let manifest_path = harness_agent::code::scip::manifest::manifest_path(&cache_dir);
 
-    let app = App::new(
+    let app = UiState::new(
         "m".to_string(),
         dir.display().to_string(),
         false,
@@ -1358,7 +1358,7 @@ fn code_auto_toggle_persists_preference() {
     let dir = temp_test_dir("code_auto");
     let store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.display().to_string(),
         false,
@@ -1394,7 +1394,7 @@ fn code_auto_toggle_persists_preference() {
 
 #[test]
 fn code_index_finished_events_clear_guard_and_toast() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -1451,7 +1451,7 @@ fn theme_cmd_auto_clears_saved_pref_and_selects_tinted_theme() {
     let dir = temp_test_dir("theme_auto");
     let store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.display().to_string(),
         false,
@@ -1487,7 +1487,7 @@ fn theme_cmd_auto_clears_saved_pref_and_selects_tinted_theme() {
 #[test]
 fn job_finished_updates_badge_without_transcript_line() {
     let mode = ExecutionMode::Auto;
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -1526,7 +1526,7 @@ fn job_finished_updates_badge_without_transcript_line() {
 }
 
 type BangSetup = (
-    App,
+    UiState,
     AgentHandle,
     tokio::sync::mpsc::UnboundedSender<AgentEvent>,
     tokio::sync::mpsc::UnboundedReceiver<AgentEvent>,
@@ -1537,7 +1537,7 @@ fn bang_test_setup(mode: ExecutionMode) -> BangSetup {
     let client = Arc::new(MockLlmClient);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, mode), tx.clone());
-    let app = App::new(
+    let app = UiState::new(
         "m".to_string(),
         "/tmp".to_string(),
         false,
@@ -1547,7 +1547,7 @@ fn bang_test_setup(mode: ExecutionMode) -> BangSetup {
     (app, agent, tx, rx)
 }
 
-fn type_enter(app: &mut App, text: &str) {
+fn type_enter(app: &mut UiState, text: &str) {
     for ch in text.chars() {
         app.insert_char(ch);
     }
@@ -1557,7 +1557,7 @@ fn type_enter(app: &mut App, text: &str) {
 async fn effort_selection_survives_model_switches_and_persists_per_model() {
     let dir = temp_test_dir("effort_models");
     let store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         dir.display().to_string(),
         false,
@@ -1829,7 +1829,7 @@ async fn skills_command_push_resets_history_index() {
         Err(e) => panic!("write SKILL.md: {e}"),
     }
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         tmp.to_string_lossy().to_string(),
         false,
@@ -1867,7 +1867,7 @@ async fn form_elicitation_enter_submits_typed_json() {
 
     use harness_agent::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         "/tmp/project".to_string(),
         false,
@@ -1926,7 +1926,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
     use ratatui::Terminal;
     use tokio::sync::mpsc;
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/project".to_string(),
         false,
@@ -2007,7 +2007,7 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     let task_store = harness_agent::tasks::TaskStore::in_dir(dir.join("tasks"));
     let prefs_store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         dir.display().to_string(),
         false,
@@ -2110,7 +2110,7 @@ async fn image_slash_commands_backspace_and_dropped_paste_work() {
     ];
     std::fs::write(&img_path, png_1x1).unwrap_or_else(|e| panic!("write png: {e}"));
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "m".to_string(),
         dir.to_string_lossy().into_owned(),
         false,
@@ -2168,7 +2168,7 @@ async fn image_slash_commands_backspace_and_dropped_paste_work() {
 
 #[test]
 fn renders_code_index_finished_toast_cleanly() {
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/test".to_string(),
         false,
@@ -2216,7 +2216,7 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc;
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/project".to_string(),
         false,
@@ -2375,7 +2375,7 @@ fn copy_to_clipboard_uses_osc52_for_remote_and_fallback() {
 async fn mouse_slash_command_toggles_capture_and_clears_selection() {
     use tokio::sync::mpsc;
 
-    let mut app = App::new(
+    let mut app = UiState::new(
         "gpt-4o".to_string(),
         "/tmp/project".to_string(),
         false,

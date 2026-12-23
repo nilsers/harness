@@ -16,11 +16,11 @@ use super::git::detect_git_branch;
 use super::gutter::strip_transcript_gutter;
 use super::selection::SessionSelection;
 use super::{
-    AgentStatus, App, ExpansionOverride, MouseSelection, ScrollState, SearchState, Toast,
-    ToastLevel, TranscriptCache,
+    AgentStatus, ExpansionOverride, MouseSelection, ScrollState, SearchState, Toast, ToastLevel,
+    TranscriptCache, UiState,
 };
 
-impl App {
+impl UiState {
     pub fn new(
         model: String,
         workdir_display: String,
