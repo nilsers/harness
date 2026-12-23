@@ -28,7 +28,17 @@ fn yolo_overrides_confirm() {
 
 #[test]
 fn mlx_flag_sets_local_defaults_and_allows_auto_detect() {
+    let previous_base_url = std::env::var_os("OPENAI_BASE_URL");
+    let previous_model = std::env::var_os("OPENAI_MODEL");
+    std::env::remove_var("OPENAI_BASE_URL");
+    std::env::remove_var("OPENAI_MODEL");
     let cfg = Config::parse_from(["harness", "--mlx"]);
+    if let Some(value) = previous_base_url {
+        std::env::set_var("OPENAI_BASE_URL", value);
+    }
+    if let Some(value) = previous_model {
+        std::env::set_var("OPENAI_MODEL", value);
+    }
     assert!(cfg.mlx);
     assert_eq!(cfg.resolved_base_url(), DEFAULT_MLX_BASE_URL);
     assert_eq!(cfg.explicit_model(), None);

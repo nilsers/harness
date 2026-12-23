@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Move the executable entry point into the `harness` crate and verify its real CLI help output [#7bb23ac] (`cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
 - Move MCP transport into `harness-mcp` and verify code-server discovery through `McpManager` [#2e6b437] [#3ff3dc8] (`harness-mcp` tests, `code_server::manager_discovers_and_calls_code_server`, `./scripts/check.sh` all stages passed)
 
+
 ### Added
 
 - Add the v3 workspace crates and verify `rmcp` stdio, Streamable HTTP, and OAuth PKCE integration [#407b318] (`spike_tests`, `./scripts/check.sh` all stages passed)
