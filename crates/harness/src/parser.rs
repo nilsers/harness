@@ -252,16 +252,6 @@ pub struct Config {
     #[arg(long, global = true, help_heading = "Execution & Safety")]
     pub workdir: Option<PathBuf>,
 
-    /// Disable code intelligence prompt guidance (`# Code Navigation`)
-    #[arg(
-        long,
-        global = true,
-        env = "HARNESS_NO_CODE_INTEL",
-        default_value_t = false,
-        help_heading = "Execution & Safety"
-    )]
-    pub no_code_intel: bool,
-
     /// Disable the durable Markdown-backed `tasks` tool and TUI task bar/drawer
     #[arg(
         long,
@@ -275,26 +265,6 @@ pub struct Config {
     /// Default per-tool execution timeout in seconds
     #[arg(long, default_value_t = 30, help_heading = "Execution & Safety")]
     pub timeout: u64,
-
-    /// Enable opt-in background SCIP auto-indexing in the TUI
-    #[arg(
-        long,
-        global = true,
-        env = "HARNESS_SCIP_AUTO",
-        default_value_t = false,
-        help_heading = "Execution & Safety"
-    )]
-    pub scip_auto: bool,
-
-    /// Re-check SCIP index freshness every N seconds in the TUI; 0 disables periodic checks
-    #[arg(
-        long,
-        global = true,
-        env = "HARNESS_SCIP_AUTO_INTERVAL",
-        default_value_t = 0,
-        help_heading = "Execution & Safety"
-    )]
-    pub scip_auto_interval: u64,
 
     /// Maximum tool rounds per turn; 0 means unlimited (defaults to 1000)
     #[arg(long, help_heading = "Execution & Safety")]
@@ -525,11 +495,8 @@ impl Default for Config {
             images: Vec::new(),
             reasoning_effort: None,
             workdir: None,
-            no_code_intel: false,
             no_tasks: false,
             timeout: 30,
-            scip_auto: false,
-            scip_auto_interval: 0,
             max_turns: None,
             max_goal_iterations: 30,
             max_output_bytes: None,
@@ -628,8 +595,6 @@ impl Config {
             &self.resolved_workdir(),
             self.agents_md,
             self.global_agents_md.as_deref(),
-            self.no_code_intel,
-            None,
         )
     }
 }
@@ -644,11 +609,8 @@ impl From<Config> for harness_agent::config::Config {
             images: config.images,
             reasoning_effort: config.reasoning_effort.map(Into::into),
             workdir: config.workdir,
-            no_code_intel: config.no_code_intel,
             no_tasks: config.no_tasks,
             timeout: config.timeout,
-            scip_auto: config.scip_auto,
-            scip_auto_interval: config.scip_auto_interval,
             max_turns: config.max_turns,
             max_goal_iterations: config.max_goal_iterations,
             max_output_bytes: config.max_output_bytes,
@@ -786,7 +748,6 @@ mod tests {
         )
         .unwrap();
         let cfg = Config {
-            scip_auto: false,
             command: None,
             mlx: false,
             mcp_config: None,
@@ -799,7 +760,6 @@ mod tests {
             images: Vec::new(),
             reasoning_effort: None,
             workdir: Some(tmpdir.clone()),
-            no_code_intel: false,
             no_tasks: false,
             timeout: 30,
             max_turns: None,
@@ -830,7 +790,6 @@ mod tests {
             debug_log: None,
             no_update_check: false,
             no_mouse: false,
-            scip_auto_interval: 0,
         };
         let prompt = cfg.resolved_system_prompt();
         assert!(!prompt.contains("# Rules"));

@@ -52,7 +52,6 @@ pub(super) struct AgentHostHandler {
 
 pub(super) struct HostHandlerInit {
     pub(super) workdir: PathBuf,
-    pub(super) explicit_scip_index: Option<PathBuf>,
     pub(super) mcp: Arc<McpManager>,
     pub(super) skills: Arc<SkillRegistry>,
     pub(super) mode_tx: watch::Sender<ExecutionMode>,
@@ -66,11 +65,7 @@ pub(super) struct HostHandlerInit {
 
 impl AgentHostHandler {
     pub(super) fn new(init: HostHandlerInit) -> Self {
-        let code = Arc::new(CodeWorkspace::with_options(
-            init.workdir.clone(),
-            crate::code::model::CodeBackend::Auto,
-            init.explicit_scip_index,
-        ));
+        let code = Arc::new(CodeWorkspace::new(init.workdir.clone()));
         Self {
             workdir: init.workdir,
             code,

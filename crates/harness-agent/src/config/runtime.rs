@@ -14,11 +14,8 @@ pub struct Config {
     pub images: Vec<PathBuf>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub workdir: Option<PathBuf>,
-    pub no_code_intel: bool,
     pub no_tasks: bool,
     pub timeout: u64,
-    pub scip_auto: bool,
-    pub scip_auto_interval: u64,
     pub max_turns: Option<usize>,
     pub max_goal_iterations: usize,
     pub max_output_bytes: Option<usize>,
@@ -63,11 +60,8 @@ impl Default for Config {
             images: Vec::new(),
             reasoning_effort: None,
             workdir: None,
-            no_code_intel: false,
             no_tasks: false,
             timeout: 30,
-            scip_auto: false,
-            scip_auto_interval: 0,
             max_turns: None,
             max_goal_iterations: 30,
             max_output_bytes: None,
@@ -166,8 +160,6 @@ impl Config {
             &self.resolved_workdir(),
             self.agents_md,
             self.global_agents_md.as_deref(),
-            self.no_code_intel,
-            None,
         )
     }
 }

@@ -87,7 +87,6 @@ pub struct Agent<C: LlmClient> {
     pub(super) mcp: Arc<McpManager>,
     pub(super) eager_mcp: bool,
     pub(super) consolidate_tools: bool,
-    pub(super) explicit_scip_index: Option<PathBuf>,
     host_tasks_sync: Arc<tokio::sync::Mutex<HostTaskSync>>,
     host_active_events: Arc<RwLock<Option<mpsc::UnboundedSender<AgentEvent>>>>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
@@ -196,9 +195,6 @@ impl<C: LlmClient> Agent<C> {
             mcp: Arc::new(McpManager::empty()),
             eager_mcp: config.eager_mcp,
             consolidate_tools: config.consolidate_tools,
-            explicit_scip_index: std::env::var_os("HARNESS_SCIP_INDEX")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
             host_tasks_sync,
             host_active_events,
             current_tool_definitions,
@@ -218,7 +214,6 @@ impl<C: LlmClient> Agent<C> {
     fn refresh_python_host_bridge(&mut self) {
         let handler = Arc::new(AgentHostHandler::new(HostHandlerInit {
             workdir: self.workdir.clone(),
-            explicit_scip_index: self.explicit_scip_index.clone(),
             mcp: Arc::clone(&self.mcp),
             skills: Arc::clone(&self.skills),
             mode_tx: self.mode_tx.clone(),
