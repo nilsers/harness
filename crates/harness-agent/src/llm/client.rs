@@ -7,8 +7,8 @@ use std::sync::RwLock;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-use crate::config::ReasoningEffort;
 use crate::debug_log;
+use harness_providers::ReasoningEffort;
 
 use super::sse::SseAccumulator;
 use super::types::{

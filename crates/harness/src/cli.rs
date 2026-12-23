@@ -323,7 +323,7 @@ pub async fn run_code_subcommand(
             Err(err) => Err(format!("{err:#}")),
         },
         CodeCommands::Show { target, max_lines } => {
-            let parsed = match harness_agent::config::parse_show_target(target) {
+            let parsed = match harness_agent::code::targets::parse_show_target(target) {
                 Some(parsed) => parsed,
                 None => {
                     return {
@@ -335,10 +335,10 @@ pub async fn run_code_subcommand(
                 }
             };
             let selector = match parsed.1 {
-                harness_agent::config::CodeShowTarget::Line(line) => {
+                harness_agent::code::targets::CodeShowTarget::Line(line) => {
                     harness_agent::code::model::ShowSelector::Line(line)
                 }
-                harness_agent::config::CodeShowTarget::Symbol(symbol) => {
+                harness_agent::code::targets::CodeShowTarget::Symbol(symbol) => {
                     harness_agent::code::model::ShowSelector::Symbol(symbol)
                 }
             };
@@ -358,10 +358,12 @@ pub async fn run_code_subcommand(
             Err(err) => Err(format!("{err:#}")),
         },
         CodeCommands::Def { target } => {
-            let target = match harness_agent::config::parse_locate_target(target) {
-                Some(harness_agent::config::CodeLocateTarget::Location { path, line, col }) => {
-                    harness_agent::code::model::DefTarget::Location { path, line, col }
-                }
+            let target = match harness_agent::code::targets::parse_locate_target(target) {
+                Some(harness_agent::code::targets::CodeLocateTarget::Location {
+                    path,
+                    line,
+                    col,
+                }) => harness_agent::code::model::DefTarget::Location { path, line, col },
                 Some(_) => harness_agent::code::model::DefTarget::Symbol(target.to_string()),
                 None => harness_agent::code::model::DefTarget::Symbol(target.to_string()),
             };

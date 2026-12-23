@@ -13,6 +13,7 @@ pub mod files;
 pub mod format;
 pub mod model;
 pub mod scip;
+pub mod targets;
 pub mod treesitter;
 
 #[cfg(test)]

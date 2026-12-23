@@ -7,8 +7,10 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 use crate::code::model::{DefTarget, RefRoleFilter, ShowSelector};
+use crate::code::targets::{
+    parse_locate_target, parse_show_target, CodeLocateTarget, CodeShowTarget,
+};
 use crate::code::CodeWorkspace;
-use crate::config::{parse_locate_target, parse_show_target, CodeLocateTarget, CodeShowTarget};
 use crate::debug_log;
 use crate::hooks::{HookEvent, HookRegistry};
 use crate::mcp::types::ElicitExchange;

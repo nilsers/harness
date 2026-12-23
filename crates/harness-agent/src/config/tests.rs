@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::code::targets::{
+    parse_locate_target, parse_show_target, CodeLocateTarget, CodeShowTarget,
+};
 use crate::config::cli::*;
 use clap::Parser;
 use std::path::PathBuf;

@@ -325,7 +325,7 @@ pub async fn run_code_subcommand(
             Err(err) => Err(format!("{err:#}")),
         },
         CodeCommands::Show { target, max_lines } => {
-            let parsed = match crate::config::parse_show_target(target) {
+            let parsed = match crate::code::targets::parse_show_target(target) {
                 Some(parsed) => parsed,
                 None => {
                     return {
@@ -337,10 +337,10 @@ pub async fn run_code_subcommand(
                 }
             };
             let selector = match parsed.1 {
-                crate::config::CodeShowTarget::Line(line) => {
+                crate::code::targets::CodeShowTarget::Line(line) => {
                     crate::code::model::ShowSelector::Line(line)
                 }
-                crate::config::CodeShowTarget::Symbol(symbol) => {
+                crate::code::targets::CodeShowTarget::Symbol(symbol) => {
                     crate::code::model::ShowSelector::Symbol(symbol)
                 }
             };
@@ -360,8 +360,8 @@ pub async fn run_code_subcommand(
             Err(err) => Err(format!("{err:#}")),
         },
         CodeCommands::Def { target } => {
-            let target = match crate::config::parse_locate_target(target) {
-                Some(crate::config::CodeLocateTarget::Location { path, line, col }) => {
+            let target = match crate::code::targets::parse_locate_target(target) {
+                Some(crate::code::targets::CodeLocateTarget::Location { path, line, col }) => {
                     crate::code::model::DefTarget::Location { path, line, col }
                 }
                 Some(_) => crate::code::model::DefTarget::Symbol(target.to_string()),

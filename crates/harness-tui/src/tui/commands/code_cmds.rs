@@ -65,11 +65,11 @@ index | auto [on|off]"
 fn show_selector(
     target: &str,
 ) -> Result<(String, harness_agent::code::model::ShowSelector), String> {
-    match harness_agent::config::parse_show_target(target) {
-        Some((path, harness_agent::config::CodeShowTarget::Line(line))) => {
+    match harness_agent::code::targets::parse_show_target(target) {
+        Some((path, harness_agent::code::targets::CodeShowTarget::Line(line))) => {
             Ok((path, harness_agent::code::model::ShowSelector::Line(line)))
         }
-        Some((path, harness_agent::config::CodeShowTarget::Symbol(symbol))) => Ok((
+        Some((path, harness_agent::code::targets::CodeShowTarget::Symbol(symbol))) => Ok((
             path,
             harness_agent::code::model::ShowSelector::Symbol(symbol),
         )),
@@ -81,8 +81,8 @@ fn show_selector(
 
 /// Build the `def` target for `/code def`.
 fn def_target(target: &str) -> harness_agent::code::model::DefTarget {
-    match harness_agent::config::parse_locate_target(target) {
-        Some(harness_agent::config::CodeLocateTarget::Location { path, line, col }) => {
+    match harness_agent::code::targets::parse_locate_target(target) {
+        Some(harness_agent::code::targets::CodeLocateTarget::Location { path, line, col }) => {
             harness_agent::code::model::DefTarget::Location { path, line, col }
         }
         _ => harness_agent::code::model::DefTarget::Symbol(target.to_string()),
