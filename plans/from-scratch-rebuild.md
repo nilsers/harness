@@ -1,6 +1,6 @@
 # Plan: From-Scratch Rebuild of harness (v3)
 
-Status: In progress. Session projection and JSONL persistence are complete; provider, MCP, frontend, and release phases remain.
+Status: In progress. Core runtime, provider, MCP, and incremental frontend milestones are complete; final frontend, cleanup, real-endpoint, and release checks remain.
 Authoring basis: review of the working tree at `v2.3.0` (72,357 lines of Rust:
 `harness-agent` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
 v2.0 redesign commit `5ed4559`, and `plans/first-principles-redesign.md`.
@@ -587,9 +587,9 @@ headless and TUI both drive the same actor; `./scripts/check.sh` green.
 
 Tasks:
 
-1. Delete `crates/harness-agent` entirely (it should already be empty of
-   production code after Phases 1-6; delete the crate and its workspace
-   entry).
+1. Keep `crates/harness-agent` as the domain runtime crate defined in 2.1.
+   The earlier instruction to delete it contradicts that architecture and is
+   withdrawn; do not delete the active agent, session, tool, or policy code.
 2. Audit for dead code: `rg 'allow\(dead_code\)'` must find nothing;
    `cargo clippy --all-targets -- -D warnings` clean.
 3. Re-run the full feature checklist in section 4 against a real
@@ -811,6 +811,11 @@ Preserve, in this order of priority:
 
 (Append dated entries here when a phase's assumptions change. Do not edit
 the target architecture silently.)
+
+- 2026-12-24, architecture correction: Phase 2.1 explicitly retains
+  `harness-agent` as the domain runtime crate. Phase 7's instruction to delete
+  that crate was contradictory and has been withdrawn. Release requires the
+  corrected six-crate workspace, not deletion of the active runtime.
 
 
 - 2026-12-24, provider milestones: moved shared message, image, usage, and reasoning types into `harness-providers`; added typed message roles and a shared provider contract. Added canonical HTTP event streams. Agent and provider suites plus the full workspace gate passed. A turn-loop event-collection experiment was reverted because it broke actor `Send` bounds; the existing turn loop remains unchanged.
