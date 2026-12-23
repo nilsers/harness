@@ -812,6 +812,17 @@ Preserve, in this order of priority:
 (Append dated entries here when a phase's assumptions change. Do not edit
 the target architecture silently.)
 
+- 2026-12-24, frontend boundary correction: the literal target
+  `reduce(state: UiState, event: UiEvent) -> (UiState, Vec<Effect>)` is not
+  representable while `UiState` owns `AgentHandle`, MCP managers, and
+  one-shot approval/elicitation reply senders. Moving those handles into a
+  separate actor context would be a second state migration, not a small
+  frontend refactor. The implemented boundary is a pure `reduce_key(&UiState,
+  KeyEvent, busy) -> KeyEffect` classifier followed by explicit effect
+  application in the async event loop. Rendering is read-only; cache/layout
+  outputs are prepared and applied outside `Terminal::draw`. Test helpers
+  remain behind `#[cfg(test)]`; production `state -> tui` coupling is removed.
+
 - 2026-12-24, architecture correction: Phase 2.1 explicitly retains
   `harness-agent` as the domain runtime crate. Phase 7's instruction to delete
   that crate was contradictory and has been withdrawn. Release requires the
