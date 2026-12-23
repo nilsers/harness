@@ -849,40 +849,6 @@ class CodeResult:
         return "\n".join(lines)
 
 
-_CODE_SUBCOMMAND_CACHE = None
-
-
-def _has_code_subcommand(exe):
-    """True when `exe code` is a known subcommand (result cached)."""
-    global _CODE_SUBCOMMAND_CACHE
-    if _CODE_SUBCOMMAND_CACHE is None:
-        try:
-            proc = subprocess.run(
-                [exe, "code", "--help"],
-                capture_output=True,
-                timeout=10,
-            )
-            _CODE_SUBCOMMAND_CACHE = proc.returncode == 0
-        except Exception:
-            _CODE_SUBCOMMAND_CACHE = False
-    return _CODE_SUBCOMMAND_CACHE
-
-
-def _harness_exe():
-    """Resolve the harness binary: HARNESS_EXE env when valid, then PATH."""
-    exe = os.environ.get("HARNESS_EXE", "")
-    if exe and os.path.isfile(exe) and os.access(exe, os.X_OK) and _has_code_subcommand(exe):
-        return exe
-    import shutil
-
-    found = shutil.which("harness")
-    return found or "harness"
-
-
-def _ipc_available() -> bool:
-    return bool(os.environ.get("HARNESS_IPC_SOCKET") and os.environ.get("HARNESS_IPC_TOKEN"))
-
-
 def _ipc_call(method: str, params: Optional[dict] = None, timeout: float = 60.0) -> Any:
     sock_path = os.environ.get("HARNESS_IPC_SOCKET", "")
     token = os.environ.get("HARNESS_IPC_TOKEN", "")
@@ -915,7 +881,7 @@ def _ipc_call(method: str, params: Optional[dict] = None, timeout: float = 60.0)
 
 
 class _CodeNamespace:
-    """`h.code` facade over host IPC (or `harness code` CLI fallback)."""
+    """`h.code` facade over the host IPC code workspace."""
 
     def _run_ipc(self, action: str, method: str, params: dict, timeout: int = 60) -> CodeResult:
         try:
@@ -940,107 +906,38 @@ class _CodeNamespace:
                 stderr=str(exc),
             )
 
-    def _run(self, action: str, args: list[str], timeout: int = 60) -> CodeResult:
-        if _ipc_available():
-            params: dict[str, Any] = {}
-            sub = args[0] if args else action
-            if sub == "map":
-                for i, a in enumerate(args[1:], start=1):
-                    if a == "--limit" and i + 1 < len(args):
-                        params["limit"] = int(args[i + 1])
-                    elif not a.startswith("--") and "path" not in params and args[i - 1] != "--limit":
-                        params["path"] = a
-            elif sub == "outline":
-                params["file"] = args[1] if len(args) > 1 else ""
-                if "--limit" in args:
-                    idx = args.index("--limit")
-                    params["limit"] = int(args[idx + 1])
-            elif sub == "show":
-                params["target"] = args[1] if len(args) > 1 else ""
-                if "--max-lines" in args:
-                    idx = args.index("--max-lines")
-                    params["max_lines"] = int(args[idx + 1])
-            elif sub == "search":
-                params["query"] = args[1] if len(args) > 1 else ""
-                if "--limit" in args:
-                    idx = args.index("--limit")
-                    params["limit"] = int(args[idx + 1])
-            elif sub == "def":
-                params["target"] = args[1] if len(args) > 1 else ""
-            elif sub == "refs":
-                params["target"] = args[1] if len(args) > 1 else ""
-                if "--role" in args:
-                    params["role"] = args[args.index("--role") + 1]
-                if "--limit" in args:
-                    params["limit"] = int(args[args.index("--limit") + 1])
-            elif sub == "impls":
-                params["target"] = args[1] if len(args) > 1 else ""
-                if "--limit" in args:
-                    params["limit"] = int(args[args.index("--limit") + 1])
-            elif sub == "check":
-                params["files"] = [a for a in args[1:] if not a.startswith("--")]
-            elif sub == "index":
-                params["list_indexers"] = "--list-indexers" in args
-                params["incremental"] = "--incremental" in args
-                if "--indexer" in args:
-                    params["indexer"] = args[args.index("--indexer") + 1]
-                params["timeout_secs"] = timeout
-            return self._run_ipc(action, f"code.{sub}", params, timeout=timeout)
-
-        argv = [_harness_exe(), "code", "--json", *args]
-        command = " ".join(shlex.quote(a) for a in argv)
-        exit_code, timed_out, _duration, stdout, stderr = _run_subprocess(argv, timeout)
-        data: dict = {}
-        if exit_code == 0 and stdout.strip():
-            try:
-                parsed = json.loads(stdout)
-                if isinstance(parsed, dict):
-                    data = parsed
-            except (ValueError, TypeError):
-                data = {"raw": stdout[:4000]}
-        return CodeResult(
-            action=action,
-            ok=(exit_code == 0 and not timed_out),
-            data=data,
-            command=command,
-            exit_code=exit_code,
-            timed_out=timed_out,
-            stderr=stderr,
-        )
-
     def status(self, timeout: int = 30) -> CodeResult:
         """Backend availability: Tree-sitter languages, SCIP index, indexers."""
-        return self._run("status", ["status"], timeout=timeout)
+        return self._run_ipc("status", "code.status", {}, timeout=timeout)
 
     def map(self, path: Optional[str] = None, limit: int = 80, timeout: int = 60) -> CodeResult:
         """Ranked repo map of definitions."""
-        args = ["map"]
+        params = {"limit": max(1, int(limit))}
         if path:
-            args.append(path)
-        args.extend(["--limit", str(max(1, int(limit)))])
-        return self._run("map", args, timeout=timeout)
+            params["path"] = path
+        return self._run_ipc("map", "code.map", params, timeout=timeout)
 
     def outline(self, file: str, limit: int = 200, timeout: int = 60) -> CodeResult:
         """One file's definitions with line spans."""
-        return self._run(
-            "outline", ["outline", file, "--limit", str(max(1, int(limit)))], timeout=timeout
+        return self._run_ipc(
+            "outline", "code.outline", {"file": file, "limit": max(1, int(limit))}, timeout=timeout
         )
 
     def show(self, target: str, max_lines: int = 120, timeout: int = 60) -> CodeResult:
         """Exact AST slice for `file:symbol` or `file:line`."""
-        return self._run(
-            "show", ["show", target, "--max-lines", str(max(1, int(max_lines)))], timeout=timeout
+        return self._run_ipc(
+            "show", "code.show", {"target": target, "max_lines": max(1, int(max_lines))}, timeout=timeout
         )
 
     def search(self, query: str, limit: int = 30, timeout: int = 60) -> CodeResult:
         """Ranked definition search across the workspace."""
-        return self._run(
-            "search", ["search", query, "--limit", str(max(1, int(limit)))], timeout=timeout
+        return self._run_ipc(
+            "search", "code.search", {"query": query, "limit": max(1, int(limit))}, timeout=timeout
         )
 
     def definition(self, target: str, timeout: int = 60) -> CodeResult:
         """Resolve `file:line[:col]` or a symbol name to definitions."""
-        return self._run("definition", ["def", target], timeout=timeout)
+        return self._run_ipc("definition", "code.def", {"target": target}, timeout=timeout)
 
     def references(
         self,
@@ -1050,28 +947,25 @@ class _CodeNamespace:
         timeout: int = 60,
     ) -> CodeResult:
         """Cross-file references; role is def, read, write, or import."""
-        return self._run(
+        return self._run_ipc(
             "references",
-            ["refs", target, "--role", role, "--limit", str(max(1, int(limit)))],
+            "code.refs",
+            {"target": target, "role": role, "limit": max(1, int(limit))},
             timeout=timeout,
         )
 
     def implementations(self, target: str, limit: int = 50, timeout: int = 60) -> CodeResult:
         """Bidirectional structural impl/inheritance lookup."""
-        return self._run(
-            "implementations",
-            ["impls", target, "--limit", str(max(1, int(limit)))],
-            timeout=timeout,
+        return self._run_ipc(
+            "implementations", "code.impls", {"target": target, "limit": max(1, int(limit))}, timeout=timeout
         )
 
     def check(
         self, files: Optional[Union[Iterable[str], str]] = None, timeout: int = 60
     ) -> CodeResult:
         """Syntax diagnostics for files (all workspace files when omitted)."""
-        args = ["check"]
-        if files is not None:
-            args.extend(_normalize_args(files))
-        return self._run("check", args, timeout=timeout)
+        params = {"files": [] if files is None else _normalize_args(files)}
+        return self._run_ipc("check", "code.check", params, timeout=timeout)
 
     def index(
         self,
@@ -1080,19 +974,15 @@ class _CodeNamespace:
         list_indexers: bool = False,
         incremental: bool = False,
     ) -> CodeResult:
-        """Run detected SCIP indexers and cache the produced index.
-
-        With incremental=True, skip indexers whose recorded sources are
-        still fresh per the manifest.
-        """
-        args = ["index"]
-        if list_indexers:
-            args.append("--list-indexers")
+        """Run detected SCIP indexers and cache the produced index."""
+        params = {
+            "list_indexers": list_indexers,
+            "incremental": incremental,
+            "timeout_secs": timeout,
+        }
         if indexer:
-            args.extend(["--indexer", indexer])
-        if incremental:
-            args.append("--incremental")
-        return self._run("index", args, timeout=timeout)
+            params["indexer"] = indexer
+        return self._run_ipc("index", "code.index", params, timeout=timeout)
 
 
 code = _CodeNamespace()

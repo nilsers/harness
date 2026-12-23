@@ -193,9 +193,45 @@ fn unwrap_tool_result(result: anyhow::Result<super::ToolOutput>) -> super::ToolO
     }
 }
 
+struct CodeHost {
+    workspace: harness_code::CodeWorkspace,
+}
+
+#[async_trait::async_trait]
+impl super::ipc::HostIpcHandler for CodeHost {
+    async fn handle(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let action = method
+            .strip_prefix("code.")
+            .ok_or_else(|| anyhow::anyhow!("unknown method"))?;
+        match action {
+            "status" => Ok(serde_json::to_value(self.workspace.status())?),
+            "outline" => {
+                let file = params["file"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing file"))?;
+                let limit = params["limit"].as_u64().unwrap_or(200) as usize;
+                Ok(serde_json::to_value(self.workspace.outline(file, limit)?)?)
+            }
+            _ => Err(anyhow::anyhow!("unsupported code action")),
+        }
+    }
+}
+
+fn code_session() -> PythonSession {
+    let mut session = PythonSession::new(PathBuf::from("../../crates/harness-agent"));
+    session.set_host_handler(std::sync::Arc::new(CodeHost {
+        workspace: harness_code::CodeWorkspace::new("../../crates/harness-agent"),
+    }));
+    session
+}
+
 #[tokio::test]
 async fn preloads_h_code_namespace() {
-    let mut session = PythonSession::new(PathBuf::from("."));
+    let mut session = code_session();
     let output = unwrap_tool_result(
         session
         .execute(
@@ -219,7 +255,7 @@ async fn preloads_h_code_namespace() {
 
 #[tokio::test]
 async fn h_code_outline_returns_structured_items() {
-    let mut session = PythonSession::new(PathBuf::from("."));
+    let mut session = code_session();
     let output = unwrap_tool_result(
         session
         .execute(

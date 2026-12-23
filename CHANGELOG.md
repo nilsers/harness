@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Route Python `h.code` through host IPC and remove the `HARNESS_EXE` subprocess fallback [#24fc203] (`tool::tests`, `agent::tests::python_ipc_bridge_handles_code_and_tasks_without_spawning_cli`, `./scripts/check.sh` all stages passed)
 - Move TUI test helpers out of the state module and remove test-only `state -> tui` coupling [#5e25846] (`./scripts/check.sh`: 185 TUI tests and all workspace tests passed)
 - Document the representable TUI reducer boundary and the retained actor-backed `UiState` design in the rebuild plan [#ce16ef6] (`plans/from-scratch-rebuild.md` review; full gate passed at `5507b96`)
 - Route every TUI key event through a central reducer and explicit effect dispatcher [#8c0a99b] (`./scripts/check.sh`: 185 TUI tests and all workspace tests passed)

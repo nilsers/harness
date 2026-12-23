@@ -14,40 +14,6 @@ use super::ipc::{HostIpcHandler, HostIpcServer};
 use super::subprocess::{configure_sandboxed_command, kill_process_group};
 use super::{spill_log_dir, truncate_output, ToolOutput, MAX_SPILL_BYTES, MAX_TIMEOUT_SECS};
 
-fn harness_exe_dir() -> Option<std::path::PathBuf> {
-    std::env::current_exe()
-        .ok()?
-        .parent()
-        .map(std::path::Path::to_path_buf)
-}
-
-/// Path of the installed `harness` binary: the real binary when the current
-/// exe is one (integration runs), otherwise a sibling in the exe directory.
-fn harness_exe_env() -> std::ffi::OsString {
-    let empty = std::ffi::OsString::new();
-    let Ok(current) = std::env::current_exe() else {
-        return empty;
-    };
-    let is_real_binary = current.file_stem().is_some_and(|stem| stem == "harness");
-    let candidates: Vec<std::path::PathBuf> = if is_real_binary {
-        vec![current.clone()]
-    } else {
-        let mut dirs = Vec::new();
-        let mut dir = current.parent();
-        while let Some(candidate) = dir {
-            dirs.push(candidate.join("harness"));
-            dir = candidate.parent();
-        }
-        dirs
-    };
-    for path in candidates {
-        if path.is_file() {
-            return std::ffi::OsString::from(path);
-        }
-    }
-    empty
-}
-
 pub struct PythonSession {
     workdir: PathBuf,
     worker: Option<PythonWorker>,
@@ -312,7 +278,6 @@ impl PythonSession {
             let mut cmd = Command::new("python3");
             cmd.args(["-u", "-c", PYTHON_DRIVER])
                 .env("HARNESS_API_SOURCE", HARNESS_API_PY)
-                .env("HARNESS_EXE", harness_exe_env())
                 .current_dir(&self.workdir)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -321,17 +286,6 @@ impl PythonSession {
             if let Some(ref ipc) = self.ipc_server {
                 cmd.env("HARNESS_IPC_SOCKET", ipc.socket_path())
                     .env("HARNESS_IPC_TOKEN", ipc.token());
-            }
-            if let Some(dir) = harness_exe_dir() {
-                let existing = std::env::var_os("PATH").unwrap_or_default();
-                let dirs = std::env::split_paths(&existing)
-                    .filter(|entry| *entry != dir.as_path())
-                    .collect::<Vec<_>>();
-                let mut paths = vec![dir];
-                paths.extend(dirs);
-                if let Ok(joined) = std::env::join_paths(paths) {
-                    cmd.env("PATH", joined);
-                }
             }
             configure_sandboxed_command(&mut cmd);
 
