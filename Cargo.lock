@@ -783,6 +783,7 @@ name = "harness-code"
 version = "2.3.0"
 dependencies = [
  "anyhow",
+ "harness-mcp",
  "rmcp",
  "schemars",
  "serde",

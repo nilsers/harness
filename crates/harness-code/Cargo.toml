@@ -43,3 +43,6 @@ unimplemented = "deny"
 [[bin]]
 name = "harness-code-server"
 path = "src/bin/harness-code-server.rs"
+
+[dev-dependencies]
+harness_mcp = { path = "../harness-mcp", version = "3.0.0", package = "harness-mcp" }

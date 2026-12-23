@@ -55,3 +55,53 @@ fn stdio_server_lists_and_calls_outline() -> Result<(), Box<dyn std::error::Erro
     let _ = std::fs::remove_dir_all(directory);
     Ok(())
 }
+
+#[tokio::test]
+async fn manager_discovers_and_calls_code_server() -> Result<(), Box<dyn std::error::Error>> {
+    use harness_mcp::config::{ConfigSource, McpServerConfig, McpServerSpec};
+    use harness_mcp::McpManager;
+
+    let directory =
+        std::env::temp_dir().join(format!("harness-code-manager-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory)?;
+    std::fs::write(
+        directory.join("sample.rs"),
+        "pub fn hello() -> u32 { 42 }\n",
+    )?;
+    let config = McpServerConfig {
+        name: "code-intelligence".to_string(),
+        source: ConfigSource::Global,
+        spec: McpServerSpec::Stdio {
+            command: env!("CARGO_BIN_EXE_harness-code-server").to_string(),
+            args: vec![],
+            env: Default::default(),
+        },
+        workdir: Some(directory.clone()),
+        timeout_secs: 10,
+        requires_approval: false,
+        read_only: true,
+    };
+    let manager = McpManager::from_configs(vec![config]).await;
+    let hits = manager.search_tools("outline", 10).await;
+    let outline = hits
+        .iter()
+        .find(|hit| hit.tool == "outline")
+        .ok_or("outline was not discovered")?;
+    let result = manager
+        .call(
+            &outline.wire_name,
+            serde_json::json!({"path": "sample.rs", "limit": 10}),
+            None,
+        )
+        .await?;
+    assert!(!result.is_error);
+    assert!(
+        result.text.contains("hello"),
+        "unexpected outline: {}",
+        result.text
+    );
+    manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(directory);
+    Ok(())
+}
