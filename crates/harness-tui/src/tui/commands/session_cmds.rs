@@ -116,7 +116,7 @@ pub(super) async fn rename_cmd(
     app.session_dirty = true;
     if active_task.is_none() {
         let snapshot = agent.snapshot();
-        app.persist_session(snapshot.messages, snapshot.log);
+        app.persist_session(snapshot.log);
     }
     app.push_transcript(TranscriptItem::System(format!(
         "Renamed session {} to \"{}\".",

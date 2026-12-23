@@ -516,7 +516,6 @@ fn save_headless_checkpoint(
         return;
     };
     let snapshot = actor.snapshot();
-    session.messages = snapshot.messages;
     session.log = snapshot.log;
     let _ = store.save(session);
 }

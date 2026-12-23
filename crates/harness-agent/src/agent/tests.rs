@@ -2834,7 +2834,6 @@ fn restored_session_projection_matches_legacy_session() {
     let mut session =
         crate::session::Session::new("model".to_string(), std::path::PathBuf::from("/tmp"));
     session.log = legacy.clone();
-    session.messages = legacy.project_openai_messages();
     agent.load_session(&session);
     assert_eq!(agent.messages(), session.resolved_messages());
     assert_eq!(

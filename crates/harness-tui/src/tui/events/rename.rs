@@ -36,7 +36,7 @@ pub(super) async fn handle_rename_keys(
                             }
                             if active_task.is_none() {
                                 let snapshot = agent.snapshot();
-                                app.persist_session(snapshot.messages, snapshot.log);
+                                app.persist_session(snapshot.log);
                             } else {
                                 app.refresh_recent_sessions();
                             }

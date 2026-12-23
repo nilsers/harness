@@ -8,7 +8,7 @@ use crate::markdown::IconMode;
 use crate::theme::Theme;
 use harness_agent::agent::ExecutionMode;
 use harness_agent::config::ReasoningEffort;
-use harness_agent::llm::{Message, Usage};
+use harness_agent::llm::Usage;
 use harness_agent::model_limits::{resolve_default_budgets, ModelBudgets};
 use harness_agent::session::{unix_now, Session, TitleSource, TranscriptItem};
 
@@ -504,11 +504,7 @@ impl App {
         self.title_generating = true;
     }
 
-    pub(crate) fn persist_session(
-        &mut self,
-        messages: Vec<Message>,
-        log: harness_agent::domain_log::SessionLog,
-    ) {
+    pub(crate) fn persist_session(&mut self, log: harness_agent::domain_log::SessionLog) {
         if !self.session_dirty {
             return;
         }
@@ -516,7 +512,6 @@ impl App {
             return;
         };
         self.session.log = log;
-        self.session.messages = messages;
         self.session.transcript = self.transcript.clone();
         self.session.transcript_timestamps = self.transcript_timestamps.clone();
         self.session.usage = Usage {

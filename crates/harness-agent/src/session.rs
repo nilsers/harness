@@ -85,8 +85,6 @@ pub struct Session {
     #[serde(default)]
     pub log: SessionLog,
     #[serde(default)]
-    pub messages: Vec<Message>,
-    #[serde(default)]
     pub transcript: Vec<TranscriptItem>,
     #[serde(default)]
     pub transcript_timestamps: Vec<u64>,
@@ -142,7 +140,6 @@ impl Session {
             model,
             workdir,
             log: SessionLog::new(),
-            messages: Vec::new(),
             transcript: Vec::new(),
             transcript_timestamps: Vec::new(),
             usage: Usage::default(),
@@ -202,16 +199,11 @@ impl Session {
     }
 
     pub fn resolved_messages(&self) -> Vec<Message> {
-        if !self.log.is_empty() {
-            self.log.project_openai_messages()
-        } else {
-            self.messages.clone()
-        }
+        self.log.project_openai_messages()
     }
 
     pub fn sync_from_log(&mut self, log: &SessionLog) {
         self.log = log.clone();
-        self.messages = log.project_openai_messages();
     }
 }
 
@@ -282,10 +274,6 @@ impl SessionStore {
         fs::create_dir_all(&self.dir)
             .with_context(|| format!("Failed to create sessions dir {}", self.dir.display()))?;
         session.updated_at = unix_now();
-        if session.log.is_empty() && !session.messages.is_empty() {
-            session.log = SessionLog::from_legacy_messages(&session.messages);
-        }
-        session.messages = session.resolved_messages();
 
         let final_path = self.session_path(&session.id);
         let tmp_path = self.dir.join(format!("{}.jsonl.tmp", session.id));
@@ -517,14 +505,59 @@ fn read_session_file(path: &Path) -> Result<Session> {
     if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
         return read_jsonl_session(path);
     }
-    let file = fs::File::open(path)
-        .with_context(|| format!("Failed to open session file {}", path.display()))?;
-    let mut session: Session = serde_json::from_reader(std::io::BufReader::new(file))
-        .with_context(|| format!("Failed to parse session file {}", path.display()))?;
-    if session.log.is_empty() && !session.messages.is_empty() {
-        session.log = SessionLog::from_legacy_messages(&session.messages);
+    let legacy: LegacySession = serde_json::from_reader(std::io::BufReader::new(
+        fs::File::open(path)
+            .with_context(|| format!("Failed to open session file {}", path.display()))?,
+    ))
+    .with_context(|| format!("Failed to parse session file {}", path.display()))?;
+    Ok(legacy.into_session())
+}
+
+#[derive(Deserialize)]
+struct LegacySession {
+    id: String,
+    title: String,
+    #[serde(default)]
+    title_source: TitleSource,
+    created_at: u64,
+    updated_at: u64,
+    model: String,
+    workdir: PathBuf,
+    #[serde(default)]
+    log: SessionLog,
+    #[serde(default)]
+    messages: Vec<Message>,
+    #[serde(default)]
+    transcript: Vec<TranscriptItem>,
+    #[serde(default)]
+    transcript_timestamps: Vec<u64>,
+    usage: Usage,
+    #[serde(default)]
+    session_cost: f64,
+}
+
+impl LegacySession {
+    fn into_session(self) -> Session {
+        let log = if self.log.is_empty() {
+            SessionLog::from_legacy_messages(&self.messages)
+        } else {
+            self.log
+        };
+        Session {
+            id: self.id,
+            title: self.title,
+            title_source: self.title_source,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            model: self.model,
+            workdir: self.workdir,
+            log,
+            transcript: self.transcript,
+            transcript_timestamps: self.transcript_timestamps,
+            usage: self.usage,
+            session_cost: self.session_cost,
+        }
     }
-    Ok(session)
 }
 
 fn read_jsonl_session(path: &Path) -> Result<Session> {
@@ -577,7 +610,6 @@ fn read_jsonl_session(path: &Path) -> Result<Session> {
         model: metadata.model,
         workdir: metadata.workdir,
         log,
-        messages: Vec::new(),
         transcript: metadata.transcript,
         transcript_timestamps: metadata.transcript_timestamps,
         usage: metadata.usage,
@@ -727,7 +759,7 @@ mod tests {
         ));
         let store = SessionStore::in_dir(dir.clone());
         let mut session = Session::new("model".to_string(), PathBuf::from("/tmp"));
-        session.messages = vec![Message::user("héllo")];
+        session.log.push_message(Message::user("héllo"));
         let path = store
             .save(&mut session)
             .unwrap_or_else(|error| panic!("{error:?}"));
@@ -740,7 +772,7 @@ mod tests {
                 .load(&session.id[..8])
                 .unwrap_or_else(|error| panic!("{error:?}"))
                 .resolved_messages(),
-            session.messages
+            session.log.project_openai_messages()
         );
         store
             .delete(&session.id)
