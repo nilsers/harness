@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, Phase 2/3 boundary milestone: added canonical provider events and
+  a mock provider stream, policy decisions, and a tool registry. These are
+  independent boundaries; the existing agent loop has not been migrated yet.
+  Focused tests and clippy passed. Full gate result is recorded after this run.
+
 - 2026-12-23, Phase 1 retry: moved `harness-core` to `harness-agent` with
   `cp -a` after macOS-incompatible move commands failed. Added `EventSession`
   and JSONL record tests; workspace tests and clippy passed. Registry semver

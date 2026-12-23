@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Add the v3 workspace crates and verify `rmcp` stdio, Streamable HTTP, and OAuth PKCE integration [#407b318] (`spike_tests`, `./scripts/check.sh` all stages passed)
 - Move the runtime into `harness-agent`, remove `harness-core`, and add checked event-session and JSONL primitives [#55cd3aa] (`event_log::tests`, workspace tests, clippy clean)
+- Add canonical provider events, a mock provider stream test, policy decisions, and a tool registry dispatch boundary [#dd4d828] (`mock_provider_streams_canonical_events`, `policy::tests`, `registry::tests`, clippy clean)
 
 ## [2.3.0] – 2026-12-22
 

@@ -21,6 +21,7 @@ pub mod mcp;
 pub mod model_limits;
 pub mod osc;
 pub mod plan;
+pub mod policy;
 pub mod prefs;
 pub mod pricing;
 pub mod session;

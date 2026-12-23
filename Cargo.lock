@@ -807,6 +807,14 @@ dependencies = [
 [[package]]
 name = "harness-providers"
 version = "3.0.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "harness-tui"
