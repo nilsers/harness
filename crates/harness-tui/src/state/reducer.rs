@@ -126,6 +126,65 @@ impl InputState {
         self.cursor = self.text.chars().count();
     }
 
+    pub fn move_word_end(&mut self) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let len = chars.len();
+        let mut pos = self.cursor.min(len);
+        if pos > 0 && !chars[pos - 1].is_whitespace() {
+            pos -= 1;
+        }
+        while pos < len && chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        while pos + 1 < len && !chars[pos + 1].is_whitespace() {
+            pos += 1;
+        }
+        self.cursor = pos;
+    }
+
+    pub fn move_logical_line_start(&mut self) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut pos = self.cursor.min(chars.len());
+        while pos > 0 && chars[pos - 1] != '\n' {
+            pos -= 1;
+        }
+        self.cursor = pos;
+    }
+
+    pub fn move_logical_line_end(&mut self) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut pos = self.cursor.min(chars.len());
+        while pos < chars.len() && chars[pos] != '\n' {
+            pos += 1;
+        }
+        self.cursor = pos;
+    }
+
+    pub fn delete_logical_line(&mut self) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let len = chars.len();
+        let cursor = self.cursor.min(len);
+        let mut line_start = cursor;
+        while line_start > 0 && chars[line_start - 1] != '\n' {
+            line_start -= 1;
+        }
+        let mut line_end = cursor;
+        while line_end < len && chars[line_end] != '\n' {
+            line_end += 1;
+        }
+        if line_end < len {
+            line_end += 1;
+        }
+        let byte_start = self.byte_index(line_start);
+        let byte_end = self.byte_index(line_end);
+        self.text.replace_range(byte_start..byte_end, "");
+        let new_len = self.text.chars().count();
+        self.cursor = line_start.min(new_len);
+        if self.cursor > 0 && self.cursor == new_len {
+            self.cursor = 0;
+        }
+    }
+
     pub fn from_app(app: &crate::state::App) -> Self {
         Self {
             text: app.input.clone(),
@@ -285,6 +344,24 @@ mod tests {
         assert_eq!(state.cursor, 8);
         assert!(state.reduce(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT)));
         assert_eq!(state.cursor, state.text.chars().count());
+    }
+
+    #[test]
+    fn vim_motions_and_line_deletion_preserve_utf8() {
+        let mut state = InputState::new("one two\nthree 🚀");
+        state.cursor = 4;
+        state.move_logical_line_end();
+        assert_eq!(state.cursor, 7);
+        state.move_word_end();
+        assert_eq!(state.cursor, 6);
+        state.move_logical_line_start();
+        assert_eq!(state.cursor, 0);
+        state.delete_logical_line();
+        assert_eq!(state.text, "three 🚀");
+        assert_eq!(state.cursor, 0);
+        state.move_right();
+        state.delete();
+        assert_eq!(state.text, "tree 🚀");
     }
 
     #[test]

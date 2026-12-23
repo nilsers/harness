@@ -1,23 +1,31 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
+use super::reduce_cursor_edit;
 use crate::state::{App, VimMode};
 
-fn logical_line_start(input: &str, cursor: usize) -> usize {
-    let chars: Vec<char> = input.chars().collect();
-    let mut pos = cursor.min(chars.len());
-    while pos > 0 && chars[pos - 1] != '\n' {
-        pos -= 1;
-    }
-    pos
+enum VimMotion {
+    WordEnd,
+    LineStart,
+    LineEnd,
 }
 
-fn logical_line_end(input: &str, cursor: usize) -> usize {
-    let chars: Vec<char> = input.chars().collect();
-    let mut pos = cursor.min(chars.len());
-    while pos < chars.len() && chars[pos] != '\n' {
-        pos += 1;
+fn reduce_vim_motion(app: &mut App, motion: VimMotion) {
+    let mut state = crate::state::InputState::from_app(app);
+    match motion {
+        VimMotion::WordEnd => state.move_word_end(),
+        VimMotion::LineStart => state.move_logical_line_start(),
+        VimMotion::LineEnd => state.move_logical_line_end(),
     }
-    pos
+    state.apply_to(app);
+}
+
+fn reduce_vim_line_delete(app: &mut App) {
+    let mut state = crate::state::InputState::from_app(app);
+    state.delete_logical_line();
+    state.apply_to(app);
+    app.slash_selected = 0;
+    app.mention_selected = 0;
+    app.mention_dismissed = false;
 }
 
 pub(super) fn handle_vim_normal_key(app: &mut App, key: KeyEvent) -> bool {
@@ -25,7 +33,7 @@ pub(super) fn handle_vim_normal_key(app: &mut App, key: KeyEvent) -> bool {
         if key.modifiers.is_empty() {
             match (pending, key.code) {
                 ('d', KeyCode::Char('d')) => {
-                    app.delete_line();
+                    reduce_vim_line_delete(app);
                     return true;
                 }
                 ('g', KeyCode::Char('g')) => {
@@ -39,13 +47,33 @@ pub(super) fn handle_vim_normal_key(app: &mut App, key: KeyEvent) -> bool {
     }
 
     match key.code {
-        KeyCode::Char('h') => app.cursor = app.cursor.saturating_sub(1),
-        KeyCode::Char('l') => app.cursor = (app.cursor + 1).min(app.input.chars().count()),
-        KeyCode::Char('0') => app.cursor = logical_line_start(&app.input, app.cursor),
-        KeyCode::Char('$') => app.cursor = logical_line_end(&app.input, app.cursor),
-        KeyCode::Char('w') => app.move_word_right(),
-        KeyCode::Char('b') => app.move_word_left(),
-        KeyCode::Char('e') => app.move_word_end(),
+        KeyCode::Char('h') => {
+            reduce_cursor_edit(
+                app,
+                KeyEvent::new(KeyCode::Left, crossterm::event::KeyModifiers::NONE),
+            );
+        }
+        KeyCode::Char('l') => {
+            reduce_cursor_edit(
+                app,
+                KeyEvent::new(KeyCode::Right, crossterm::event::KeyModifiers::NONE),
+            );
+        }
+        KeyCode::Char('0') => reduce_vim_motion(app, VimMotion::LineStart),
+        KeyCode::Char('$') => reduce_vim_motion(app, VimMotion::LineEnd),
+        KeyCode::Char('w') => {
+            reduce_cursor_edit(
+                app,
+                KeyEvent::new(KeyCode::Char('f'), crossterm::event::KeyModifiers::ALT),
+            );
+        }
+        KeyCode::Char('b') => {
+            reduce_cursor_edit(
+                app,
+                KeyEvent::new(KeyCode::Char('b'), crossterm::event::KeyModifiers::ALT),
+            );
+        }
+        KeyCode::Char('e') => reduce_vim_motion(app, VimMotion::WordEnd),
         KeyCode::Char('i') => app.vim_mode = Some(VimMode::Insert),
         KeyCode::Char('a') => {
             if app.cursor < app.input.chars().count() {
@@ -54,20 +82,20 @@ pub(super) fn handle_vim_normal_key(app: &mut App, key: KeyEvent) -> bool {
             app.vim_mode = Some(VimMode::Insert);
         }
         KeyCode::Char('I') => {
-            app.cursor = logical_line_start(&app.input, app.cursor);
+            reduce_vim_motion(app, VimMotion::LineStart);
             app.vim_mode = Some(VimMode::Insert);
         }
         KeyCode::Char('A') => {
-            app.cursor = logical_line_end(&app.input, app.cursor);
+            reduce_vim_motion(app, VimMotion::LineEnd);
             app.vim_mode = Some(VimMode::Insert);
         }
         KeyCode::Char('o') => {
-            app.cursor = logical_line_end(&app.input, app.cursor);
+            reduce_vim_motion(app, VimMotion::LineEnd);
             app.insert_str("\n");
             app.vim_mode = Some(VimMode::Insert);
         }
         KeyCode::Char('O') => {
-            app.cursor = logical_line_start(&app.input, app.cursor);
+            reduce_vim_motion(app, VimMotion::LineStart);
             app.insert_str("\n");
             app.cursor = app.cursor.saturating_sub(1);
             app.vim_mode = Some(VimMode::Insert);
@@ -107,8 +135,12 @@ pub(super) fn handle_vim_normal_key(app: &mut App, key: KeyEvent) -> bool {
                 app.scroll_down(1);
             }
         }
-        KeyCode::Left => app.cursor = app.cursor.saturating_sub(1),
-        KeyCode::Right => app.cursor = (app.cursor + 1).min(app.input.chars().count()),
+        KeyCode::Left => {
+            reduce_cursor_edit(app, key);
+        }
+        KeyCode::Right => {
+            reduce_cursor_edit(app, key);
+        }
         KeyCode::Esc => {
             if app.input.is_empty() {
                 if let Some(queued) = app.queued_messages.pop_back() {
