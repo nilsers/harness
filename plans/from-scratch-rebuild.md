@@ -712,6 +712,12 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, resumed implementation: replaced the incomplete event primitive
+  with typed `Event`, `ToolCall`, and `Outcome` values. Six tests now cover
+  invalid pairings, JSONL, legacy messages, images, missing results, and all three
+  session fixtures. The agent loop remains unchanged while this primitive is
+  committed independently.
+
 - 2026-12-23, final blocker: the attempted `EventSession` agent-loop migration
   caused 12 behavioral test failures across compaction, image hydration, prompt
   prefix stability, and legacy repair tests. The uncommitted migration was

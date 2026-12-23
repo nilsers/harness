@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Move the runtime into `harness-agent`, remove `harness-core`, and add checked event-session and JSONL primitives [#55cd3aa] (`event_log::tests`, workspace tests, clippy clean)
 - Add canonical provider events, a mock provider stream test, policy decisions, and a tool registry dispatch boundary [#dd4d828] (`mock_provider_streams_canonical_events`, `policy::tests`, `registry::tests`, clippy clean)
 - Add `harness-code-server`, exposing outline, show, search, definition, references, implementations, and syntax checks over MCP [#8ca1493] (`code_server::stdio_server_lists_and_calls_outline`, clippy clean)
+- Add typed event-session events, validated tool results, legacy import, JSONL persistence, and projection compatibility tests [#38eb89b] (`event_log::tests`, six tests passed, clippy clean)
 
 ## [2.3.0] – 2026-12-22
 
