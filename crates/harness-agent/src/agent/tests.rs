@@ -2845,3 +2845,45 @@ fn restored_session_projection_matches_legacy_session() {
         legacy.project_openai_messages()
     );
 }
+
+#[test]
+fn event_projection_matches_current_history_for_turns_and_compaction() {
+    let client = Arc::new(MockLlmClient::new(vec![]));
+    let mut agent = Agent::new(client, &test_config(), ExecutionMode::Auto);
+    let image = crate::image::ImageAttachment {
+        id: "0123456789abcdef".to_string(),
+        format: crate::image::ImageFormat::Png,
+        width: Some(2),
+        height: Some(1),
+        byte_len: 68,
+        label: "pixel.png".to_string(),
+        resize_note: None,
+    };
+    agent.load_messages(vec![
+        Message::system("sys"),
+        Message::user_with_images("look", std::slice::from_ref(&image)),
+        Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "call".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("call", "original"),
+    ]);
+    // Observation updates the existing tool result in place.
+    agent
+        .log
+        .push_observation("call".to_string(), "masked".to_string());
+    agent.messages.pop();
+    let projected = agent.log.project_openai_messages();
+    assert_eq!(projected.len(), 4);
+    assert_eq!(projected[3].tool_call_id.as_deref(), Some("call"));
+    assert_eq!(projected[3].text_lossy(), "masked");
+}

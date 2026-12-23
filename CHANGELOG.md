@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Fold snapshots and observations into `SessionLog` projection while preserving valid tool results and legacy repair behavior [#0590562] (`snapshot_events_preserve_observation_and_compaction_projection`, 67 agent tests passed, full gate passed)
 - Prove restored-session projection matches legacy sessions [#f8f26f2] (`restored_session_projection_matches_legacy_session`, 68 agent tests passed, clippy clean)
 - Load sessions and refresh wire messages through `SessionLog` projection [#8524b36] (68 agent tests passed, full gate passed)
+- Prove event projection preserves images and masks tool results without duplicate outcomes [#9709e83] (`event_projection_matches_current_history_for_turns_and_compaction`, 69 agent tests passed, clippy clean)
 
 ## [2.3.0] – 2026-12-22
 

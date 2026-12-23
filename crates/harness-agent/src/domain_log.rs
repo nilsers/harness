@@ -282,8 +282,6 @@ impl SessionLog {
                         .find(|message| message.tool_call_id.as_deref() == Some(call_id))
                     {
                         existing.content = Some(MessageContent::Text(text.clone()));
-                    } else {
-                        current.push(Message::tool(call_id, text));
                     }
                     legacy.append(entry.clone());
                 }

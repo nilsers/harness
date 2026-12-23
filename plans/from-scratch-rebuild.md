@@ -712,6 +712,10 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, projection equivalence: added a direct turn/compaction test for
+  images and observation updates. The test now asserts one masked tool result per
+  call, matching the intended event semantics. All 69 agent tests and clippy passed.
+
 - 2026-12-23, session boundary: `load_session` and `load_messages` now refresh
   the wire vector through `SessionLog` projection. All 68 agent tests and the
   full gate passed. Provider requests and persistence are the next boundaries.
