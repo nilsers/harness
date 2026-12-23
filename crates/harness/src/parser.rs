@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use harness_agent::config::{ReasoningEffort, DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL};
+use harness_agent::config::{DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL};
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum SubCommand {
@@ -285,6 +285,59 @@ pub enum McpCommands {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ReasoningEffortArg {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+}
+
+impl From<ReasoningEffortArg> for harness_agent::config::ReasoningEffort {
+    fn from(value: ReasoningEffortArg) -> Self {
+        match value {
+            ReasoningEffortArg::None => Self::None,
+            ReasoningEffortArg::Minimal => Self::Minimal,
+            ReasoningEffortArg::Low => Self::Low,
+            ReasoningEffortArg::Medium => Self::Medium,
+            ReasoningEffortArg::High => Self::High,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ThemeArg {
+    Ansi,
+    Dark,
+    Light,
+}
+
+impl From<ThemeArg> for harness_agent::theme::Theme {
+    fn from(value: ThemeArg) -> Self {
+        match value {
+            ThemeArg::Ansi => Self::Ansi,
+            ThemeArg::Dark => Self::Dark,
+            ThemeArg::Light => Self::Light,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum IconModeArg {
+    Nerd,
+    Unicode,
+}
+
+impl From<IconModeArg> for harness_agent::icons::IconMode {
+    fn from(value: IconModeArg) -> Self {
+        match value {
+            IconModeArg::Nerd => Self::Nerd,
+            IconModeArg::Unicode => Self::Unicode,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Parser)]
 #[command(name = "harness", version, about)]
 pub struct Config {
@@ -338,7 +391,7 @@ pub struct Config {
         value_enum,
         help_heading = "Model & Provider"
     )]
-    pub reasoning_effort: Option<ReasoningEffort>,
+    pub reasoning_effort: Option<ReasoningEffortArg>,
 
     /// Working directory for tools and project configuration (defaults to current directory)
     #[arg(long, global = true, help_heading = "Execution & Safety")]
@@ -512,7 +565,7 @@ pub struct Config {
         default_value = "ansi",
         help_heading = "Appearance & Logging"
     )]
-    pub theme: harness_agent::theme::Theme,
+    pub theme: ThemeArg,
 
     /// Icon set for Markdown rendering (nerd or unicode)
     #[arg(
@@ -522,7 +575,7 @@ pub struct Config {
         value_enum,
         help_heading = "Appearance & Logging"
     )]
-    pub icons: Option<harness_agent::icons::IconMode>,
+    pub icons: Option<IconModeArg>,
 
     /// Rename a saved session ('<id_or_prefix> <new title>') and exit
     #[arg(long, help_heading = "Sessions")]
@@ -643,7 +696,7 @@ impl Default for Config {
             continue_session: false,
             resume: None,
             sessions: false,
-            theme: harness_agent::theme::Theme::Ansi,
+            theme: ThemeArg::Ansi,
             icons: None,
             rename: None,
             debug: false,
@@ -734,7 +787,7 @@ impl From<Config> for harness_agent::config::Config {
             base_url: config.base_url,
             model: config.model,
             images: config.images,
-            reasoning_effort: config.reasoning_effort,
+            reasoning_effort: config.reasoning_effort.map(Into::into),
             workdir: config.workdir,
             no_code_intel: config.no_code_intel,
             no_tasks: config.no_tasks,
@@ -762,8 +815,8 @@ impl From<Config> for harness_agent::config::Config {
             continue_session: config.continue_session,
             resume: config.resume,
             sessions: config.sessions,
-            theme: config.theme,
-            icons: config.icons,
+            theme: config.theme.into(),
+            icons: config.icons.map(Into::into),
             rename: config.rename,
             debug: config.debug,
             debug_log: config.debug_log,
@@ -918,7 +971,7 @@ mod tests {
             continue_session: false,
             resume: None,
             sessions: false,
-            theme: harness_agent::theme::Theme::Ansi,
+            theme: ThemeArg::Ansi,
             icons: None,
             rename: None,
             debug: false,
@@ -968,22 +1021,22 @@ mod tests {
         assert_eq!(default_cfg.reasoning_effort, None);
 
         let high_cfg = Config::parse_from(["harness", "--reasoning-effort", "high"]);
-        assert_eq!(high_cfg.reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(high_cfg.reasoning_effort, Some(ReasoningEffortArg::High));
 
         let none_cfg = Config::parse_from(["harness", "--reasoning-effort", "none"]);
-        assert_eq!(none_cfg.reasoning_effort, Some(ReasoningEffort::None));
+        assert_eq!(none_cfg.reasoning_effort, Some(ReasoningEffortArg::None));
     }
 
     #[test]
     fn parses_theme_flag() {
         let default_cfg = Config::parse_from(["harness"]);
-        assert_eq!(default_cfg.theme, harness_agent::theme::Theme::Ansi);
+        assert_eq!(default_cfg.theme, ThemeArg::Ansi);
 
         let dark_cfg = Config::parse_from(["harness", "--theme", "dark"]);
-        assert_eq!(dark_cfg.theme, harness_agent::theme::Theme::Dark);
+        assert_eq!(dark_cfg.theme, ThemeArg::Dark);
 
         let light_cfg = Config::parse_from(["harness", "--theme", "light"]);
-        assert_eq!(light_cfg.theme, harness_agent::theme::Theme::Light);
+        assert_eq!(light_cfg.theme, ThemeArg::Light);
     }
 
     #[test]

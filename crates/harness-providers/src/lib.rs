@@ -6,7 +6,6 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use clap::ValueEnum;
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -491,7 +490,7 @@ pub enum StreamChunk {
     ReasoningDelta(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
     None,

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Keep clap value parsing in the `harness` binary and remove clap from the agent, provider, and TUI crates [#5692ab4] (`parser::tests`, `cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
 - Remove the unused agent headless goal driver; the `harness` binary owns goal execution and JSON event output [#dbb928b] (`events::tests`, `./scripts/check.sh` all stages passed)
 - Move clap subcommand schemas into the `harness` binary and remove duplicate agent CLI/job drivers [#832cfb3] (`parser::tests`, `cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
 - Move top-level clap parsing into the `harness` binary and convert it to plain agent runtime configuration [#336e678] (`parser::tests`, `cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)

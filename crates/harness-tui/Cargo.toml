@@ -10,7 +10,6 @@ readme = "../../README.md"
 
 [dependencies]
 async-trait = "0.1"
-clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
 crossterm = { version = "0.28", features = ["event-stream"] }
 dotenvy = "0.15"

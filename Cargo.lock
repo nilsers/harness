@@ -762,7 +762,6 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "clap",
  "futures-util",
  "harness-code",
  "harness-mcp",
@@ -831,7 +830,6 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "clap",
  "futures-util",
  "serde",
  "serde_json",
@@ -845,7 +843,6 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "clap",
  "crossterm",
  "dotenvy",
  "futures-util",
