@@ -1,3 +1,4 @@
+mod cli;
 mod events;
 mod jobs;
 use anyhow::Result;
@@ -49,7 +50,7 @@ async fn main() -> Result<()> {
 
     if let Some(SubCommand::Code(ref code_args)) = config.command {
         let workdir = config.resolved_workdir();
-        let exit_code = harness_agent::headless::run_code_subcommand(
+        let exit_code = cli::run_code_subcommand(
             code_args,
             &workdir,
             config
@@ -111,7 +112,7 @@ async fn main() -> Result<()> {
                 std::process::exit(1);
             }
         };
-        let exit_code = harness_agent::headless::run_mcp_subcommand(
+        let exit_code = cli::run_mcp_subcommand(
             mcp_args,
             &workdir,
             config.mcp_config.as_deref(),
