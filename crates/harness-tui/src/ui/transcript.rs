@@ -19,6 +19,27 @@ use super::status::{append_status_lines, StatusContext};
 use super::welcome::render_welcome_card;
 use crate::ui::TranscriptRow;
 
+pub(super) fn prepare_transcript_cache(app: &mut UiState, width: u16, palette: &Palette) {
+    update_committed_cache(
+        &mut app.transcript_cache,
+        &app.transcript,
+        &app.transcript_timestamps,
+        width,
+        app.expand_details,
+        &app.expanded_items,
+        palette,
+        app.icon_mode,
+    );
+    update_streaming_cache(
+        &mut app.transcript_cache,
+        &app.streaming_reasoning,
+        &app.streaming_content,
+        width,
+        palette,
+        app.icon_mode,
+    );
+}
+
 pub(super) fn render_transcript(
     frame: &mut Frame,
     area: Rect,
@@ -42,25 +63,6 @@ pub(super) fn render_transcript(
         render_welcome_card(frame, area, app, palette);
         return;
     }
-
-    update_committed_cache(
-        &mut app.transcript_cache,
-        &app.transcript,
-        &app.transcript_timestamps,
-        inner.width,
-        app.expand_details,
-        &app.expanded_items,
-        palette,
-        app.icon_mode,
-    );
-    update_streaming_cache(
-        &mut app.transcript_cache,
-        &app.streaming_reasoning,
-        &app.streaming_content,
-        inner.width,
-        palette,
-        app.icon_mode,
-    );
 
     if app.search.active && !app.search.query.is_empty() {
         let cache_gen = app.transcript_cache.generation;
