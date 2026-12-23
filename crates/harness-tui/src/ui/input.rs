@@ -13,8 +13,34 @@ use harness_agent::agent::ExecutionMode;
 
 use super::muted_style;
 
-pub(super) fn input_prefix(app: &UiState) -> &'static str {
-    if app.rename_mode.is_some() {
+pub struct InputView<'a> {
+    pub input: &'a str,
+    pub cursor: usize,
+    pub mode: ExecutionMode,
+    pub status: AgentStatus,
+    pub rename: bool,
+    pub blocking_modal: bool,
+    pub session_sidebar: bool,
+    pub search_active: bool,
+}
+
+impl<'a> InputView<'a> {
+    pub fn from_state(app: &'a UiState) -> Self {
+        Self {
+            input: &app.input,
+            cursor: app.cursor,
+            mode: app.mode,
+            status: app.status.clone(),
+            rename: app.rename_mode.is_some(),
+            blocking_modal: app.has_blocking_modal(),
+            session_sidebar: app.session_sidebar.is_some(),
+            search_active: app.search.active,
+        }
+    }
+}
+
+pub(super) fn input_prefix(app: &InputView) -> &'static str {
+    if app.rename {
         " rename> "
     } else if matches!(app.mode, ExecutionMode::Plan) && matches!(app.status, AgentStatus::Idle) {
         " plan> "
@@ -81,12 +107,12 @@ fn classify_input_fences(input: &str) -> Vec<(bool, String)> {
 pub(super) fn render_input(
     frame: &mut Frame,
     area: Rect,
-    app: &UiState,
+    app: &InputView,
     visual_lines: &[(String, usize, usize)],
     palette: &Palette,
 ) {
     let is_idle = matches!(app.status, AgentStatus::Idle);
-    let border_style = if app.rename_mode.is_some() {
+    let border_style = if app.rename {
         Style::default()
             .fg(palette.yellow)
             .add_modifier(Modifier::BOLD)
@@ -106,7 +132,7 @@ pub(super) fn render_input(
         .border_style(border_style);
     let inner = block.inner(area);
     let prefix = input_prefix(app);
-    let prefix_style = if app.rename_mode.is_some() {
+    let prefix_style = if app.rename {
         Style::default()
             .fg(palette.yellow)
             .add_modifier(Modifier::BOLD)
@@ -153,7 +179,7 @@ pub(super) fn render_input(
     };
 
     let visible_text: Vec<Line<'static>> = if app.input.is_empty() {
-        let placeholder = if app.rename_mode.is_some() {
+        let placeholder = if app.rename {
             "Enter new session title…"
         } else if !is_idle {
             "Queue follow-up message… (Enter to queue)"
@@ -165,7 +191,7 @@ pub(super) fn render_input(
         let ph = super::format::truncate_preview(placeholder, available);
         vec![Line::from(Span::styled(ph, muted_style()))]
     } else {
-        let fence_flags = classify_input_fences(&app.input);
+        let fence_flags = classify_input_fences(app.input);
         // Each visual row's char range [start, end) maps to one logical line.
         let line_starts: Vec<usize> = {
             let mut starts = vec![0usize];
@@ -223,9 +249,9 @@ pub(super) fn render_input(
     frame.render_widget(Paragraph::new(prefix_lines), chunks[0]);
     frame.render_widget(Paragraph::new(visible_text), chunks[1]);
 
-    if !app.has_blocking_modal()
-        && app.session_sidebar.is_none()
-        && !app.search.active
+    if !app.blocking_modal
+        && !app.session_sidebar
+        && !app.search_active
         && chunks[1].width > 0
         && chunks[1].height > 0
     {

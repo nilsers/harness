@@ -27,7 +27,7 @@ use harness_agent::agent::ExecutionMode;
 pub use cache::TranscriptRow;
 pub use format::suggest_error_remediation;
 pub(crate) use input::compute_visual_input_lines;
-use input::{input_prefix, render_input};
+use input::{input_prefix, render_input, InputView};
 use overlays::{
     render_approval_modal, render_effort_selection, render_elicitation_modal, render_help_overlay,
     render_mcp_selection, render_mention_autocomplete, render_model_selection,
@@ -47,7 +47,7 @@ const MAX_INPUT_VISIBLE_LINES: usize = 6;
 pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     let area = frame.area();
     app.tasks_bar_area = None;
-    let prefix = input_prefix(app);
+    let prefix = input_prefix(&InputView::from_state(app));
     let inner_input_width = area.width.saturating_sub(prefix.len() as u16).max(1) as usize;
     app.last_input_width = inner_input_width;
     let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width);
@@ -138,7 +138,13 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     if attachment_height > 0 {
         render_attachment_bar(frame, chunks[6], &app.pending_images, palette);
     }
-    render_input(frame, chunks[7], app, &visual_input_lines, palette);
+    render_input(
+        frame,
+        chunks[7],
+        &InputView::from_state(app),
+        &visual_input_lines,
+        palette,
+    );
     render_status_footer(frame, chunks[8], app, palette);
     render_topbar(frame, chunks[0], app, palette);
 
