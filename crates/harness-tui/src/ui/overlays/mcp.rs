@@ -19,10 +19,9 @@ use crate::ui::{badge_style, muted_style};
 pub(in crate::ui) fn render_mcp_selection(
     frame: &mut Frame,
     area: Rect,
-    sel: &mut McpSelection,
+    sel: &McpSelection,
     palette: &Palette,
 ) {
-    sel.clamp_selection();
     let servers: Vec<McpServerDetail> = sel.filtered_servers().into_iter().cloned().collect();
 
     match sel.view {
@@ -78,13 +77,14 @@ fn list_title(sel: &McpSelection, filtered_len: usize) -> String {
 fn render_mcp_list(
     frame: &mut Frame,
     area: Rect,
-    sel: &mut McpSelection,
+    sel: &McpSelection,
     servers: &[McpServerDetail],
     palette: &Palette,
 ) {
     let popup = centered_rect(84, 68, area);
     frame.render_widget(Clear, popup);
 
+    let selected_index = sel.selected_index;
     let border_style = if !servers.is_empty() {
         Style::default()
             .fg(palette.cyan)
@@ -136,7 +136,7 @@ fn render_mcp_list(
 
     let visible_rows = sections[2].height.max(1) as usize;
     let (_selected_index, scroll_offset) =
-        selection_window(sel.selected_index, sel.scroll_offset, visible_rows);
+        selection_window(selected_index, sel.scroll_offset, visible_rows);
 
     let mut lines = Vec::new();
     if servers.is_empty() {
@@ -168,7 +168,7 @@ fn render_mcp_list(
             .skip(scroll_offset)
             .take(visible_rows)
         {
-            let selected = idx == sel.selected_index;
+            let selected = idx == selected_index;
             let marker = if selected { "▸" } else { " " };
             let badge_text = format!("[{}]", srv.state.label());
             let name_style = if selected {
@@ -262,7 +262,7 @@ fn render_mcp_list(
 fn render_mcp_detail(
     frame: &mut Frame,
     area: Rect,
-    _sel: &mut McpSelection,
+    _sel: &McpSelection,
     scroll: u16,
     server: Option<&McpServerDetail>,
     palette: &Palette,

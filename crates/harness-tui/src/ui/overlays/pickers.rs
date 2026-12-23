@@ -94,7 +94,7 @@ pub(in crate::ui) fn render_effort_selection(
 pub(in crate::ui) fn render_model_selection(
     frame: &mut Frame,
     area: Rect,
-    sel: &mut ModelSelection,
+    sel: &ModelSelection,
     palette: &Palette,
 ) {
     let popup = centered_rect(72, 58, area);
@@ -218,7 +218,7 @@ pub(in crate::ui) fn render_model_selection(
 pub(in crate::ui) fn render_session_selection(
     frame: &mut Frame,
     area: Rect,
-    sel: &mut SessionSelection,
+    sel: &SessionSelection,
     palette: &Palette,
 ) {
     let popup = centered_rect(82, 60, area);

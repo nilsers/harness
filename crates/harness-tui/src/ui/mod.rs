@@ -194,10 +194,10 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     if let Some(ref sel) = app.effort_selection {
         render_effort_selection(frame, area, sel, palette);
     }
-    if let Some(ref mut sel) = app.model_selection {
+    if let Some(ref sel) = app.model_selection {
         render_model_selection(frame, area, sel, palette);
     }
-    if let Some(ref mut sel) = app.session_selection {
+    if let Some(ref sel) = app.session_selection {
         render_session_selection(frame, area, sel, palette);
     } else if sidebar_as_modal {
         if let Some(ref mut sel) = app.session_sidebar {
@@ -237,7 +237,7 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     if let Some(ref sel) = app.skill_selection {
         render_skill_selection(frame, area, sel, palette, app.icon_mode);
     }
-    if let Some(ref mut sel) = app.mcp_selection {
+    if let Some(ref sel) = app.mcp_selection {
         render_mcp_selection(frame, area, sel, palette);
     }
     if app.show_help_modal {
