@@ -444,7 +444,10 @@ fn project_entry_openai(entry: &LogEntry, out: &mut Vec<Message>) {
             out.push(Message::tool(call_id, text));
         }
         LogEntry::Snapshot { messages } => {
-            out.extend(messages.iter().cloned());
+            let imported = SessionLog::from_legacy_messages(messages);
+            for entry in imported.entries() {
+                project_entry_openai(entry, out);
+            }
         }
     }
 }
@@ -592,5 +595,87 @@ mod tests {
         assert!(messages
             .iter()
             .any(|message| message.text_lossy().contains("summary")));
+    }
+    #[test]
+    fn snapshot_projection_matches_legacy_messages_for_images_and_repairs() {
+        let image = ImageAttachment {
+            id: "0123456789abcdef".to_string(),
+            format: crate::image::ImageFormat::Png,
+            width: Some(2),
+            height: Some(1),
+            byte_len: 68,
+            label: "pixel.png".to_string(),
+            resize_note: None,
+        };
+        let messages = vec![
+            Message::system("sys"),
+            Message::user_with_images("look", std::slice::from_ref(&image)),
+            Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "call".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+            Message::tool("call", "ok"),
+            Message::user("next"),
+        ];
+        let legacy = SessionLog::from_legacy_messages(&messages);
+        let mut snapshot = SessionLog::new();
+        snapshot.push_snapshot(messages);
+        assert_eq!(
+            snapshot.project_openai_messages(),
+            legacy.project_openai_messages()
+        );
+    }
+
+    #[test]
+    fn snapshot_projection_handles_interleaved_legacy_tool_results() {
+        let messages = vec![
+            Message::system("sys"),
+            Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "one".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+            Message::user("follow up"),
+            Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "two".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+            Message::tool("two", "done"),
+            Message::tool("orphan", "ignored"),
+            Message::assistant("all done"),
+        ];
+        let legacy = SessionLog::from_legacy_messages(&messages);
+        let mut snapshot = SessionLog::new();
+        snapshot.push_snapshot(messages);
+        assert_eq!(
+            snapshot.project_openai_messages(),
+            legacy.project_openai_messages()
+        );
     }
 }
