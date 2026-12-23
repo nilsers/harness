@@ -1,3 +1,4 @@
+mod jobs;
 use anyhow::Result;
 use clap::Parser;
 use std::sync::Arc;
@@ -62,7 +63,7 @@ async fn main() -> Result<()> {
     }
 
     if let Some(SubCommand::Jobs(ref jobs_args)) = config.command {
-        let cmd = match harness_agent::headless::try_build_jobs_command(jobs_args) {
+        let cmd = match jobs::try_build_jobs_command(jobs_args) {
             Ok(cmd) => cmd,
             Err(msg) => {
                 eprintln!("Error: {msg}");
