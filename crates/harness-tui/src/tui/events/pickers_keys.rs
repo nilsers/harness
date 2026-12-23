@@ -159,7 +159,7 @@ async fn apply_mcp_picker_action(
                 refresh_mcp_modal(app).await;
             } else {
                 app.mcp_selection = None;
-                crate::tui::commands::misc_cmds::start_mcp_login(app, &name, true, event_tx);
+                crate::mcp_commands::start_mcp_login(app, &name, true, event_tx);
             }
         }
         McpPickerAction::TrustToggle(name) => {

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod markdown;
+mod mcp_commands;
 pub mod mention;
 pub mod slash_commands;
 pub mod state;
