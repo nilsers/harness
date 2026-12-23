@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, compaction integration: appended snapshots for observation masking,
+  summary compaction, fallback trimming, and provider recovery. All 67 agent tests
+  and the full gate passed. The duplicate wire vector is next to remove behind a
+  compatibility accessor.
+
 - 2026-12-23, first agent integration: new turn events now go through
   `SessionLog` with a snapshot fallback for legacy direct mutations. All 67 agent
   tests and the full gate passed. Compaction remains the next isolated change.

@@ -494,6 +494,7 @@ impl<C: LlmClient> Agent<C> {
             .unwrap_or(0);
         let removed = self.messages.len().saturating_sub(cut);
         self.messages.truncate(cut);
+        self.log.push_snapshot(self.messages.clone());
         debug_log::log(
             "agent.repair",
             &format!("dropped {removed} message(s) after last user message (provider 400)"),

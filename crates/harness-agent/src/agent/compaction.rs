@@ -778,6 +778,9 @@ impl<C: LlmClient> Agent<C> {
 
         let (offloaded, saved) = aged_tool_offload_pass(&mut self.messages, "aged-tool");
         if offloaded {
+            self.log.push_snapshot(self.messages.clone());
+        }
+        if offloaded {
             if self.context_tokens_anchored {
                 self.context_tokens = self.context_tokens.saturating_sub(saved);
             } else {
@@ -804,6 +807,9 @@ impl<C: LlmClient> Agent<C> {
         }
 
         let (masked, masked_saved) = mask_aged_tool_observations(&mut self.messages, "masked-tool");
+        if masked {
+            self.log.push_snapshot(self.messages.clone());
+        }
         if masked {
             if self.context_tokens_anchored {
                 self.context_tokens = self.context_tokens.saturating_sub(masked_saved);
@@ -908,6 +914,7 @@ impl<C: LlmClient> Agent<C> {
             };
             head.extend(keep);
             self.messages = head;
+            self.log.push_snapshot(self.messages.clone());
             self.context_tokens = estimate_messages_tokens(&self.messages)
                 + estimate_tools_tokens(&self.current_tool_definitions);
             self.context_tokens_stale = false;
@@ -931,6 +938,7 @@ impl<C: LlmClient> Agent<C> {
                 task_ctx.as_deref(),
             ) {
                 self.messages = trimmed;
+                self.log.push_snapshot(self.messages.clone());
                 if self.last_summary.is_none() && self.messages.len() > 1 {
                     let text = self.messages[1].text_lossy().into_owned();
                     if !text.is_empty() {
