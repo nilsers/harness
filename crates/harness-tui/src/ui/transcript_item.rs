@@ -430,7 +430,7 @@ pub(super) fn append_transcript_item(
             let prefix = match kind.builtin_kind() {
                 Some(ToolKind::Bash) => "  $ ",
                 Some(ToolKind::ExecuteCode) => "  >>> ",
-                Some(ToolKind::Skill | ToolKind::Tasks) | None => "  ",
+                Some(ToolKind::Skill | ToolKind::Tasks | ToolKind::ToolSearch) | None => "  ",
             };
             lines.push(Line::from(Span::styled(
                 format!("{prefix}{command}"),
@@ -455,7 +455,7 @@ pub(super) fn append_transcript_item(
             let prefix = match kind.builtin_kind() {
                 Some(ToolKind::Bash) => "  $ ",
                 Some(ToolKind::ExecuteCode) => "  >>> ",
-                Some(ToolKind::Skill | ToolKind::Tasks) | None => "  ",
+                Some(ToolKind::Skill | ToolKind::Tasks | ToolKind::ToolSearch) | None => "  ",
             };
             lines.push(Line::from(Span::styled(
                 format!("{prefix}{command}"),

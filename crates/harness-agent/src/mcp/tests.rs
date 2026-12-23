@@ -32,7 +32,7 @@ fn trusted_test_config(name: &str, command: &str, args: &[&str]) -> McpServerCon
     }
 }
 
-const FAKE_SERVER: &str = r#"import os, sys, json
+pub(crate) const FAKE_SERVER: &str = r#"import os, sys, json
 
 for line in sys.stdin:
     line = line.strip()

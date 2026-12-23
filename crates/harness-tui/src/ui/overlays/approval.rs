@@ -53,6 +53,7 @@ pub(in crate::ui) fn render_approval_modal(
         ToolRoute::Builtin(ToolKind::ExecuteCode) => "execute Python code",
         ToolRoute::Builtin(ToolKind::Skill) => "load a skill",
         ToolRoute::Builtin(ToolKind::Tasks) => "update session tasks",
+        ToolRoute::Builtin(ToolKind::ToolSearch) => "search MCP tools",
         ToolRoute::Mcp { .. } => "call an MCP tool",
     };
     let mut lines = Vec::new();
@@ -88,6 +89,7 @@ pub(in crate::ui) fn render_approval_modal(
             ToolRoute::Builtin(ToolKind::ExecuteCode)
             | ToolRoute::Builtin(ToolKind::Skill)
             | ToolRoute::Builtin(ToolKind::Tasks)
+            | ToolRoute::Builtin(ToolKind::ToolSearch)
             | ToolRoute::Mcp { .. } => "  ",
         };
         lines.push(Line::from(Span::styled(

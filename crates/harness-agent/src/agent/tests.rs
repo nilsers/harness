@@ -1221,6 +1221,78 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
+async fn tool_search_discovers_mcp_schema_without_eager_definitions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::mcp::{config::McpServerConfig, McpManager};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "harness_tool_search_test_{}_{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let script = dir.join("server.py");
+    std::fs::write(&script, crate::mcp::tests::FAKE_SERVER)?;
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let cfg_server = McpServerConfig {
+        name: "search.srv".to_string(),
+        source: crate::mcp::config::ConfigSource::Global,
+        spec: crate::mcp::config::McpServerSpec::Stdio {
+            command: python,
+            args: vec![script.to_string_lossy().to_string()],
+            env: Default::default(),
+        },
+        workdir: None,
+        timeout_secs: 5,
+        requires_approval: false,
+        read_only: false,
+    };
+    let manager = std::sync::Arc::new(McpManager::from_configs(vec![cfg_server]).await);
+    let client = Arc::new(MockLlmClient::new(vec![
+        tool_response(
+            "search_call",
+            "tool_search",
+            serde_json::json!({"query":"echo"}),
+            100,
+        ),
+        text_response("Found it.", 100),
+    ]));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto)
+        .with_mcp_manager(manager.clone())
+        .await;
+    assert!(!agent
+        .all_tool_definitions()
+        .await
+        .iter()
+        .any(|d| d.function.name == "mcp_search_srv_echo"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Search for echo", &tx).await;
+    let events = drain_events(&mut rx);
+    let output = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::ToolResult {
+                kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::ToolSearch),
+                output,
+                ..
+            } => Some(output.stdout.clone()),
+            _ => None,
+        })
+        .ok_or("tool_search result was missing")?;
+    assert!(
+        output.contains("mcp_search_srv_echo"),
+        "unexpected search output: {output}"
+    );
+    manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[tokio::test]
 async fn mcp_respects_plan_mode_read_only_requires_approval_and_truncates_output() {
     use crate::mcp::{config::McpServerConfig, McpManager};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2158,6 +2230,7 @@ fn tool_inventory_matches_tool_definitions_and_prompt_when_enabled() {
         crate::tool::ToolKind::Bash,
         crate::tool::ToolKind::ExecuteCode,
         crate::tool::ToolKind::Skill,
+        crate::tool::ToolKind::ToolSearch,
         crate::tool::ToolKind::Tasks,
     ] {
         let name = kind.name();

@@ -745,6 +745,7 @@ pub(super) async fn run_tool_calls<C: LlmClient>(
                 .map(|a| (a.skill_id, None, false, None))
                 .map_err(|e| format!("Failed to parse skill arguments: {e}")),
             ToolKind::Tasks => Err("tasks tool is handled separately".to_string()),
+            ToolKind::ToolSearch => Ok((call.function.arguments.clone(), Some(30), false, None)),
         };
 
         let (payload, timeout_opt, background, job_timeout_opt) = match parsed {

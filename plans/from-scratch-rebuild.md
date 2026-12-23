@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, MCP discovery milestone: added `tool_search` with query/name args,
+  read-only guardrail classification, and manager-backed search/detail calls.
+  The end-to-end fixture proves lazy schemas stay omitted and search reaches the
+  real MCP server. All 67 agent tests and clippy passed.
+
 - 2026-12-23, final blocker: the attempted `EventSession` agent-loop migration
   caused 12 behavioral test failures across compaction, image hydration, prompt
   prefix stability, and legacy repair tests. The uncommitted migration was

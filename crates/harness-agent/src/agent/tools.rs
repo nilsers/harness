@@ -301,6 +301,55 @@ pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
             }
             res
         }
+        ToolKind::ToolSearch => {
+            let parsed = serde_json::from_str::<crate::tool::ToolSearchArgs>(payload);
+            let output = match parsed {
+                Ok(args) if args.name.is_some() && args.query.is_none() => {
+                    let name = args.name.as_deref().unwrap_or_default();
+                    match agent.mcp.describe_tool(name).await {
+                        Some(detail) => ToolOutput {
+                            exit_code: Some(0),
+                            timed_out: false,
+                            stdout: serde_json::to_string(&detail)
+                                .unwrap_or_else(|error| format!("Error: {error}")),
+                            stderr: String::new(),
+                        },
+                        None => ToolOutput {
+                            exit_code: Some(1),
+                            timed_out: false,
+                            stdout: String::new(),
+                            stderr: format!("Error: MCP tool '{name}' was not found"),
+                        },
+                    }
+                }
+                Ok(args) if args.query.is_some() || args.name.is_none() => {
+                    let hits = agent
+                        .mcp
+                        .search_tools(args.query.as_deref().unwrap_or_default(), args.limit)
+                        .await;
+                    ToolOutput {
+                        exit_code: Some(0),
+                        timed_out: false,
+                        stdout: serde_json::to_string(&hits)
+                            .unwrap_or_else(|error| format!("Error: {error}")),
+                        stderr: String::new(),
+                    }
+                }
+                Ok(_) => ToolOutput {
+                    exit_code: Some(1),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: "Error: provide exactly one of query or name".to_string(),
+                },
+                Err(error) => ToolOutput {
+                    exit_code: Some(1),
+                    timed_out: false,
+                    stdout: String::new(),
+                    stderr: format!("Error: invalid tool_search arguments: {error}"),
+                },
+            };
+            Ok(output)
+        }
         ToolKind::Skill => {
             let output = match agent.skills.get_for_model(payload) {
                 Some(skill) => ToolOutput {

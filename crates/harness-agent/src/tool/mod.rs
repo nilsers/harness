@@ -44,6 +44,7 @@ pub const BASH_TOOL_NAME: &str = "bash";
 pub const PYTHON_TOOL_NAME: &str = "execute_code";
 pub const SKILL_TOOL_NAME: &str = "skill";
 pub const TASKS_TOOL_NAME: &str = "tasks";
+pub const TOOL_SEARCH_TOOL_NAME: &str = "tool_search";
 pub use harness_code::process::MAX_TIMEOUT_SECS;
 pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 pub const DEFAULT_INLINE_TOOL_OUTPUT_BYTES: usize = 4_096;
@@ -78,6 +79,7 @@ pub enum ToolKind {
     Bash,
     Skill,
     Tasks,
+    ToolSearch,
     #[default]
     ExecuteCode,
 }
@@ -189,6 +191,7 @@ impl ToolKind {
             ToolKind::Bash => BASH_TOOL_NAME,
             ToolKind::Skill => SKILL_TOOL_NAME,
             ToolKind::Tasks => TASKS_TOOL_NAME,
+            ToolKind::ToolSearch => TOOL_SEARCH_TOOL_NAME,
             ToolKind::ExecuteCode => PYTHON_TOOL_NAME,
         }
     }
@@ -198,6 +201,7 @@ impl ToolKind {
             BASH_TOOL_NAME => Some(ToolKind::Bash),
             SKILL_TOOL_NAME => Some(ToolKind::Skill),
             TASKS_TOOL_NAME => Some(ToolKind::Tasks),
+            TOOL_SEARCH_TOOL_NAME => Some(ToolKind::ToolSearch),
             PYTHON_TOOL_NAME => Some(ToolKind::ExecuteCode),
             _ => None,
         }
@@ -248,6 +252,20 @@ pub struct ExecuteCodeArgs {
     pub code: String,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ToolSearchArgs {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default = "default_tool_search_limit")]
+    pub limit: usize,
+}
+
+fn default_tool_search_limit() -> usize {
+    20
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -307,11 +325,31 @@ pub fn tool_definitions_for(tasks_enabled: bool) -> Vec<ToolDefinition> {
         bash_tool_definition(),
         execute_code_tool_definition(),
         skill_tool_definition(),
+        tool_search_tool_definition(),
     ];
     if tasks_enabled {
         defs.push(tasks_tool_definition());
     }
     defs
+}
+
+pub fn tool_search_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        kind: "function".to_string(),
+        function: FunctionDefinition {
+            name: TOOL_SEARCH_TOOL_NAME.to_string(),
+            description: "Search connected MCP tools and inspect their schemas. Returns matching tool names, descriptions, and input schemas.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Text to match against server, tool, or description."},
+                    "name": {"type": "string", "description": "Exact MCP wire name to inspect."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}
+                },
+                "anyOf": [{"required": ["query"]}, {"required": ["name"]}]
+            }),
+        },
+    }
 }
 
 pub fn tasks_tool_definition() -> ToolDefinition {

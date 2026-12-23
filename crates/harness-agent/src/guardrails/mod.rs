@@ -23,7 +23,7 @@ pub enum PlanModeDecision {
 pub fn classify_command_risk(kind: ToolKind, payload: &str, workdir: &Path) -> CommandRisk {
     match kind {
         ToolKind::Bash => risk::classify_bash_risk(payload, workdir),
-        ToolKind::Skill | ToolKind::Tasks => CommandRisk::Safe,
+        ToolKind::Skill | ToolKind::Tasks | ToolKind::ToolSearch => CommandRisk::Safe,
         ToolKind::ExecuteCode => risk::classify_python_risk(payload, workdir),
     }
 }
@@ -33,7 +33,7 @@ pub fn classify_plan_mode_command(kind: ToolKind, payload: &str) -> PlanModeDeci
 
     let risk = match kind {
         ToolKind::Bash => risk::classify_bash_risk(payload, Path::new(".")),
-        ToolKind::Skill | ToolKind::Tasks => CommandRisk::Safe,
+        ToolKind::Skill | ToolKind::Tasks | ToolKind::ToolSearch => CommandRisk::Safe,
         ToolKind::ExecuteCode => risk::classify_python_risk(payload, Path::new(".")),
     };
     if let CommandRisk::HighRisk { reason } = risk {
@@ -48,7 +48,10 @@ pub fn classify_plan_mode_command(kind: ToolKind, payload: &str) -> PlanModeDeci
         };
     }
 
-    if matches!(kind, ToolKind::Skill | ToolKind::Tasks) {
+    if matches!(
+        kind,
+        ToolKind::Skill | ToolKind::Tasks | ToolKind::ToolSearch
+    ) {
         return PlanModeDecision::AllowReadOnly;
     }
 

@@ -5,7 +5,7 @@ pub mod inventory;
 pub mod oauth;
 mod stdio;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod types;
 
 use std::collections::{HashMap, HashSet};
