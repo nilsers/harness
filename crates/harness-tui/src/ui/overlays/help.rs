@@ -97,7 +97,7 @@ const KEYBINDING_SECTIONS: &[(&str, &[(&str, &str)])] = &[
 pub(in crate::ui) fn render_help_overlay(
     frame: &mut Frame,
     area: Rect,
-    app: &mut UiState,
+    app: &UiState,
     palette: &Palette,
 ) {
     let popup = centered_rect(76, 84, area);
@@ -170,9 +170,7 @@ pub(in crate::ui) fn render_help_overlay(
     let body = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
     let total_rows = body.line_count(sections[0].width.max(1));
     let max_scroll = total_rows.saturating_sub(sections[0].height as usize);
-    app.help_max_scroll = max_scroll.min(u16::MAX as usize) as u16;
     let scroll = (app.help_scroll as usize).min(max_scroll) as u16;
-    app.help_scroll = scroll;
     frame.render_widget(body.scroll((scroll, 0)), sections[0]);
     if max_scroll > 0 {
         render_vertical_scrollbar(frame, sections[0], max_scroll, scroll as usize);

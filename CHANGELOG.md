@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Render the help overlay from read-only `UiState` with local scroll clamping [#93d317d] (`./scripts/check.sh` all stages passed)
 - Rename the TUI state container to `UiState` across event, reducer, and render modules [#7dc9d67] (`./scripts/check.sh` all stages passed)
 - Route Vim input motions and line deletion through the input reducer [#7c4dced] (`vim_motions_and_line_deletion_preserve_utf8`, `./scripts/check.sh` all stages passed)
 - Keep clap value parsing in the `harness` binary and remove clap from the agent, provider, and TUI crates [#5692ab4] (`parser::tests`, `cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
