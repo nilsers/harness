@@ -118,6 +118,14 @@ impl InputState {
         self.cursor = position;
     }
 
+    pub fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor = self.text.chars().count();
+    }
+
     pub fn from_app(app: &crate::state::App) -> Self {
         Self {
             text: app.input.clone(),
@@ -167,6 +175,8 @@ impl InputState {
             KeyCode::Delete => self.delete(),
             KeyCode::Left => self.move_left(),
             KeyCode::Right => self.move_right(),
+            KeyCode::Home => self.move_home(),
+            KeyCode::End => self.move_end(),
             KeyCode::Up => {
                 return self.previous_history();
             }
@@ -261,6 +271,20 @@ mod tests {
         assert!(state.next_history());
         assert_eq!(state.text, "draft 🚀");
         assert_eq!(state.history_index, None);
+    }
+
+    #[test]
+    fn home_end_and_alt_arrows_preserve_utf8() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = InputState::new("one two 🚀");
+        assert!(state.reduce(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE)));
+        assert_eq!(state.cursor, 0);
+        assert!(state.reduce(KeyEvent::new(KeyCode::End, KeyModifiers::NONE)));
+        assert_eq!(state.cursor, state.text.chars().count());
+        assert!(state.reduce(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT)));
+        assert_eq!(state.cursor, 8);
+        assert!(state.reduce(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT)));
+        assert_eq!(state.cursor, state.text.chars().count());
     }
 
     #[test]

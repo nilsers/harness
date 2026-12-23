@@ -25,6 +25,16 @@ fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
     }
 }
 
+fn reduce_cursor_edit(app: &mut App, key: KeyEvent) -> bool {
+    let mut state = InputState::from_app(app);
+    if state.reduce(key) {
+        state.apply_to(app);
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) async fn handle_main_key(
     app: &mut App,
     key: KeyEvent,
@@ -200,16 +210,16 @@ pub(super) async fn handle_main_key(
             reduce_plain_edit(app, key);
         }
         KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
-            app.move_word_left();
+            reduce_cursor_edit(app, key);
         }
         KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
-            app.move_word_right();
+            reduce_cursor_edit(app, key);
         }
         KeyCode::Left => {
-            reduce_plain_edit(app, key);
+            reduce_cursor_edit(app, key);
         }
         KeyCode::Right => {
-            reduce_plain_edit(app, key);
+            reduce_cursor_edit(app, key);
         }
         KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.scroll_to_top();
@@ -221,14 +231,14 @@ pub(super) async fn handle_main_key(
             if app.input.is_empty() && app.max_scroll > 0 {
                 app.scroll_to_top();
             } else {
-                app.cursor = 0;
+                reduce_cursor_edit(app, key);
             }
         }
         KeyCode::End => {
             if app.input.is_empty() && matches!(app.scroll_state, ScrollState::Manual(_)) {
                 app.scroll_to_bottom();
             } else {
-                app.cursor = app.input.chars().count();
+                reduce_cursor_edit(app, key);
             }
         }
         KeyCode::PageUp => {

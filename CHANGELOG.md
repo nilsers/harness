@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Route TUI Home, End, and Alt-arrow cursor keys through the input reducer [#62d61cd] (`home_end_and_alt_arrows_preserve_utf8`, `./scripts/check.sh` all stages passed)
 - Compact default `/mcp list` and `harness mcp list` output to a single summary header plus per-server status, transport, source, and counts, and colorize MCP status badges in TUI transcript rendering [#59f7722] (`ui::tests::renders_colorized_mcp_list_transcript_item`, `./scripts/check.sh` all stages passed)
 
 ## [2.0.0] – 2026-12-22
