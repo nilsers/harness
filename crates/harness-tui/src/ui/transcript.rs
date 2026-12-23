@@ -6,6 +6,7 @@ use ratatui::Frame;
 
 use crate::state::url::compute_url_hits;
 use crate::state::{AgentStatus, ScrollState, UiState};
+
 use crate::theme::Palette;
 
 use super::badge_style;
@@ -75,6 +76,7 @@ pub(super) fn prepare_transcript_cache(app: &mut UiState, width: u16, palette: &
     }
 }
 
+#[derive(Clone)]
 pub struct TranscriptRender {
     pub visible_cells: Vec<Vec<String>>,
     pub url_hits: Vec<crate::state::url::UrlHit>,
@@ -86,6 +88,23 @@ pub struct TranscriptRender {
     pub transcript_viewport_height: u16,
     pub collapsible_header_rows: Vec<(u16, usize)>,
     pub transcript_row_map: Vec<Option<(usize, usize)>>,
+}
+
+impl Default for TranscriptRender {
+    fn default() -> Self {
+        Self {
+            visible_cells: Vec::new(),
+            url_hits: Vec::new(),
+            jump_pill_area: None,
+            transcript_area: Rect::default(),
+            max_scroll: 0,
+            scroll_state: ScrollState::FollowBottom,
+            unread_below: false,
+            transcript_viewport_height: 0,
+            collapsible_header_rows: Vec::new(),
+            transcript_row_map: Vec::new(),
+        }
+    }
 }
 
 pub(super) fn apply_transcript_render(app: &mut UiState, rendered: TranscriptRender) {

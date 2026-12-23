@@ -1952,7 +1952,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
         Ok(t) => t,
         Err(e) => panic!("terminal: {e}"),
     };
-    if let Err(e) = term.draw(|f| crate::ui::render(f, &mut app, &crate::theme::Palette::ansi())) {
+    if let Err(e) = crate::ui::draw(&mut term, &mut app, &crate::theme::Palette::ansi()) {
         panic!("draw: {e}");
     }
     let Some(bar_rect) = app.tasks_bar_area else {
@@ -1976,7 +1976,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
     assert!(app.show_tasks_drawer);
 
     // Re-render with drawer open and scrolled transcript, then click the updated visible bar rect
-    if let Err(e) = term.draw(|f| crate::ui::render(f, &mut app, &crate::theme::Palette::ansi())) {
+    if let Err(e) = crate::ui::draw(&mut term, &mut app, &crate::theme::Palette::ansi()) {
         panic!("draw open: {e}");
     }
     let Some(updated_bar) = app.tasks_bar_area else {
@@ -2192,10 +2192,7 @@ fn renders_code_index_finished_toast_cleanly() {
         Some(terminal) => terminal,
         None => panic!("terminal"),
     };
-    if terminal
-        .draw(|f| crate::ui::render(f, &mut app, &crate::theme::Palette::ansi()))
-        .is_err()
-    {
+    if crate::ui::draw(&mut terminal, &mut app, &crate::theme::Palette::ansi()).is_err() {
         panic!("draw");
     }
     let rendered = terminal

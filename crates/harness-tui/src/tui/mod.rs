@@ -255,7 +255,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
                 "Relaunching with updated binary…".to_string(),
             ));
             let palette = crate::theme::palette_for(app.theme);
-            let _ = guard.terminal.draw(|f| ui::render(f, &mut app, &palette));
+            let _ = ui::draw(&mut guard.terminal, &mut app, &palette);
             break;
         }
 
@@ -272,7 +272,7 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
 
         if needs_redraw {
             let palette = crate::theme::palette_for(app.theme);
-            guard.terminal.draw(|f| ui::render(f, &mut app, &palette))?;
+            ui::draw(&mut guard.terminal, &mut app, &palette)?;
             needs_redraw = false;
         }
 

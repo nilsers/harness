@@ -8,16 +8,17 @@ mod streaming;
 mod tasks;
 #[cfg(test)]
 mod tests;
-mod transcript;
+pub mod transcript;
 mod transcript_item;
 mod welcome;
 
+use ratatui::backend::Backend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
-use ratatui::Frame;
+use ratatui::{Frame, Terminal};
 
 use crate::slash_commands::matching_slash_commands;
 use crate::state::{AgentStatus, ToastLevel, UiState};
@@ -37,14 +38,46 @@ use overlays::{
 use tasks::{
     render_tasks_bar, render_tasks_drawer, tasks_bar_height, tasks_drawer_height, TasksBarProps,
 };
-use transcript::{apply_transcript_render, prepare_transcript_cache, render_transcript};
+use transcript::{apply_transcript_render, render_transcript};
 pub use transcript_item::{is_read_tool_command, parse_tool_path, ToolPath};
 
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const MAX_INPUT_VISIBLE_LINES: usize = 6;
 
+#[derive(Clone)]
+pub struct RenderOutput {
+    pub layout: RenderLayout,
+    pub transcript: transcript::TranscriptRender,
+}
+
+impl RenderLayout {
+    fn empty() -> Self {
+        Self {
+            transcript_width: 0,
+            transcript: None,
+            tasks_bar_area: None,
+            sidebar_area: None,
+            sidebar_item_rects: Vec::new(),
+            last_input_width: 1,
+        }
+    }
+}
+
+impl Default for RenderOutput {
+    fn default() -> Self {
+        Self {
+            layout: RenderLayout::empty(),
+            transcript: transcript::TranscriptRender::default(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct RenderLayout {
+    pub transcript_width: u16,
+    pub transcript: Option<transcript::TranscriptRender>,
+
     pub tasks_bar_area: Option<Rect>,
     pub sidebar_area: Option<Rect>,
     pub sidebar_item_rects: Vec<(Rect, usize)>,
@@ -53,7 +86,58 @@ pub struct RenderLayout {
 
 pub fn prepare_render_layout(app: &UiState, area: Rect) -> RenderLayout {
     let prefix = input_prefix(&InputView::from_state(app));
+    let inner_input_width = area.width.saturating_sub(prefix.len() as u16).max(1) as usize;
+    let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width);
+    let input_height = (visual_input_lines.len().clamp(1, MAX_INPUT_VISIBLE_LINES) as u16) + 2;
+    let queue_height = if app.queued_messages.is_empty() { 0 } else { 1 };
+    let attachment_height = if app.pending_images.is_empty() { 0 } else { 1 };
+    let search_height = if app.search.active { 1 } else { 0 };
+    let topbar_height = topbar_visible(app) as u16;
+    let footer_height = status_footer_height(app) as u16;
+    let bar_height = tasks_bar_height(app.tasks_enabled, &app.tasks);
+    let available_for_drawer = area.height.saturating_sub(
+        topbar_height
+            + bar_height
+            + search_height
+            + queue_height
+            + attachment_height
+            + input_height
+            + footer_height
+            + 5,
+    );
+    let drawer_height = tasks_drawer_height(
+        app.tasks_enabled,
+        &app.tasks,
+        app.show_tasks_drawer,
+        available_for_drawer,
+    );
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(topbar_height),
+            Constraint::Min(5),
+            Constraint::Length(drawer_height),
+            Constraint::Length(bar_height),
+            Constraint::Length(search_height),
+            Constraint::Length(queue_height),
+            Constraint::Length(attachment_height),
+            Constraint::Length(input_height),
+            Constraint::Length(footer_height),
+        ])
+        .split(area);
+    let transcript_width = if app.session_sidebar.is_some() && chunks[1].width >= 60 {
+        let sidebar_width = if area.width < 110 { 28 } else { 36 };
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(30), Constraint::Length(sidebar_width)])
+            .split(chunks[1])[0]
+            .width
+    } else {
+        chunks[1].width
+    };
     RenderLayout {
+        transcript_width,
+        transcript: None,
         tasks_bar_area: None,
         sidebar_area: None,
         sidebar_item_rects: Vec::new(),
@@ -61,16 +145,45 @@ pub fn prepare_render_layout(app: &UiState, area: Rect) -> RenderLayout {
     }
 }
 
-pub fn apply_render_layout(app: &mut UiState, layout: RenderLayout) {
+pub fn draw<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut UiState,
+    palette: &Palette,
+) -> std::io::Result<()> {
+    let size = terminal.size()?;
+    let area = Rect::new(0, 0, size.width, size.height);
+    let layout = prepare_render(app, area, palette);
+    let mut output = RenderOutput::default();
+    terminal.draw(|frame| {
+        output = render(frame, app, palette, &layout);
+    })?;
+    apply_render(app, output);
+    Ok(())
+}
+
+pub fn apply_render(app: &mut UiState, output: RenderOutput) {
+    apply_transcript_render(app, output.transcript);
+    let layout = output.layout;
     app.tasks_bar_area = layout.tasks_bar_area;
     app.sidebar_area = layout.sidebar_area;
     app.sidebar_item_rects = layout.sidebar_item_rects;
     app.last_input_width = layout.last_input_width;
 }
 
-pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
+pub fn prepare_render(app: &mut UiState, area: Rect, palette: &Palette) -> RenderLayout {
+    let layout = prepare_render_layout(app, area);
+    transcript::prepare_transcript_cache(app, layout.transcript_width, palette);
+    layout
+}
+
+pub fn render(
+    frame: &mut Frame,
+    app: &UiState,
+    palette: &Palette,
+    layout: &RenderLayout,
+) -> RenderOutput {
     let area = frame.area();
-    let mut layout = prepare_render_layout(app, area);
+    let mut layout = layout.clone();
     let inner_input_width = layout.last_input_width;
     let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width);
     let input_height = (visual_input_lines.len().clamp(1, MAX_INPUT_VISIBLE_LINES) as u16) + 2;
@@ -122,9 +235,8 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(30), Constraint::Length(sidebar_width)])
             .split(chunks[1]);
-        prepare_transcript_cache(app, split[0].width, palette);
         let rendered = render_transcript(frame, split[0], app, palette);
-        apply_transcript_render(app, rendered);
+        layout.transcript = Some(rendered);
         layout.sidebar_area = Some(split[1]);
         if let Some(ref sidebar) = app.session_sidebar {
             let rects = render_session_sidebar(frame, split[1], sidebar, palette);
@@ -132,9 +244,8 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
         }
         split[0]
     } else {
-        prepare_transcript_cache(app, chunks[1].width, palette);
         let rendered = render_transcript(frame, chunks[1], app, palette);
-        apply_transcript_render(app, rendered);
+        layout.transcript = Some(rendered);
         chunks[1]
     };
 
@@ -266,7 +377,11 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     if app.show_help_modal {
         render_help_overlay(frame, area, app, palette);
     }
-    apply_render_layout(app, layout);
+    let transcript = layout.transcript.take();
+    RenderOutput {
+        layout,
+        transcript: transcript.unwrap_or_default(),
+    }
 }
 
 pub(super) fn extend_band_backgrounds(buf: &mut Buffer, area: Rect, palette: &Palette) {

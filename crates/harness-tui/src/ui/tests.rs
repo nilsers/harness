@@ -14,14 +14,14 @@ use harness_agent::agent::ExecutionMode;
 use harness_agent::session::TranscriptItem;
 use harness_agent::tool::{ToolKind, ToolOutput, ToolRoute};
 
-use super::render;
+use super::draw;
 
 fn draw_checked(
     terminal: &mut Terminal<TestBackend>,
     app: &mut UiState,
     palette: &Palette,
 ) -> Result<(), std::io::Error> {
-    terminal.draw(|f| render(f, app, palette))?;
+    draw(terminal, app, palette)?;
     Ok(())
 }
 
@@ -46,8 +46,8 @@ fn draw_to_string(
     app: &mut UiState,
     palette: &Palette,
 ) -> String {
-    match terminal.draw(|f| render(f, app, palette)) {
-        Ok(_) => buffer_to_string(terminal),
+    match draw(terminal, app, palette) {
+        Ok(()) => buffer_to_string(terminal),
         Err(_) => String::new(),
     }
 }
@@ -194,9 +194,7 @@ fn renders_idle_transcript_and_tool_output() {
 
     let backend = TestBackend::new(90, 24);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("gpt-4o"));
@@ -219,9 +217,7 @@ fn renders_yolo_mode_footer_tag() {
 
     let backend = TestBackend::new(90, 24);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("(yolo)"));
@@ -241,9 +237,7 @@ fn renders_plan_mode_header_and_input() {
 
     let backend = TestBackend::new(90, 24);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("HARNESS"));
@@ -274,9 +268,7 @@ fn renders_approval_modal_when_pending() {
 
     let backend = TestBackend::new(90, 24);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Approve bash?"));
@@ -301,9 +293,7 @@ fn renders_mlx_badge_and_live_streaming_output() {
 
     let backend = TestBackend::new(100, 24);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     let footer_line = rendered.lines().rev().nth(1).unwrap_or("");
@@ -333,9 +323,7 @@ fn highlights_selected_transcript_cells_and_populates_visible_cells() {
 
     let backend = TestBackend::new(60, 12);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     assert_eq!(app.extract_selection_text(app.selection.unwrap()), "Select");
     let cell = &terminal.backend().buffer()[(1, 0)];
@@ -367,9 +355,7 @@ fn auto_scroll_shows_end_of_word_wrapped_response() {
 
     let backend = TestBackend::new(40, 14);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(
@@ -401,9 +387,7 @@ fn auto_scroll_shows_end_of_wide_unicode_wrapped_response() {
 
     let backend = TestBackend::new(32, 12);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(
@@ -432,23 +416,17 @@ fn manual_scroll_stays_pinned_when_new_items_arrive() {
 
     let backend = TestBackend::new(80, 14);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert!(app.max_scroll > 0);
 
     app.scroll_state = ScrollState::Manual(0);
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("TOP_SENTINEL_LINE"));
 
     app.transcript
         .push(TranscriptItem::Assistant("NEW_BOTTOM_MESSAGE".to_string()));
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered_after = buffer_to_string(&terminal);
     assert!(
         rendered_after.contains("TOP_SENTINEL_LINE"),
@@ -494,7 +472,7 @@ fn uses_only_terminal_theme_colors() {
     let backend = TestBackend::new(90, 28);
     let mut terminal = Terminal::new(backend).unwrap();
     let palette = Palette::ansi();
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
 
     let buf = terminal.backend().buffer();
     for cell in buf.content() {
@@ -531,9 +509,7 @@ fn renders_typed_input_and_positions_cursor() {
 
     let backend = TestBackend::new(60, 12);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(
@@ -559,9 +535,7 @@ fn renders_wrapped_long_input_around_cursor() {
 
     let backend = TestBackend::new(20, 12);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(
@@ -587,9 +561,7 @@ fn renders_non_ascii_input_without_clipping_or_panic() {
 
     let backend = TestBackend::new(60, 12);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(
@@ -611,9 +583,7 @@ fn status_is_hidden_when_idle_and_removed_from_header() {
 
     let backend = TestBackend::new(90, 16);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(!rendered.contains("Idle"));
@@ -632,9 +602,7 @@ fn renders_thinking_status_in_conversation() {
 
     let backend = TestBackend::new(90, 16);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     let footer_line = rendered.lines().last().unwrap_or("");
@@ -658,9 +626,7 @@ fn renders_executing_status_in_conversation_with_utf8_preview() {
 
     let backend = TestBackend::new(90, 16);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     let footer_line = rendered.lines().last().unwrap_or("");
@@ -688,9 +654,7 @@ fn renders_awaiting_approval_status_in_conversation() {
 
     let backend = TestBackend::new(90, 16);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     let footer_line = rendered.lines().last().unwrap_or("");
@@ -732,9 +696,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
 
     let backend = TestBackend::new(90, 40);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let collapsed = buffer_to_string(&terminal);
     assert!(collapsed.contains("▸ Thought (2.3s) · 20 chars (~5 tok)"));
     assert!(!collapsed.contains("Step 2"));
@@ -745,9 +707,7 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
     assert!(!collapsed.contains("line_10"));
 
     app.expand_details = true;
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let expanded = buffer_to_string(&terminal);
     assert!(expanded.contains("▾ Thought (2.3s)"));
     assert!(expanded.contains("Step 2"));
@@ -782,9 +742,7 @@ fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
 
     let backend = TestBackend::new(90, 18);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("75%/100k"), "footer:\n{rendered}");
@@ -796,9 +754,7 @@ fn renders_queue_banner_context_meter_compaction_and_unread_pill() {
     );
 
     app.scroll_to_bottom();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let bottom = buffer_to_string(&terminal);
     assert!(
         bottom.contains("Context compacted: 24 → 6 messages"),
@@ -821,9 +777,7 @@ fn renders_slash_command_autocomplete_popover() {
 
     let backend = TestBackend::new(90, 20);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Commands (Tab to complete)"));
@@ -845,9 +799,7 @@ fn renders_explicit_multiline_input_and_positions_cursor() {
 
     let backend = TestBackend::new(50, 16);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains(" line one"));
@@ -873,58 +825,42 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
         .push(TranscriptItem::Assistant("first **response**".to_string()));
 
     let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 2);
     assert_eq!(app.transcript_cache.streaming_renders, 0);
 
     app.input.push('x');
     app.cursor = 1;
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 2);
 
     app.status = AgentStatus::Streaming;
     app.streaming_content = "streaming **chunk**".to_string();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 2);
     assert_eq!(app.transcript_cache.streaming_renders, 1);
 
     app.spinner_tick = 1;
     app.input.push('y');
     app.cursor = 2;
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 2);
     assert_eq!(app.transcript_cache.streaming_renders, 1);
 
     app.transcript
         .push(TranscriptItem::Assistant("second response".to_string()));
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 3);
 
     app.expand_details = true;
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 6);
 
     let mut wider = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    wider
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut wider, &mut app, &Palette::ansi()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 9);
 
-    wider
-        .draw(|f| render(f, &mut app, &Palette::dark()))
-        .unwrap();
+    draw(&mut wider, &mut app, &Palette::dark()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 12);
 
     app.transcript = vec![
@@ -934,9 +870,7 @@ fn transcript_cache_reuses_committed_and_streaming_renders() {
     ];
     app.streaming_content.clear();
     app.status = AgentStatus::Idle;
-    wider
-        .draw(|f| render(f, &mut app, &Palette::dark()))
-        .unwrap();
+    draw(&mut wider, &mut app, &Palette::dark()).unwrap();
     assert_eq!(app.transcript_cache.items_rendered, 15);
     let rendered = buffer_to_string(&wider);
     assert!(rendered.contains("fresh_two"));
@@ -957,9 +891,7 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
         .push(TranscriptItem::Assistant("Select me".to_string()));
 
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert!(!app.visible_cells.is_empty());
     assert!(app.url_hits.is_empty());
 
@@ -967,16 +899,12 @@ fn skips_visible_cells_snapshot_when_selection_inactive() {
         anchor: (0, 0),
         focus: (5, 0),
     });
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert!(!app.visible_cells.is_empty());
     assert_eq!(app.extract_selection_text(app.selection.unwrap()), "Select");
 
     app.selection = None;
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     assert!(!app.visible_cells.is_empty());
 }
 
@@ -1004,17 +932,13 @@ fn viewport_slicing_renders_committed_and_long_streaming_across_scroll_positions
 
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
 
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let bottom = buffer_to_string(&terminal);
     assert!(bottom.contains("Stream line 11▌"), "bottom:\n{bottom}");
     assert!(bottom.contains("Streaming..."), "bottom:\n{bottom}");
 
     app.scroll_state = ScrollState::Manual(0);
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let top = buffer_to_string(&terminal);
     assert!(top.contains("TOP_COMMITTED"), "top:\n{top}");
     assert!(!top.contains("Stream line 11"));
@@ -1043,9 +967,7 @@ fn renders_role_avatars_timestamps_streaming_reasoning_and_error_box() {
     app.streaming_content = "Here is the final answer.".to_string();
 
     let mut terminal = Terminal::new(TestBackend::new(90, 26)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
 
     assert!(rendered.contains("Check status") && rendered.contains("[14:32 UTC]"));
@@ -1070,9 +992,7 @@ fn renders_session_sidebar_and_context_aware_footer() {
         Theme::Ansi,
     );
     let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let plan_rendered = buffer_to_string(&terminal);
     assert!(plan_rendered.contains("plan>"));
     assert!(plan_rendered.contains("(plan)"));
@@ -1103,9 +1023,7 @@ fn renders_session_sidebar_and_context_aware_footer() {
         "1700000000-cd34".to_string(),
     ));
 
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let sidebar_rendered = buffer_to_string(&terminal);
     assert!(sidebar_rendered.contains("Sessions (Ctrl+S)"));
     assert!(sidebar_rendered.contains("#ab12"));
@@ -1127,9 +1045,7 @@ fn renders_responsive_narrow_header_preserving_mode_and_percentage() {
     app.compact_tokens = 80_000;
 
     let mut terminal = Terminal::new(TestBackend::new(48, 12)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     let footer = rendered.lines().rev().nth(1).unwrap_or("");
     assert!(footer.contains("(confirm)"), "narrow footer:\n{footer}");
@@ -1146,9 +1062,7 @@ fn renders_welcome_card_when_transcript_is_empty() {
         Theme::Ansi,
     );
     let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Interactive Coding Agent"));
     assert!(rendered.contains(&format!("v{}", env!("CARGO_PKG_VERSION"))));
@@ -1169,16 +1083,12 @@ fn renders_multiline_line_indicator_and_vertical_cursor_navigation() {
     app.cursor = app.input.chars().count();
 
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Ln 3/3"), "rendered:\n{rendered}");
 
     assert!(app.move_cursor_vertical(-1));
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered2 = buffer_to_string(&terminal);
     assert!(rendered2.contains("Ln 2/3"), "rendered:\n{rendered2}");
 
@@ -1210,9 +1120,7 @@ fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
     app.push_live_tool_chunk("running 3 tests\ntest alpha ... ok\n");
 
     let mut terminal = Terminal::new(TestBackend::new(90, 22)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(
         rendered.contains("first secret thought"),
@@ -1230,9 +1138,7 @@ fn renders_toast_search_bar_per_item_expand_and_live_tool_tail() {
 
     app.search.active = true;
     app.search.query = "secret".to_string();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let searched = buffer_to_string(&terminal);
     assert!(searched.contains("FIND"), "search bar:\n{searched}");
     assert!(searched.contains("(1/1)"), "match count:\n{searched}");
@@ -1255,9 +1161,7 @@ fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
     app.system_prompt_scroll = 25;
 
     let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("System Prompt (Ctrl+P)"));
     assert!(
@@ -1280,9 +1184,7 @@ fn renders_scrollable_system_prompt_modal_and_narrow_sidebar_fallback() {
         "1700000000-other".to_string(),
     ));
     let mut narrow = Terminal::new(TestBackend::new(52, 16)).unwrap();
-    narrow
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut narrow, &mut app, &Palette::ansi()).unwrap();
     let narrow_rendered = buffer_to_string(&narrow);
     assert!(
         narrow_rendered.contains("Resume Session"),
@@ -1312,9 +1214,7 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
     app.model_selection = Some(sel);
 
     let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Select Model (3)"), "modal:\n{rendered}");
     assert!(
@@ -1328,9 +1228,7 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
         ms.filter.text = "llama".to_string();
         ms.clamp_selection();
     }
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let filtered = buffer_to_string(&terminal);
     assert!(
         filtered.contains("Select Model (1)"),
@@ -1356,9 +1254,7 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
     app.effort_selection = Some(sel);
 
     let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Reasoning Effort"), "modal:\n{rendered}");
     assert!(rendered.contains("medium"), "medium:\n{rendered}");
@@ -1382,7 +1278,7 @@ fn user_message_band_has_contiguous_padding_without_phantom_wrap_gap() {
 
     let palette = Palette::ansi();
     let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
 
     let buf = terminal.backend().buffer();
     for y in 1..4u16 {
@@ -1427,9 +1323,7 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
     let backend = TestBackend::new(90, 20);
     let mut terminal = Terminal::new(backend).unwrap();
 
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let collapsed = buffer_to_string(&terminal);
     assert!(
         collapsed.contains("[cargo-test] PASS: 104 passed, 0 failed, 0 ignored (1 suite(s))"),
@@ -1442,9 +1336,7 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
     );
 
     app.expand_details = true;
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let expanded = buffer_to_string(&terminal);
     assert!(
         expanded.contains("Compiling ring v0.17.14"),
@@ -1489,7 +1381,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
 
     let palette = Palette::dark();
     let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
     let collapsed = buffer_to_string(&terminal);
     assert!(
         collapsed.contains("read  src/main.rs:1-60"),
@@ -1513,7 +1405,7 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
     assert_eq!(buf[(0, 5)].bg, Color::Reset);
 
     app.expand_details = true;
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
     let expanded = buffer_to_string(&terminal);
     assert!(
         expanded.contains("fn main()"),
@@ -1537,9 +1429,7 @@ fn assistant_paragraphs_align_flush_left_without_leading_space() {
     ));
 
     let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     let first_line = rendered.lines().nth(1).unwrap_or("");
     assert!(
@@ -1572,9 +1462,7 @@ fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
     });
 
     let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(
         rendered.contains("git  diff src/theme.rs"),
@@ -1596,9 +1484,7 @@ fn footer_and_model_picker_reflect_model_specific_context_windows() {
     small_mlx.context_tokens = 16_384;
 
     let mut terminal = Terminal::new(TestBackend::new(90, 14)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut small_mlx, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut small_mlx, &Palette::ansi()).unwrap();
     let rendered = buffer_to_string(&terminal);
     assert!(
         rendered.contains("50%/32k"),
@@ -1614,9 +1500,7 @@ fn footer_and_model_picker_reflect_model_specific_context_windows() {
         ],
         "gpt-4o".to_string(),
     ));
-    terminal
-        .draw(|f| render(f, &mut small_mlx, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut small_mlx, &Palette::ansi()).unwrap();
     let modal = buffer_to_string(&terminal);
     assert!(modal.contains("[1.0M]"), "expected 1.0M badge:\n{modal}");
     assert!(modal.contains("[128k]"), "expected 128k badge:\n{modal}");
@@ -1645,7 +1529,7 @@ fn markdown_bands_extend_full_width_while_preserving_caps_pills_and_search() {
     assert_ne!(palette.inline_code_bg, Color::Reset);
     assert_ne!(palette.code_bg, Color::Reset);
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
 
     let buf = terminal.backend().buffer();
     // Row 1 is the H1 heading: col 0 matched search (" ") -> yellow reversed badge,
@@ -1704,7 +1588,7 @@ fn headings_extend_full_width_for_dark_and_light_even_with_block_glyphs() {
         let Ok(mut terminal) = Terminal::new(TestBackend::new(64, 16)) else {
             panic!("failed to create test terminal");
         };
-        if let Err(err) = terminal.draw(|f| render(f, &mut app, &palette)) {
+        if let Err(err) = draw(&mut terminal, &mut app, &palette) {
             panic!("failed to draw terminal: {err}");
         }
         let buf = terminal.backend().buffer();
@@ -1744,13 +1628,13 @@ fn transcript_cache_invalidates_committed_and_streaming_on_icon_mode_change() {
 
     let palette = Palette::ansi();
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
     let nerd_view = buffer_to_string(&terminal);
     assert!(nerd_view.contains("󰲡 Committed"), "nerd:\n{nerd_view}");
     assert!(nerd_view.contains("󰲣 Streaming"), "nerd:\n{nerd_view}");
 
     app.icon_mode = crate::markdown::IconMode::Unicode;
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
     let uni_view = buffer_to_string(&terminal);
     assert!(uni_view.contains("◈ Committed"), "unicode:\n{uni_view}");
     assert!(uni_view.contains("◆ Streaming"), "unicode:\n{uni_view}");
@@ -1784,7 +1668,7 @@ fn skill_detail_modal_renders_markdown_with_heading_bands() {
     let palette = Palette::dark();
     assert_ne!(palette.heading_bg[0], Color::Reset);
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    terminal.draw(|f| render(f, &mut app, &palette)).unwrap();
+    draw(&mut terminal, &mut app, &palette).unwrap();
     let view = buffer_to_string(&terminal);
     assert!(view.contains("◈ Overview"), "modal:\n{view}");
     assert!(view.contains("ℹ Note"), "modal:\n{view}");
@@ -1825,9 +1709,7 @@ fn transcript_row_map_attributes_visible_rows_to_tool_items() {
     });
 
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     assert!(!app.transcript_row_map.is_empty());
     let mut tool_rows = Vec::new();
@@ -1869,9 +1751,7 @@ fn renders_mention_autocomplete_popup() {
 
     let backend = TestBackend::new(90, 24);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Files (Tab to complete)"));
@@ -1894,9 +1774,7 @@ fn records_url_hits_for_rendered_transcript_rows() {
     ));
 
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     assert_eq!(app.url_hits.len(), 1);
     let hit = &app.url_hits[0];
@@ -1923,9 +1801,7 @@ fn markdown_link_shows_url_and_records_hit() {
     ));
 
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
-    terminal
-        .draw(|f| render(f, &mut app, &Palette::ansi()))
-        .unwrap();
+    draw(&mut terminal, &mut app, &Palette::ansi()).unwrap();
 
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("https://example.com/guide"));

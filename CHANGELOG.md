@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Render the TUI from read-only `UiState` through prepared layout and transcript metadata; apply render outputs after drawing [#323bf95] (`./scripts/check.sh`: 182 TUI tests and all workspace tests passed)
 - Preserve help overlay scroll bounds when rendering from read-only state [#1bca0b6] (`./scripts/check.sh` all stages passed)
 - Render the help overlay from read-only `UiState` with local scroll clamping [#93d317d] (`./scripts/check.sh` all stages passed)
 - Rename the TUI state container to `UiState` across event, reducer, and render modules [#7dc9d67] (`./scripts/check.sh` all stages passed)
