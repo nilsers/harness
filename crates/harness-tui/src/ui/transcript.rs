@@ -38,6 +38,41 @@ pub(super) fn prepare_transcript_cache(app: &mut UiState, width: u16, palette: &
         palette,
         app.icon_mode,
     );
+    if app.transcript.is_empty()
+        && app.streaming_content.is_empty()
+        && app.streaming_reasoning.is_empty()
+        && matches!(app.status, AgentStatus::Idle)
+    {
+        app.max_scroll = 0;
+        app.transcript_viewport_height = 0;
+        app.transcript_area = Rect::default();
+        app.search.match_rows.clear();
+        return;
+    }
+    if app.search.active && !app.search.query.is_empty() {
+        let cache_gen = app.transcript_cache.generation;
+        if app.search.last_query != app.search.query || app.search.last_cache_gen != cache_gen {
+            let needle = app.search.query.to_ascii_lowercase();
+            let mut rows = Vec::new();
+            for (idx, line) in app.transcript_cache.lines.iter().enumerate() {
+                let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                if plain.to_ascii_lowercase().contains(&needle) {
+                    rows.push(app.transcript_cache.prefix_heights[idx]);
+                }
+            }
+            app.search.match_rows = rows;
+            app.search.last_query.clear();
+            app.search.last_query.push_str(&app.search.query);
+            app.search.last_cache_gen = cache_gen;
+        }
+        if app.search.current_match >= app.search.match_rows.len() {
+            app.search.current_match = 0;
+        }
+    } else if !app.search.match_rows.is_empty() || !app.search.last_query.is_empty() {
+        app.search.match_rows.clear();
+        app.search.last_query.clear();
+        app.search.current_match = 0;
+    }
 }
 
 pub struct TranscriptRender {
@@ -69,7 +104,7 @@ pub(super) fn apply_transcript_render(app: &mut UiState, rendered: TranscriptRen
 pub(super) fn render_transcript(
     frame: &mut Frame,
     area: Rect,
-    app: &mut UiState,
+    app: &UiState,
     palette: &Palette,
 ) -> TranscriptRender {
     let inner = area;
@@ -92,37 +127,8 @@ pub(super) fn render_transcript(
         && app.streaming_reasoning.is_empty()
         && matches!(app.status, AgentStatus::Idle)
     {
-        rendered.max_scroll = 0;
-        rendered.transcript_viewport_height = inner.height;
-        rendered.transcript_area = inner;
-        app.search.match_rows.clear();
         render_welcome_card(frame, area, app, palette);
         return rendered;
-    }
-
-    if app.search.active && !app.search.query.is_empty() {
-        let cache_gen = app.transcript_cache.generation;
-        if app.search.last_query != app.search.query || app.search.last_cache_gen != cache_gen {
-            let needle = app.search.query.to_ascii_lowercase();
-            let mut rows = Vec::new();
-            for (idx, line) in app.transcript_cache.lines.iter().enumerate() {
-                let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-                if plain.to_ascii_lowercase().contains(&needle) {
-                    rows.push(app.transcript_cache.prefix_heights[idx]);
-                }
-            }
-            app.search.match_rows = rows;
-            app.search.last_query.clear();
-            app.search.last_query.push_str(&app.search.query);
-            app.search.last_cache_gen = cache_gen;
-        }
-        if app.search.current_match >= app.search.match_rows.len() {
-            app.search.current_match = 0;
-        }
-    } else if !app.search.match_rows.is_empty() || !app.search.last_query.is_empty() {
-        app.search.match_rows.clear();
-        app.search.last_query.clear();
-        app.search.current_match = 0;
     }
 
     let mut status_lines = Vec::new();
