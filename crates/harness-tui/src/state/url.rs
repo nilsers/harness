@@ -203,6 +203,23 @@ pub struct UrlHit {
     pub url: String,
 }
 
+pub fn compute_url_hits(rows: &[Vec<String>]) -> Vec<UrlHit> {
+    let mut hits = Vec::new();
+    for (row_idx, cells) in rows.iter().enumerate() {
+        let text: String = cells.concat();
+        let (gutter, body) = split_gutter(&text);
+        for m in find_urls(body) {
+            hits.push(UrlHit {
+                row: row_idx,
+                start: gutter + m.start,
+                end: gutter + m.end,
+                url: m.url,
+            });
+        }
+    }
+    hits
+}
+
 pub fn split_gutter(text: &str) -> (usize, &str) {
     if let Some(rest) = text.strip_prefix("  │ ") {
         (5, rest)
@@ -210,5 +227,40 @@ pub fn split_gutter(text: &str) -> (usize, &str) {
         (2, rest)
     } else {
         (0, text)
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::compute_url_hits;
+
+    #[test]
+    fn computes_row_and_gutter_offsets_for_urls() {
+        let rows = vec![
+            vec![
+                "  │ read ".to_string(),
+                "https://example.com/docs".to_string(),
+            ],
+            vec!["plain ".to_string(), "http://x.io".to_string()],
+        ];
+        let hits = compute_url_hits(&rows);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].row, 0);
+        assert_eq!(hits[0].start, 10);
+        assert_eq!(hits[0].end, 34);
+        assert_eq!(hits[0].url, "https://example.com/docs");
+        assert_eq!(hits[1].row, 1);
+        assert_eq!(hits[1].start, 6);
+        assert_eq!(hits[1].url, "http://x.io");
+    }
+
+    #[test]
+    fn unicode_before_url_preserves_byte_offsets() {
+        let rows = vec![vec!["🚀 https://example.com".to_string()]];
+        let hits = compute_url_hits(&rows);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start, 5);
+        assert_eq!(hits[0].url, "https://example.com");
+        assert_eq!(rows[0][0].len(), 24);
     }
 }

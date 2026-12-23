@@ -4,7 +4,7 @@ use ratatui::text::Span;
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::state::url::{find_urls, split_gutter, UrlHit};
+use crate::state::url::compute_url_hits;
 use crate::state::{AgentStatus, ScrollState, UiState};
 use crate::theme::Palette;
 
@@ -244,21 +244,4 @@ pub(super) fn render_transcript(
             frame.render_widget(Paragraph::new(Span::styled(label, style)), pill_area);
         }
     }
-}
-
-fn compute_url_hits(rows: &[Vec<String>]) -> Vec<UrlHit> {
-    let mut hits = Vec::new();
-    for (row_idx, cells) in rows.iter().enumerate() {
-        let text: String = cells.concat();
-        let (gutter, body) = split_gutter(&text);
-        for m in find_urls(body) {
-            hits.push(UrlHit {
-                row: row_idx,
-                start: gutter + m.start,
-                end: gutter + m.end,
-                url: m.url,
-            });
-        }
-    }
-    hits
 }
