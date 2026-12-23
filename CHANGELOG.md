@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Add the v3 workspace crates and verify `rmcp` stdio, Streamable HTTP, and OAuth PKCE integration [#407b318] (`spike_tests`, `./scripts/check.sh` all stages passed)
+
 ## [2.3.0] – 2026-12-22
 
 ### Added

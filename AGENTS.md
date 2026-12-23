@@ -12,6 +12,12 @@ Before you finish a change, run this command:
 
 The workspace has two crates: `crates/harness-core` (frontend-free agent runtime, library) and `crates/harness-tui` (ratatui frontend, library plus the `harness` binary at `crates/harness-tui/src/main.rs`).
 
+## Phase freeze
+
+From 2026-12-23, freeze feature additions to `harness-core` and `harness-tui`
+except bug fixes while `plans/from-scratch-rebuild.md` is implemented. Put new
+domain work in the crates named by the plan.
+
 ## Release
 
 Use `./scripts/release.sh <version> --local-macos`.

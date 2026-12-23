@@ -6,7 +6,11 @@ targets = [
 [advisories]
 yanked = "deny"
 
-ignore = ["RUSTSEC-2024-0436"]
+ignore = [
+    "RUSTSEC-2024-0436",
+    # rmcp 3.17.0 uses oauth2 5, which requires chrono; no fixed chrono release exists.
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 confidence-threshold = 0.8

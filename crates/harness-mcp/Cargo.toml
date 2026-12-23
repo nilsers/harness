@@ -1,0 +1,27 @@
+[package]
+name = "harness-mcp"
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/nilsers/harness"
+
+[dependencies]
+rmcp = { version = "3.17.0", default-features = false, features = ["client", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "server-side-http", "auth", "elicitation", "macros", "server", "schemars"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "net", "io-util"] }
+axum = "0.8"
+
+[dependencies.schemars]
+version = "1"
+features = ["derive"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies.url]
+version = "2"
+
+[dev-dependencies.oauth2]
+version = "5"

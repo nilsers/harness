@@ -46,7 +46,10 @@ run_stage() {
         echo "check: stable toolchain or cargo-semver-checks unavailable; run 'rustup toolchain install stable' and 'cargo install cargo-semver-checks'." >&2
         exit 1
       fi
-      rustup run stable cargo semver-checks --exclude harness-tui --exclude harness-code
+      rustup run stable cargo semver-checks \
+        --exclude harness-tui --exclude harness-code \
+        --exclude harness --exclude harness-agent --exclude harness-mcp \
+        --exclude harness-providers
       ;;
     "")     run_stage rules; run_stage fmt; run_stage clippy; run_stage test; run_stage deny; run_stage semver; run_stage changelog ;;
     *)      echo "check: unknown stage '$1' (expected rules, fmt, clippy, test, deny, msrv, semver)"; exit 2 ;;

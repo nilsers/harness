@@ -1,6 +1,6 @@
 # Plan: From-Scratch Rebuild of harness (v3)
 
-Status: Ready for implementation. Not started.
+Status: Phase 0 in progress. Phases 1–7 not started.
 Authoring basis: review of the working tree at `v2.3.0` (72,357 lines of Rust:
 `harness-core` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
 v2.0 redesign commit `5ed4559`, and `plans/first-principles-redesign.md`.
@@ -677,9 +677,38 @@ Preserve, in this order of priority:
 
 ## Baseline
 
-Recorded in Phase 0. Fields: date, commit hash, `./scripts/check.sh`
-result, per-crate LOC, per-crate test counts, `rmcp` version and spike
-findings.
+- Date: 2026-12-23. Commit: `407b31888116b82eaff5f807d4f8dbfbaeed2647`.
+- Per-crate Rust LOC: `harness-code` 10,299 (70 `#[test]`/`#[tokio::test]`
+  annotations); `harness-core` 38,819 (323); `harness-tui` 23,239 (171).
+- Direct `./scripts/check.sh`: exit 101. `config::tests::mlx_flag_sets_local_defaults_and_allows_auto_detect`
+  failed because ambient `OPENAI_BASE_URL=https://openrouter.ai/api/v1` won over
+  the `--mlx` default.
+- `env -u OPENAI_BASE_URL ./scripts/check.sh`: exit 101. The MLX test advanced
+  to a second failure because ambient `OPENAI_MODEL=mistralai/mistral-5-nano`
+  won over auto-detection. A parallel `default_system_prompt_includes_safety_and_comment_rules`
+  failure also appeared in another run; its assertions depend on project files
+  and the test environment.
+- `env -u OPENAI_BASE_URL -u OPENAI_MODEL RUST_TEST_THREADS=1 ./scripts/check.sh`:
+  exit 0; all stages passed. Final test binaries passed 482, 344, 323, and 70
+  tests respectively (the 344-test binary includes one separately filtered test).
+- `rmcp` spike target: resolved 3.17.0 (rust-version 1.88). Source inspection
+  found stdio, Streamable HTTP client/server, OAuth 2.0/PKCE authorization and
+  callback APIs, elicitation schemas/handlers, and resources/prompts APIs.
+  Runtime stdio/HTTP list-and-call tests passed with `cargo test -p harness-mcp
+  --lib -- --test-threads=1`: 3 passed. The local OAuth fixture passed metadata
+  discovery, S256 authorization URL generation, code exchange with a PKCE
+  verifier, and access-token decoding.
+- Phase 0 work trail: chose to preserve working modules behind compatibility
+  re-exports during the move instead of rewriting the loop in one step. Evidence:
+  stdio/HTTP/OAuth spike tests and the fixture-export test passed; full-gate
+  attempt initially failed on the new unwrap/expect ratchet and uncommitted
+  changelog entry. Corrected those issues and reran the complete gate. Result:
+  tests, clippy, and repo rules passed; `cargo deny` found RUSTSEC-2026-0543 in
+  `chrono` through `rmcp`/`oauth2`. Added a narrow exception because no
+  fixed `chrono` release exists. Excluded unpublished v3 crates from registry semver
+  checks; the existing published crates remain checked. The remaining full-gate failure was the uncommitted changelog stage; the
+  placeholder reference was replaced with baseline commit `407b318`.
+  Updated the release script to bump every v3 manifest. Full gate rerun pending.
 
 ## Decisions made during implementation
 

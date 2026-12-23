@@ -1,0 +1,85 @@
+{
+  "id": "fixture-compacted",
+  "title": "Fixture: compacted",
+  "title_source": "none",
+  "created_at": 1798039490,
+  "updated_at": 1798039490,
+  "model": "fixture-model",
+  "workdir": "/workspace",
+  "log": {
+    "entries": [
+      {
+        "kind": "system",
+        "content": "Fixture system prompt"
+      },
+      {
+        "kind": "user",
+        "content": "Inspect this fixture"
+      },
+      {
+        "kind": "assistant",
+        "text": "I will inspect it.",
+        "tool_calls": [
+          {
+            "call_id": "call-fixture",
+            "route": {
+              "Builtin": "Bash"
+            },
+            "arguments": "{\"command\":\"printf fixture\"}",
+            "outcome": {
+              "status": "succeeded",
+              "text": "fixture output"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "compaction",
+        "summary": "Earlier fixture context",
+        "before": 3,
+        "after": 1
+      }
+    ]
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "Fixture system prompt"
+    },
+    {
+      "role": "user",
+      "content": "Inspect this fixture"
+    },
+    {
+      "role": "assistant",
+      "content": "I will inspect it.",
+      "tool_calls": [
+        {
+          "id": "call-fixture",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"printf fixture\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "fixture output",
+      "tool_call_id": "call-fixture"
+    },
+    {
+      "role": "user",
+      "content": "Conversation summary so far:\nEarlier fixture context"
+    }
+  ],
+  "transcript": [],
+  "transcript_timestamps": [],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0
+  },
+  "session_cost": 0.0
+}

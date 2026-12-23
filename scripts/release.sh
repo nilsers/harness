@@ -154,7 +154,7 @@ sed -i.bak "s/\[Unreleased\]/[$VERSION] – $TODAY/" CHANGELOG.md
 rm CHANGELOG.md.bak
 
 # Bump version in workspace manifests and sync Cargo.lock
-for manifest in crates/harness-code/Cargo.toml crates/harness-core/Cargo.toml crates/harness-tui/Cargo.toml; do
+for manifest in crates/harness/Cargo.toml crates/harness-agent/Cargo.toml crates/harness-code/Cargo.toml crates/harness-core/Cargo.toml crates/harness-mcp/Cargo.toml crates/harness-providers/Cargo.toml crates/harness-tui/Cargo.toml; do
   sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" "$manifest"
   rm "$manifest.bak"
 done
@@ -165,7 +165,7 @@ rm crates/harness-tui/Cargo.toml.bak
 cargo update -w --offline >/dev/null 2>&1 || cargo check --quiet
 
 # Stage changes
-git add CHANGELOG.md crates/harness-code/Cargo.toml crates/harness-core/Cargo.toml crates/harness-tui/Cargo.toml Cargo.lock
+git add CHANGELOG.md crates/harness/Cargo.toml crates/harness-agent/Cargo.toml crates/harness-code/Cargo.toml crates/harness-core/Cargo.toml crates/harness-mcp/Cargo.toml crates/harness-providers/Cargo.toml crates/harness-tui/Cargo.toml Cargo.lock
 
 # Commit
 git commit -m "chore: release v${VERSION}"

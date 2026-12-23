@@ -1,0 +1,96 @@
+{
+  "id": "fixture-with-images",
+  "title": "Fixture: with-images",
+  "title_source": "none",
+  "created_at": 1798039490,
+  "updated_at": 1798039490,
+  "model": "fixture-model",
+  "workdir": "/workspace",
+  "log": {
+    "entries": [
+      {
+        "kind": "system",
+        "content": "Fixture system prompt"
+      },
+      {
+        "kind": "user",
+        "content": "Inspect this fixture",
+        "images": [
+          {
+            "id": "0123456789abcdef",
+            "format": "png",
+            "width": 2,
+            "height": 1,
+            "byte_len": 68,
+            "label": "pixel.png"
+          }
+        ]
+      },
+      {
+        "kind": "assistant",
+        "text": "I will inspect it.",
+        "tool_calls": [
+          {
+            "call_id": "call-fixture",
+            "route": {
+              "Builtin": "Bash"
+            },
+            "arguments": "{\"command\":\"printf fixture\"}",
+            "outcome": {
+              "status": "succeeded",
+              "text": "fixture output"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "Fixture system prompt"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Inspect this fixture"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "harness-attachment://0123456789abcdef.png?w=2&h=1"
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": "I will inspect it.",
+      "tool_calls": [
+        {
+          "id": "call-fixture",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"printf fixture\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "fixture output",
+      "tool_call_id": "call-fixture"
+    }
+  ],
+  "transcript": [],
+  "transcript_timestamps": [],
+  "usage": {
+    "prompt_tokens": 0,
+    "completion_tokens": 0,
+    "total_tokens": 0
+  },
+  "session_cost": 0.0
+}
