@@ -177,19 +177,19 @@ pub(super) async fn handle_main_key(
             attach_from_clipboard(app);
         }
         KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
-            app.delete_word_back();
+            reduce_plain_edit(app, key);
         }
         KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
-            app.kill_to_start();
+            reduce_plain_edit(app, key);
         }
         KeyCode::Char('k') if key.modifiers == KeyModifiers::CONTROL => {
-            app.kill_to_end();
+            reduce_plain_edit(app, key);
         }
         KeyCode::Char('b') if key.modifiers == KeyModifiers::ALT => {
-            app.move_word_left();
+            reduce_cursor_edit(app, key);
         }
         KeyCode::Char('f') if key.modifiers == KeyModifiers::ALT => {
-            app.move_word_right();
+            reduce_cursor_edit(app, key);
         }
         KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL && c == 'j' => {
             app.insert_char('\n');

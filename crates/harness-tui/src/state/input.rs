@@ -83,33 +83,6 @@ impl App {
         }
     }
 
-    pub(crate) fn delete_word_back(&mut self) {
-        let mut state = crate::state::InputState::from_app(self);
-        state.delete_word_back();
-        state.apply_to(self);
-        self.slash_selected = 0;
-        self.mention_selected = 0;
-        self.mention_dismissed = false;
-    }
-
-    pub(crate) fn kill_to_start(&mut self) {
-        let mut state = crate::state::InputState::from_app(self);
-        state.kill_to_start();
-        state.apply_to(self);
-        self.slash_selected = 0;
-        self.mention_selected = 0;
-        self.mention_dismissed = false;
-    }
-
-    pub(crate) fn kill_to_end(&mut self) {
-        let mut state = crate::state::InputState::from_app(self);
-        state.kill_to_end();
-        state.apply_to(self);
-        self.slash_selected = 0;
-        self.mention_selected = 0;
-        self.mention_dismissed = false;
-    }
-
     pub(crate) fn move_word_left(&mut self) {
         let chars: Vec<char> = self.input.chars().collect();
         let mut pos = self.cursor.min(chars.len());

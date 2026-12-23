@@ -292,14 +292,18 @@ fn readline_editing_and_paste_normalization_work_on_utf8() {
     app.insert_str("héllo world\r\nsecond");
     assert_eq!(app.input, "héllo world\nsecond");
 
-    app.delete_word_back();
+    let mut input = crate::state::InputState::from_app(&app);
+    input.delete_word_back();
+    input.apply_to(&mut app);
     assert_eq!(app.input, "héllo world\n");
 
-    app.move_word_left();
-    app.kill_to_end();
+    input.move_word_left();
+    input.kill_to_end();
+    input.apply_to(&mut app);
     assert_eq!(app.input, "héllo ");
 
-    app.kill_to_start();
+    input.kill_to_start();
+    input.apply_to(&mut app);
     assert_eq!(app.input, "");
     assert_eq!(app.cursor, 0);
 }
