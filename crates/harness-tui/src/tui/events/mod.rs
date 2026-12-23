@@ -39,7 +39,7 @@ mod vim;
 
 use cancel::handle_cancel_key;
 use completions::handle_completion_keys;
-use main_key::handle_main_key;
+use main_key::{handle_main_key, reduce_cursor_edit, reduce_plain_edit};
 use pickers::handle_upgrade_selection_key;
 use pickers_keys::handle_picker_keys;
 use rename::handle_rename_keys;

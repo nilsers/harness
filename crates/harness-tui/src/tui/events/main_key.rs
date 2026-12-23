@@ -12,7 +12,7 @@ use super::{attach_from_clipboard, dispatch_user_prompt, dispatch_user_shell, re
 use crate::state::{AgentStatus, App, InputState, QueuedPrompt, ScrollState, ToastLevel, VimMode};
 use harness_agent::session::TranscriptItem;
 
-fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
+pub(super) fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
     let mut state = InputState::from_app(app);
     if state.reduce(key) {
         state.apply_to(app);
@@ -25,7 +25,7 @@ fn reduce_plain_edit(app: &mut App, key: KeyEvent) -> bool {
     }
 }
 
-fn reduce_cursor_edit(app: &mut App, key: KeyEvent) -> bool {
+pub(super) fn reduce_cursor_edit(app: &mut App, key: KeyEvent) -> bool {
     let mut state = InputState::from_app(app);
     if state.reduce(key) {
         state.apply_to(app);

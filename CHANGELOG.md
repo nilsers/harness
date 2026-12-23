@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Route rename input editing through the shared input reducer [#be40c81] (`tui::tests`, `./scripts/check.sh` all stages passed)
 - Move code-target parsing into `harness-code` and use the shared provider reasoning type [#8904f73] (`targets::tests`, `./scripts/check.sh` all stages passed)
 - Use deterministic runtime configuration defaults in agent and TUI tests [#3eefad4] (`./scripts/check.sh` all stages passed)
 - Move TUI key-event test helpers into `test_support` and remove duplicate wrappers [#bc99cb6] (`tui::tests`, `./scripts/check.sh` all stages passed)

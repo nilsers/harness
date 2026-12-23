@@ -1,6 +1,7 @@
 //! Key handling while renaming a session title in the input box.
 
 use super::ActiveTask;
+use super::{reduce_cursor_edit, reduce_plain_edit};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc;
 
@@ -64,17 +65,29 @@ pub(super) async fn handle_rename_keys(
                 app.input.clear();
                 app.cursor = 0;
             }
-            KeyCode::Backspace => app.backspace(),
-            KeyCode::Delete => app.delete_char(),
-            KeyCode::Left => app.cursor = app.cursor.saturating_sub(1),
-            KeyCode::Right => app.cursor = (app.cursor + 1).min(app.input.chars().count()),
-            KeyCode::Home => app.cursor = 0,
-            KeyCode::End => app.cursor = app.input.chars().count(),
-            KeyCode::Char(c)
+            KeyCode::Backspace => {
+                reduce_plain_edit(app, key);
+            }
+            KeyCode::Delete => {
+                reduce_plain_edit(app, key);
+            }
+            KeyCode::Left => {
+                reduce_cursor_edit(app, key);
+            }
+            KeyCode::Right => {
+                reduce_cursor_edit(app, key);
+            }
+            KeyCode::Home => {
+                reduce_cursor_edit(app, key);
+            }
+            KeyCode::End => {
+                reduce_cursor_edit(app, key);
+            }
+            KeyCode::Char(_)
                 if !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
             {
-                app.insert_char(c);
+                reduce_plain_edit(app, key);
             }
             _ => {}
         }
