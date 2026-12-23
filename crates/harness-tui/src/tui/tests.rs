@@ -416,7 +416,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
     let mut active_task = None;
 
     // Enter must NOT approve a high-risk command.
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent,
@@ -428,7 +428,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
     assert!(reply_rx.try_recv().is_err());
 
     // Ctrl+C must decline it.
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
         &agent,
@@ -945,7 +945,7 @@ async fn cmd_c_copies_mouse_selection() {
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::SUPER),
         &agent,
@@ -986,7 +986,7 @@ async fn double_esc_cancels_running_turn() {
     app.set_status(crate::state::AgentStatus::Thinking);
 
     // First Esc arms the double-press; the turn keeps running.
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &agent,
@@ -1003,7 +1003,7 @@ async fn double_esc_cancels_running_turn() {
         .any(|t| t.message.contains("Press Esc again")));
 
     // Second Esc within the window cancels the turn.
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &agent,
@@ -1061,7 +1061,7 @@ async fn stale_first_esc_does_not_cancel() {
             - std::time::Duration::from_millis(50),
     );
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &agent,
@@ -1096,7 +1096,7 @@ async fn single_esc_while_idle_pops_queued_message_without_cancel() {
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &agent,
@@ -1623,7 +1623,7 @@ async fn bang_shell_success_injects_and_persists_transcript() {
     let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
     let mut active_task: Option<super::events::ActiveTask> = None;
     type_enter(&mut app, "!echo hello-bang");
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent,
@@ -1688,7 +1688,7 @@ async fn bang_shell_failure_transcript_only_no_injection() {
     let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
     let mut active_task: Option<super::events::ActiveTask> = None;
     type_enter(&mut app, "!exit 3");
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent,
@@ -1730,7 +1730,7 @@ async fn bang_blocked_in_plan_mode_and_when_busy() {
     let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Plan);
     let mut active_task: Option<super::events::ActiveTask> = None;
     type_enter(&mut app, "!ls");
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent,
@@ -1750,7 +1750,7 @@ async fn bang_blocked_in_plan_mode_and_when_busy() {
         cancel: CancelToken::new(),
     });
     type_enter(&mut app2, "!ls");
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app2,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent2,
@@ -1768,7 +1768,7 @@ async fn bang_cancel_mid_shell_aborts_without_turn_events() {
     let (mut app, agent, tx, mut rx) = bang_test_setup(ExecutionMode::Auto);
     let mut active_task: Option<super::events::ActiveTask> = None;
     type_enter(&mut app, "!sleep 30");
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent,
@@ -1777,7 +1777,7 @@ async fn bang_cancel_mid_shell_aborts_without_turn_events() {
     )
     .await;
     assert!(active_task.is_some());
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
         &agent,
@@ -1881,7 +1881,7 @@ async fn form_elicitation_enter_submits_typed_json() {
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent,
@@ -1951,7 +1951,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
         &agent,
@@ -2121,7 +2121,7 @@ async fn image_slash_commands_backspace_and_dropped_paste_work() {
     assert_eq!(app.pending_images.len(), 1);
 
     // Backspace when input is empty pops pending image
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
         &agent,
@@ -2247,7 +2247,7 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
     }
 
     // `j` moves to beta, `Enter` opens Detail view, `Esc` returns to List, `Esc` closes modal
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
         &agent,
@@ -2260,7 +2260,7 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
         Some(1)
     );
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &agent,
@@ -2273,7 +2273,7 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
         Some(crate::state::McpModalView::Detail { .. })
     ));
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &agent,
@@ -2286,7 +2286,7 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
         Some(crate::state::McpModalView::List)
     ));
 
-    super::events::handle_key_event_for_test(
+    crate::test_support::handle_key_event_for_test(
         &mut app,
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &agent,

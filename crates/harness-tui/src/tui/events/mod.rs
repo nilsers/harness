@@ -333,23 +333,7 @@ pub(super) fn is_complete_slash_command(input: &str) -> bool {
     let name = trimmed.split_whitespace().next().unwrap_or("");
     name.len() > 1 && !name[1..].contains('/')
 }
-#[cfg(test)]
-pub(crate) fn refresh_mention_for_test(app: &mut App) -> Option<MentionMatches> {
-    refresh_mention(app)
-}
-
-#[cfg(test)]
-pub(crate) async fn handle_key_event_for_test(
-    app: &mut App,
-    key: crossterm::event::KeyEvent,
-    agent: &AgentHandle,
-    tx: &mpsc::UnboundedSender<AgentEvent>,
-    active_task: &mut Option<ActiveTask>,
-) {
-    handle_key_event(app, key, agent, tx, active_task).await;
-}
-
-pub(super) fn refresh_mention(app: &mut App) -> Option<MentionMatches> {
+pub(crate) fn refresh_mention(app: &mut App) -> Option<MentionMatches> {
     if app.mention_dismissed {
         return None;
     }
@@ -412,7 +396,7 @@ fn char_byte_index(chars: &[char], idx: usize) -> usize {
     chars[..idx].iter().map(|c| c.len_utf8()).sum()
 }
 
-pub(super) async fn handle_key_event(
+pub(crate) async fn handle_key_event(
     app: &mut App,
     key: KeyEvent,
     agent: &AgentHandle,
