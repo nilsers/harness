@@ -182,12 +182,6 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
-        name: "/code",
-        args: "[status|map|outline|show|search|def|refs|impls|check|index|auto on|off]",
-        description: "Code intelligence: outlines, search, refs, index, auto-index",
-        takes_args: true,
-    },
-    SlashCommandSpec {
         name: "/tasks",
         args: "[on|off|show|hide|clear|path]",
         description: "Inspect, toggle, clear, or locate session task tracking",

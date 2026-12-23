@@ -117,18 +117,6 @@ pub fn json_event_payload(ev: &AgentEvent) -> Option<serde_json::Value> {
             "exit_code": exit_code,
             "command": command,
         }),
-        AgentEvent::CodeIndexFinished { result } => match result {
-            Ok(summary) => serde_json::json!({
-                "type": "code_index_finished",
-                "ok": true,
-                "summary": summary,
-            }),
-            Err(error) => serde_json::json!({
-                "type": "code_index_finished",
-                "ok": false,
-                "error": error,
-            }),
-        },
         AgentEvent::AutoApproveChanged(_) => return None,
         AgentEvent::UsageUpdated(usage) => serde_json::json!({
             "type": "usage_updated",

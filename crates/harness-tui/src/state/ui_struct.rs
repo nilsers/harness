@@ -79,8 +79,6 @@ pub struct UiState {
     pub pending_images: Vec<ImageAttachment>,
     pub queued_messages: VecDeque<super::QueuedPrompt>,
     pub jobs_dir: Option<PathBuf>,
-    /// Whether a background SCIP index run is in flight (`/code index`).
-    pub code_indexing: bool,
     pub mcp: Option<Arc<harness_agent::mcp::McpManager>>,
     pub pending_mcp_auth: Option<PendingMcpAuth>,
     pub active_jobs: usize,

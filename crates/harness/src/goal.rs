@@ -444,7 +444,6 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
             | AgentEvent::AutoApproveChanged(_)
             | AgentEvent::Message(_)
             | AgentEvent::McpAuthFinished { .. }
-            | AgentEvent::CodeIndexFinished { .. }
             | AgentEvent::UpgradeAvailable { .. }
             | AgentEvent::ProgressNudge { .. } => {}
         }

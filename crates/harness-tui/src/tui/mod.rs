@@ -80,10 +80,6 @@ pub struct TuiOptions {
     pub check_for_updates: bool,
     pub herdr_resume_defaults: HerdrResumeDefaults,
     pub startup_warnings: Vec<String>,
-    /// Opt-in background SCIP auto-indexing from `--scip-auto`.
-    pub scip_auto_index: bool,
-    /// Periodic freshness re-check interval in seconds; 0 disables.
-    pub scip_auto_interval: u64,
     pub tasks_enabled: bool,
     pub mouse_capture: bool,
     pub initial_images: Vec<harness_agent::image::ImageAttachment>,
@@ -212,16 +208,6 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
     let agent = AgentHandle::spawn(agent, event_tx.clone());
     app.agent = Some(agent.clone());
     let mut active_task: Option<ActiveTask> = None;
-
-    let mut auto_index = commands::code_cmds::AutoIndexPolicy::new(
-        opts.scip_auto_index,
-        opts.scip_auto_interval,
-        &app.prefs_store,
-        &app.workdir,
-    );
-    if auto_index.needs_run(&app) {
-        commands::code_cmds::spawn_auto_index(&mut app, &event_tx);
-    }
 
     let mut update_rx = if opts.check_for_updates {
         let (tx, rx) = mpsc::channel::<crate::upgrade::SemVer>(1);
@@ -555,9 +541,6 @@ async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions
             _ = tick.tick() => {
                 if app.expire_toast() {
                     needs_redraw = true;
-                }
-                if auto_index.due() && auto_index.needs_run(&app) {
-                    commands::code_cmds::spawn_auto_index(&mut app, &event_tx);
                 }
                 if app
                     .last_esc_at

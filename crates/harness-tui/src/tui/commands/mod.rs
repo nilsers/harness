@@ -9,12 +9,10 @@ use harness_agent::session::TranscriptItem;
 use crate::state::{ToastLevel, UiState};
 
 mod agent_cmds;
-pub(crate) mod code_cmds;
 pub(crate) mod misc_cmds;
 mod session_cmds;
 
 use agent_cmds::*;
-use code_cmds::*;
 use misc_cmds::*;
 use session_cmds::*;
 
@@ -117,9 +115,6 @@ pub(super) async fn handle_slash_command(
         }
         "/diff" => {
             diff_cmd(app, rest);
-        }
-        "/code" => {
-            code_cmd(app, rest, event_tx).await;
         }
         "/tasks" => {
             tasks_cmd(app, agent, active_task, rest).await;

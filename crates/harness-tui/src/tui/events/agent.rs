@@ -288,22 +288,6 @@ Press Enter or 'u' in the popup to upgrade.",
             }
             app.mark_unread_if_manual();
         }
-        AgentEvent::CodeIndexFinished { result } => {
-            app.code_indexing = false;
-            match result {
-                Ok(summary) => {
-                    app.push_transcript(TranscriptItem::System(summary));
-                    app.show_toast("SCIP index updated", ToastLevel::Success);
-                }
-                Err(err) => {
-                    app.push_transcript(TranscriptItem::Error(format!(
-                        "SCIP index run failed: {err}"
-                    )));
-                    app.show_toast("SCIP index run failed", ToastLevel::Warning);
-                }
-            }
-            app.mark_unread_if_manual();
-        }
         AgentEvent::TurnFinished => {
             if let Some(store) = app.snapshots.clone() {
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {

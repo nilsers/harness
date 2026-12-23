@@ -87,7 +87,6 @@ impl UiState {
             pending_images: Vec::new(),
             queued_messages: VecDeque::new(),
             jobs_dir: None,
-            code_indexing: false,
             mcp: None,
             pending_mcp_auth: None,
             pending_elicitation: None,
