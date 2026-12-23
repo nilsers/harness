@@ -15,6 +15,7 @@ use super::types::{
     ChatCompletionRequest, ChatCompletionResponse, ContentPart, Message, MessageContent,
     ModelEntry, ModelsResponse, StreamChunk, StreamOptions, ToolDefinition,
 };
+use harness_providers::Provider;
 
 const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_READ_TIMEOUT_SECS: u64 = 120;
@@ -158,6 +159,53 @@ impl OpenAiClient {
         self.model.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    pub async fn provider_stream(
+        &self,
+        request: harness_providers::CanonicalRequest,
+    ) -> Result<
+        impl futures_util::Stream<
+                Item = Result<harness_providers::ProviderEvent, harness_providers::ProviderError>,
+            > + Send,
+        harness_providers::ProviderError,
+    > {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let messages = request.messages.clone();
+        let tools = request.tools.clone();
+        let response = self
+            .chat_completion_stream(&messages, &tools, tx)
+            .await
+            .map_err(|error| harness_providers::ProviderError::Request(error.to_string()))?;
+        let mut events = Vec::new();
+        while let Some(chunk) = rx.recv().await {
+            events.push(Ok(match chunk {
+                StreamChunk::TextDelta(text) => harness_providers::ProviderEvent::TextDelta(text),
+                StreamChunk::ReasoningDelta(text) => {
+                    harness_providers::ProviderEvent::ReasoningDelta(text)
+                }
+            }));
+        }
+        if let Some(choice) = response.choices.first() {
+            if let Some(calls) = &choice.message.tool_calls {
+                for call in calls {
+                    events.push(Ok(harness_providers::ProviderEvent::ToolCallStart {
+                        id: call.id.clone(),
+                        name: call.function.name.clone(),
+                    }));
+                    events.push(Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(
+                        call.function.arguments.clone(),
+                    )));
+                }
+            }
+        }
+        if let Some(usage) = response.usage {
+            events.push(Ok(harness_providers::ProviderEvent::Usage(usage)));
+        }
+        events.push(Ok(harness_providers::ProviderEvent::Done(
+            harness_providers::StopReason::EndTurn,
+        )));
+        Ok(futures_util::stream::iter(events))
+    }
+
     fn post_completions(&self, payload: &ChatCompletionRequest<'_>) -> reqwest::RequestBuilder {
         let url = format!("{}/chat/completions", self.base_url);
         let mut req = self.http.post(url).json(payload);
@@ -281,6 +329,19 @@ impl harness_providers::Provider for OpenAiClient {
 
         serde_json::from_str::<ChatCompletionResponse>(&body)
             .with_context(|| format!("Failed to parse ChatCompletionResponse: {body}"))
+    }
+
+    async fn stream(
+        &self,
+        request: harness_providers::CanonicalRequest,
+        _cancel: harness_providers::CancelToken,
+    ) -> Result<
+        impl futures_util::Stream<
+                Item = Result<harness_providers::ProviderEvent, harness_providers::ProviderError>,
+            > + Send,
+        harness_providers::ProviderError,
+    > {
+        self.provider_stream(request).await
     }
 
     async fn chat_completion_stream(
