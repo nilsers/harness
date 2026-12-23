@@ -9,7 +9,7 @@ mod ui_impl;
 mod ui_struct;
 pub mod url;
 
-pub use reducer::InputState;
+pub use reducer::{classify_submit, InputState, SubmitKind};
 pub use ui_struct::UiState;
 
 pub use selection::*;

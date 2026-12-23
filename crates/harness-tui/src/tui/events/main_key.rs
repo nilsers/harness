@@ -10,7 +10,8 @@ use super::super::clipboard::CopyTarget;
 use super::modals::latest_collapsible_item;
 use super::{attach_from_clipboard, dispatch_user_prompt, dispatch_user_shell, refresh_mention};
 use crate::state::{
-    AgentStatus, InputState, QueuedPrompt, ScrollState, ToastLevel, UiState, VimMode,
+    classify_submit, AgentStatus, InputState, QueuedPrompt, ScrollState, SubmitKind, ToastLevel,
+    UiState, VimMode,
 };
 use harness_agent::session::TranscriptItem;
 
@@ -52,7 +53,10 @@ pub(super) async fn handle_main_key(
             let input = std::mem::take(&mut app.input);
             let images = std::mem::take(&mut app.pending_images);
             app.history_draft = None;
-            if input.trim().is_empty() && images.is_empty() {
+            if matches!(
+                classify_submit(&input, !images.is_empty()),
+                SubmitKind::Empty
+            ) {
                 app.cursor = 0;
                 return;
             }

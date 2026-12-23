@@ -1,4 +1,24 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmitKind {
+    Empty,
+    Shell(String),
+    Prompt { text: String, has_images: bool },
+}
+
+pub fn classify_submit(input: &str, has_images: bool) -> SubmitKind {
+    if input.trim().is_empty() && !has_images {
+        return SubmitKind::Empty;
+    }
+    if let Some(command) = input.trim().strip_prefix('!') {
+        return SubmitKind::Shell(command.trim().to_string());
+    }
+    SubmitKind::Prompt {
+        text: input.to_string(),
+        has_images,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputState {
     pub text: String,
     pub cursor: usize,
@@ -284,6 +304,27 @@ impl InputState {
             self.history_index = None;
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod submit_tests {
+    use super::{classify_submit, SubmitKind};
+
+    #[test]
+    fn classifies_empty_shell_and_prompt_submissions() {
+        assert_eq!(classify_submit("  ", false), SubmitKind::Empty);
+        assert_eq!(
+            classify_submit("! echo hi", false),
+            SubmitKind::Shell("echo hi".to_string())
+        );
+        assert_eq!(
+            classify_submit("hello 🚀", true),
+            SubmitKind::Prompt {
+                text: "hello 🚀".to_string(),
+                has_images: true,
+            }
+        );
     }
 }
 
