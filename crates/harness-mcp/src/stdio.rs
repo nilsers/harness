@@ -12,8 +12,8 @@ use tokio::process::{ChildStderr, ChildStdin};
 use tokio::sync::oneshot;
 
 use super::types::{RpcError, ServerHealth};
-use crate::debug_log;
-use crate::mcp::client::metadata::modern_params_for;
+use crate::client::metadata::modern_params_for;
+use harness_code::debug_log;
 
 pub(crate) const STDIO_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub(crate) const CLIENT_INFO_NAME: &str = "harness";
@@ -84,7 +84,7 @@ pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
         return s.to_string();
     }
     // Reserve 3 bytes for the ellipsis so the result never exceeds max_bytes.
-    let end = crate::tool::floor_char_boundary(s, max_bytes.saturating_sub(3));
+    let end = crate::floor_char_boundary(s, max_bytes.saturating_sub(3));
     format!("{}…", &s[..end])
 }
 pub(crate) async fn read_loop(
@@ -265,7 +265,7 @@ pub(crate) async fn stdio_send_request(
         let version = conn
             .protocol_version
             .as_deref()
-            .unwrap_or(crate::mcp::client::metadata::MODERN_PROTOCOL_VERSION);
+            .unwrap_or(crate::client::metadata::MODERN_PROTOCOL_VERSION);
         let token = format!("harness-{}", conn.next_id);
         if let Ok(mut guard) = conn.progress_tokens.lock() {
             guard.insert(token.clone());

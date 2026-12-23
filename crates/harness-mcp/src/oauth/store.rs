@@ -10,8 +10,8 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::super::config::home_dir;
-use crate::debug_log;
-use crate::session::unix_now;
+use crate::unix_now;
+use harness_code::debug_log;
 
 pub const GLOBAL_MCP_AUTH_FILE: &str = ".harness/mcp-auth.json";
 pub const GLOBAL_MCP_TRUST_FILE: &str = ".harness/mcp-trust.json";

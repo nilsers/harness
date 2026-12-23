@@ -1,5 +1,8 @@
 //! Pure-Rust SHA-256 (FIPS 180-4) helpers.
 
+use anyhow::{Context, Result};
+use std::io::Read;
+
 /// Pure-Rust SHA-256 (FIPS 180-4) returning the raw 32-byte digest.
 pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
@@ -94,4 +97,119 @@ pub fn sha256_hex(input: &[u8]) -> String {
         let _ = write!(&mut out, "{byte:02x}");
     }
     out
+}
+/// Standard RFC 4648 §4 base64 encoder with `=` padding.
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    encode_base64_with(input, TABLE, true)
+}
+
+/// Standard RFC 4648 §4 base64 decoder (ignores ASCII whitespace).
+pub fn base64_decode(input: &str) -> Result<Vec<u8>> {
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        anyhow::bail!("invalid base64 length ({})", bytes.len());
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == bytes.len();
+        let mut vals = [0u8; 4];
+        let mut pad = 0usize;
+        for (i, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                if !is_last || i < 2 || (i == 2 && chunk[3] != b'=') {
+                    anyhow::bail!("unexpected base64 padding");
+                }
+                pad += 1;
+                vals[i] = 0;
+            } else {
+                vals[i] = decode_base64_byte(b)
+                    .ok_or_else(|| anyhow::anyhow!("invalid base64 byte 0x{b:02x}"))?;
+            }
+        }
+        let n = ((vals[0] as u32) << 18)
+            | ((vals[1] as u32) << 12)
+            | ((vals[2] as u32) << 6)
+            | (vals[3] as u32);
+        out.push(((n >> 16) & 0xFF) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn decode_base64_byte(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// URL-safe RFC 4648 §5 base64url encoder without `=` padding (used for OAuth PKCE S256).
+pub fn base64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    encode_base64_with(input, TABLE, false)
+}
+
+fn encode_base64_with(input: &[u8], table: &[u8; 64], pad: bool) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(table[((n >> 18) & 0x3F) as usize] as char);
+        out.push(table[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(table[((n >> 6) & 0x3F) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(table[(n & 0x3F) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Computes RFC 7636 PKCE `S256` `code_challenge = BASE64URL-ENCODE(SHA256(ASCII(code_verifier)))`.
+pub fn pkce_s256_challenge(verifier: &str) -> String {
+    base64url_encode(&sha256_bytes(verifier.as_bytes()))
+}
+
+/// Fills `buf` from the operating system CSPRNG.
+pub fn fill_random_bytes(buf: &mut [u8]) -> Result<()> {
+    let mut file =
+        std::fs::File::open("/dev/urandom").context("failed to open /dev/urandom for CSPRNG")?;
+    file.read_exact(buf)
+        .context("failed to read random bytes from /dev/urandom")?;
+    Ok(())
+}
+
+/// Generates a 43-character (256-bit) RFC 7636 PKCE `code_verifier`.
+pub fn generate_pkce_verifier() -> Result<String> {
+    let mut buf = [0u8; 32];
+    fill_random_bytes(&mut buf)?;
+    Ok(base64url_encode(&buf))
+}
+
+/// Generates a 22-character (128-bit) OAuth `state` nonce.
+pub fn generate_oauth_state() -> Result<String> {
+    let mut buf = [0u8; 16];
+    fill_random_bytes(&mut buf)?;
+    Ok(base64url_encode(&buf))
 }

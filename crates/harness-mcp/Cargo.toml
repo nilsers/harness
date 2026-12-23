@@ -7,6 +7,13 @@ license = "MIT"
 repository = "https://github.com/nilsers/harness"
 
 [dependencies]
+nix = { version = "0.30", default-features = false, features = ["signal", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+harness_providers = { path = "../harness-providers", version = "3.0.0", package = "harness-providers" }
+harness_code = { path = "../harness-code", version = "2.3.0", package = "harness-code" }
+futures-util = "0.3"
+async-trait = "0.1"
+anyhow = "1"
 rmcp = { version = "3.17.0", default-features = false, features = ["client", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "server-side-http", "auth", "elicitation", "macros", "server", "schemars"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,3 +32,6 @@ version = "2"
 
 [dev-dependencies.oauth2]
 version = "5"
+
+[features]
+test-support = []

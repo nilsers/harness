@@ -764,6 +764,7 @@ dependencies = [
  "clap",
  "futures-util",
  "harness-code",
+ "harness-mcp",
  "harness-providers",
  "image",
  "nix 0.30.1",
@@ -805,8 +806,15 @@ dependencies = [
 name = "harness-mcp"
 version = "3.0.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "axum",
+ "futures-util",
+ "harness-code",
+ "harness-providers",
+ "nix 0.30.1",
  "oauth2",
+ "reqwest 0.12.28",
  "rmcp",
  "schemars",
  "serde",

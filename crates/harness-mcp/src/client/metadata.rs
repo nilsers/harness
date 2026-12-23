@@ -4,8 +4,8 @@
 
 use serde_json::{json, Value};
 
-use crate::crypto::base64_encode;
-use crate::mcp::stdio::CLIENT_INFO_NAME;
+use crate::stdio::CLIENT_INFO_NAME;
+use harness_code::crypto::base64_encode;
 
 pub(crate) const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
 

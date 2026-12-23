@@ -15,9 +15,9 @@ use super::discovery::{
     canonical_resource_url, discover_oauth_metadata, DiscoveredOAuth, DEFAULT_HTTP_TIMEOUT,
 };
 use super::store::StoredCredentials;
-use crate::crypto::{generate_oauth_state, generate_pkce_verifier, pkce_s256_challenge};
-use crate::debug_log;
-use crate::session::unix_now;
+use crate::unix_now;
+use harness_code::crypto::{generate_oauth_state, generate_pkce_verifier, pkce_s256_challenge};
+use harness_code::debug_log;
 
 pub const DEFAULT_CALLBACK_TIMEOUT: Duration = Duration::from_secs(120);
 const FALLBACK_LOOPBACK_PORT: u16 = 54545;
@@ -206,8 +206,8 @@ pub async fn run_oauth_sign_in(
     }
 
     let browser_launched = opts.open_browser
-        && !crate::browser::is_ssh_session()
-        && crate::browser::try_open_browser(auth_url.as_str());
+        && !harness_code::browser::is_ssh_session()
+        && harness_code::browser::try_open_browser(auth_url.as_str());
     if let Some(ref tx) = opts.progress_tx {
         if browser_launched {
             let _ = tx.send(format!(

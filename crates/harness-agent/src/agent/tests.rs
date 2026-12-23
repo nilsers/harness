@@ -1240,7 +1240,7 @@ async fn tool_search_discovers_mcp_schema_without_eager_definitions(
     ));
     std::fs::create_dir_all(&dir)?;
     let script = dir.join("server.py");
-    std::fs::write(&script, crate::mcp::tests::FAKE_SERVER)?;
+    std::fs::write(&script, crate::mcp::test_support::FAKE_SERVER)?;
     let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
     let cfg_server = McpServerConfig {
         name: "search.srv".to_string(),

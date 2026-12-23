@@ -1,12 +1,11 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
-pub mod browser;
 pub use harness_code as code;
+pub use harness_code::{browser, debug_log};
 pub mod components;
 pub mod config;
-pub mod crypto;
-pub mod debug_log;
+pub use harness_code::crypto;
 pub mod domain_log;
 pub mod event_log;
 pub mod goal;
@@ -17,7 +16,7 @@ pub mod hooks;
 pub mod icons;
 pub mod image;
 pub mod llm;
-pub mod mcp;
+pub use harness_mcp as mcp;
 pub mod model_limits;
 pub mod osc;
 pub mod plan;

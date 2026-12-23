@@ -9,7 +9,8 @@ use super::client::McpServer;
 use super::config::{server_fingerprint, ConfigSource, McpServerConfig, McpServerSpec};
 use super::oauth::{CredentialStore, TrustStore};
 use super::{sanitize_mcp_tool_name, McpManager, McpPrompt, McpResource, MAX_OPENAI_TOOL_NAME_LEN};
-use crate::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
+use crate::test_support::FAKE_SERVER;
+use crate::types::{ElicitKind, ElicitReply, ElicitRequest};
 use std::sync::Arc;
 
 fn test_config(name: &str, command: &str, args: &[&str]) -> McpServerConfig {
@@ -31,46 +32,6 @@ fn trusted_test_config(name: &str, command: &str, args: &[&str]) -> McpServerCon
         read_only: false,
     }
 }
-
-pub(crate) const FAKE_SERVER: &str = r#"import os, sys, json
-
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    req = json.loads(line)
-    method = req.get("method")
-    rid = req.get("id")
-    params = req.get("params") or {}
-    if method == "initialize":
-        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake", "version": "0.0.1"}}}
-    elif method == "tools/list":
-        if "cursor" in params and params["cursor"] is None:
-            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "cursor must be string if present"}}
-        elif params.get("cursor") == "page2":
-            resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "env:check", "description": "Inspect env", "inputSchema": {"type": "object", "properties": {}}}]}}
-        else:
-            resp = {"jsonrpc": "2.0", "id": rid, "result": {"tools": [{"name": "echo", "description": "Echo text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}], "nextCursor": "page2"}}
-    elif method == "tools/call":
-        name = params.get("name")
-        args = params.get("arguments", {})
-        if name == "echo":
-            if args.get("bad"):
-                resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "invalid arguments"}}
-            else:
-                resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "echo:" + str(args.get("text", ""))}], "isError": False}}
-        elif name == "env:check":
-            payload = f"gh={os.environ.get('GITHUB_TOKEN', 'NONE')}|openai={os.environ.get('OPENAI_API_KEY', 'NONE')}"
-            resp = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": payload}], "isError": False}}
-        else:
-            resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown tool"}}
-    elif rid is not None:
-        resp = {"jsonrpc": "2.0", "id": rid, "result": {}}
-    else:
-        continue
-    sys.stdout.write(json.dumps(resp) + "\n")
-    sys.stdout.flush()
-"#;
 
 #[tokio::test]
 async fn manager_paginates_sanitizes_scrubs_parent_env_and_survives_rpc_errors() {
@@ -274,8 +235,8 @@ async fn untrusted_project_server_is_not_launched_until_trusted() {
     let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
 
     let dir = tempfile_dir("mcp_trust_gate_stores");
-    let cred_store = crate::mcp::oauth::CredentialStore::with_path(dir.join("mcp-auth.json"));
-    let trust_store = crate::mcp::oauth::TrustStore::with_path(dir.join("mcp-trust.json"));
+    let cred_store = crate::oauth::CredentialStore::with_path(dir.join("mcp-auth.json"));
+    let trust_store = crate::oauth::TrustStore::with_path(dir.join("mcp-trust.json"));
 
     let mut cfg = test_config("trusted.later", &python, &[script.to_str().unwrap()]);
     cfg.source = ConfigSource::Project;
@@ -956,7 +917,7 @@ async fn progress_notification_does_not_break_response_routing() {
     let log_path =
         std::env::temp_dir().join(format!("harness_progress_test_{}.log", std::process::id()));
     let _ = std::fs::remove_file(&log_path);
-    let _ = crate::debug_log::enable(Some(log_path.clone()));
+    let _ = harness_code::debug_log::enable(Some(log_path.clone()));
     let result = manager
         .call("mcp_modern_srv_mrtr", json!({"mode": "slow"}), None)
         .await;
@@ -965,7 +926,7 @@ async fn progress_notification_does_not_break_response_routing() {
         Err(e) => panic!("slow call must succeed: {e}"),
     };
     assert_eq!(result.text, "done:slow");
-    crate::debug_log::disable();
+    harness_code::debug_log::disable();
     let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert!(
         log_text.contains("mcp.progress") && log_text.contains("50%"),
@@ -982,7 +943,7 @@ use std::sync::Mutex;
 use anyhow::Result;
 use reqwest::{Method, StatusCode};
 
-use crate::mcp::http::{HttpTransport, RawHttpRequest, RawHttpResponse};
+use crate::http::{HttpTransport, RawHttpRequest, RawHttpResponse};
 
 #[derive(Default)]
 struct HttpMockState {
@@ -1261,7 +1222,7 @@ fn http_test_config(name: &str, url: &str) -> McpServerConfig {
         spec: McpServerSpec::Http {
             url: url.to_string(),
             headers: Default::default(),
-            auth: crate::mcp::config::HttpAuth::StaticHeader,
+            auth: crate::config::HttpAuth::StaticHeader,
             oauth: Default::default(),
         },
         workdir: None,
@@ -1495,7 +1456,7 @@ async fn inventory_exposes_redacted_transport_tools_and_skipped_servers() {
     assert_eq!(inv.servers.len(), 1);
     let srv = &inv.servers[0];
     assert_eq!(srv.name, "untrusted_srv");
-    assert_eq!(srv.state, crate::mcp::McpServerStateKind::AwaitingTrust);
+    assert_eq!(srv.state, crate::McpServerStateKind::AwaitingTrust);
     assert_eq!(srv.source, ConfigSource::Override);
     assert!(srv.requires_approval);
     assert!(srv.read_only);
@@ -1503,7 +1464,7 @@ async fn inventory_exposes_redacted_transport_tools_and_skipped_servers() {
     assert!(!serialized.contains("super_secret_value"));
     assert_eq!(inv.skipped.len(), 1);
     assert_eq!(inv.skipped[0].name, "disabled_srv");
-    assert_eq!(inv.skipped[0].reason, crate::mcp::McpSkipReason::Disabled);
+    assert_eq!(inv.skipped[0].reason, crate::McpSkipReason::Disabled);
 
     manager.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

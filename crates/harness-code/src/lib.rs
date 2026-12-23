@@ -3,6 +3,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod browser;
+pub mod debug_log;
+
 pub mod crypto;
 pub mod process;
 

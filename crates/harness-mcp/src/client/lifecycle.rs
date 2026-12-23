@@ -38,8 +38,8 @@ use super::protocol::{
 
 const MAX_OAUTH_REFRESH_ATTEMPTS: usize = 3;
 use super::super::types::{McpServerStatus, McpTool, RpcError, ServerHealth};
-use crate::debug_log;
-use crate::guardrails::sensitive_env_vars_to_scrub;
+use harness_code::debug_log;
+use harness_code::process::sensitive_env_vars_to_scrub;
 
 pub(crate) const HTTP_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
@@ -263,7 +263,7 @@ impl McpServer {
         if self.config.source.trusted_by_default() {
             return true;
         }
-        let fingerprint = crate::mcp::config::server_fingerprint(&self.config);
+        let fingerprint = crate::config::server_fingerprint(&self.config);
         self.trust_store
             .is_trusted(&self.config.name, &fingerprint)
             .await
@@ -275,7 +275,7 @@ impl McpServer {
         if self.config.source.trusted_by_default() {
             return Ok(());
         }
-        let fingerprint = crate::mcp::config::server_fingerprint(&self.config);
+        let fingerprint = crate::config::server_fingerprint(&self.config);
         self.trust_store
             .trust(&self.config.name, &fingerprint)
             .await?;

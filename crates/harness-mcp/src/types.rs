@@ -3,7 +3,7 @@
 use anyhow::anyhow;
 use serde_json::Value;
 
-use crate::llm::ToolDefinition;
+use harness_providers::ToolDefinition;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpImageContent {
@@ -84,7 +84,7 @@ impl McpTool {
     pub fn to_tool_definition(&self, wire_name: &str) -> ToolDefinition {
         ToolDefinition {
             kind: "function".to_string(),
-            function: crate::llm::FunctionDefinition {
+            function: harness_providers::FunctionDefinition {
                 name: wire_name.to_string(),
                 description: self.description.clone(),
                 parameters: self.input_schema.clone(),

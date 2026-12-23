@@ -117,7 +117,7 @@ pub fn server_fingerprint(cfg: &McpServerConfig) -> String {
     };
     material.push('\n');
     material.push_str(&format!("name\u{1f}{}\u{1f}source\u{1f}{source}", cfg.name));
-    crate::crypto::sha256_hex(material.as_bytes())
+    harness_code::crypto::sha256_hex(material.as_bytes())
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]

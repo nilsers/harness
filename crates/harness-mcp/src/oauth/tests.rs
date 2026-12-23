@@ -20,7 +20,7 @@ use super::{
     discover_oauth_metadata, extract_code_from_redirect_url, handle_callback_http_stream,
     parse_www_authenticate, CallbackParseError, CredentialStore, StoredCredentials, TrustStore,
 };
-use crate::crypto::pkce_s256_challenge;
+use harness_code::crypto::pkce_s256_challenge;
 
 fn tempfile_dir(name: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -626,14 +626,14 @@ fn extract_auth_url_from_progress(msg: &str) -> Option<Url> {
 async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout() {
     let dir = tempfile_dir("oauth_e2e");
     let dbg_log_path = dir.join("debug.log");
-    let _ = crate::debug_log::enable(Some(dbg_log_path.clone()));
+    let _ = harness_code::debug_log::enable(Some(dbg_log_path.clone()));
     let store = CredentialStore::with_path(dir.join("mcp-auth.json"));
     let mock_state = Arc::new(Mutex::new(MockOAuthMcpState::default()));
     let transport = MockOAuthMcpTransport::new(Arc::clone(&mock_state));
 
     let cfg = McpServerConfig {
         name: "remote".to_string(),
-        source: crate::mcp::config::ConfigSource::Project,
+        source: crate::config::ConfigSource::Project,
         spec: McpServerSpec::Http {
             url: format!("{}/mcp", transport.base_url),
             headers: BTreeMap::new(),
@@ -649,7 +649,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
     // 1. Startup without stored credentials marks server `NeedsSignIn` (non-fatal).
     let trust_store = TrustStore::with_path(dir.join("mcp-trust.json"));
     trust_store
-        .trust(&cfg.name, &crate::mcp::config::server_fingerprint(&cfg))
+        .trust(&cfg.name, &crate::config::server_fingerprint(&cfg))
         .await
         .expect("trust approval");
     let srv =
@@ -816,14 +816,14 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
         assert!(!log_text.contains("code_good_1"));
         assert!(!log_text.contains("code_pasted_2"));
     }
-    crate::debug_log::disable();
+    harness_code::debug_log::disable();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn oauth_http_cfg(url: String) -> McpServerConfig {
     McpServerConfig {
         name: "remote".to_string(),
-        source: crate::mcp::config::ConfigSource::Global,
+        source: crate::config::ConfigSource::Global,
         spec: McpServerSpec::Http {
             url,
             headers: BTreeMap::new(),
@@ -898,7 +898,7 @@ async fn concurrent_rotation_is_picked_up_on_retry_after_startup_401() {
     let cfg = oauth_http_cfg(format!("{}/mcp", transport.base_url));
     let trust_store = TrustStore::with_path(dir.join("mcp-trust.json"));
     trust_store
-        .trust(&cfg.name, &crate::mcp::config::server_fingerprint(&cfg))
+        .trust(&cfg.name, &crate::config::server_fingerprint(&cfg))
         .await
         .expect("trust approval");
     store
