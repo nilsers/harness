@@ -1,6 +1,6 @@
 # Plan: From-Scratch Rebuild of harness (v3)
 
-Status: Blocked after partial milestones. The full rebuild and v3.0.0 release are not complete.
+Status: In progress. Session projection and JSONL persistence are complete; provider, MCP, frontend, and release phases remain.
 Authoring basis: review of the working tree at `v2.3.0` (72,357 lines of Rust:
 `harness-agent` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
 v2.0 redesign commit `5ed4559`, and `plans/first-principles-redesign.md`.
@@ -811,3 +811,7 @@ Preserve, in this order of priority:
 
 (Append dated entries here when a phase's assumptions change. Do not edit
 the target architecture silently.)
+
+
+- 2026-12-24, provider milestones: moved shared message, image, usage, and reasoning types into `harness-providers`; added typed message roles and a shared provider contract. Added canonical HTTP event streams. Agent and provider suites plus the full workspace gate passed. A turn-loop event-collection experiment was reverted because it broke actor `Send` bounds; the existing turn loop remains unchanged.
+- 2026-12-24, session milestones: provider requests now project from `SessionLog`; `Session.messages` was removed in favor of a legacy-only JSON import type. JSONL session files store metadata plus sequenced events, with legacy JSON import and sequence validation. Full workspace verification passed at commits `8752c3a`, `4c9ab88`, and `9d7914d`.

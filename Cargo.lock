@@ -746,6 +746,14 @@ dependencies = [
 [[package]]
 name = "harness"
 version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dotenvy",
+ "harness-agent",
+ "harness-tui",
+ "tokio",
+]
 
 [[package]]
 name = "harness-agent"
