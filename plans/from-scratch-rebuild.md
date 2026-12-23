@@ -1,6 +1,6 @@
 # Plan: From-Scratch Rebuild of harness (v3)
 
-Status: In progress. Core runtime, provider, MCP, and incremental frontend milestones are complete; final frontend, cleanup, real-endpoint, and release checks remain.
+Status: Implementation and verification complete. v3.0.0 release preparation is pending final approval for the release script’s push, tag, and upload actions.
 Authoring basis: review of the working tree at `v2.3.0` (72,357 lines of Rust:
 `harness-agent` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
 v2.0 redesign commit `5ed4559`, and `plans/first-principles-redesign.md`.
@@ -623,7 +623,9 @@ Preserve, in this order of priority:
 - MCP: stdio + Streamable HTTP, OAuth 2.1 PKCE, trust store,
   inventory, elicitation, resources/prompts via the SDK.
 - Code intelligence: Tree-sitter outlines/slices/repo maps/syntax
-  checks, SCIP `def`/`refs`/`impls`, background indexing, sidecar cache.
+  checks and SCIP `def`/`refs`/`impls` through host IPC and MCP. The
+  legacy CLI, TUI commands, automatic indexing, and prompt injection are
+  removed; library-side SCIP indexing and sidecar caching remain available.
 - Skills: `SKILL.md` discovery in `~/.harness/skills/`, `~/.agents/skills/`,
   `.harness/skills/`, `.agents/skills/`; `disable-model-invocation`.
 - Components: `.harness/components.json`, `harness run <name>` with
@@ -673,7 +675,7 @@ Preserve, in this order of priority:
 - Phase 4: MCP fixture-server integration test; `harness-mcp` line count
   under 1,500.
 - Phase 7: manual checklist in section 4 against a real provider and a
-  local MLX endpoint.
+  local MLX endpoint. OpenRouter and local oMLX goal checks both passed.
 
 ## Baseline
 
@@ -811,6 +813,12 @@ Preserve, in this order of priority:
 
 (Append dated entries here when a phase's assumptions change. Do not edit
 the target architecture silently.)
+
+- 2026-12-24, release reconciliation: retained the later `SessionLog`
+  implementation and recorded `main`’s divergent event-session commit as a
+  merge parent at `9830c07`. Fast-forwarded local `main` to the feature tip
+  so `scripts/release.sh` publishes the intended history. OpenRouter and
+  local oMLX goal checks passed; no release tag, push, or upload has run.
 
 - 2026-12-24, frontend boundary correction: the literal target
   `reduce(state: UiState, event: UiEvent) -> (UiState, Vec<Effect>)` is not

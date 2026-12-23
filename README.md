@@ -102,46 +102,20 @@ In the TUI, prefix input with `!` to run a local shell command (e.g. `!git statu
 
 ## Code Intelligence
 
-`harness` ships with bundled Tree-sitter grammars, so code intelligence works with zero setup:
+Code intelligence is available through the Python REPL’s `h.code` façade and
+through MCP tool discovery. Tree-sitter provides fresh structural outlines,
+slices, repo maps, and syntax checks without setup. Configure SCIP indexes in
+`.harness/scip.json` for compiler-accurate definitions and references. The
+standalone `harness-code-server` MCP server exposes the same operations to MCP
+clients.
 
-```sh
-harness code status            # backend availability, active SCIP indexes, indexers on PATH
-harness code map               # ranked repo map of the workspace
-harness code outline src/main.rs
-harness code show src/main.rs:main
-harness code search "fn handle"
-harness code def MySymbol
-harness code refs MySymbol
-harness code impls MyTrait
-harness code check src/main.rs
+```python
+result = h.code.outline("src/main.rs")
+print(result.summary())
 ```
 
-All subcommands accept `--json` for structured output. Inside the TUI, the same capabilities are available through the `/code` slash command (`/code status`, `/code map`, `/code def <target>`, ...) and in the Python REPL through the `h.code` façade (`h.code.search(...)`, `h.code.defs(...)`).
-
-### Optional: SCIP indexing
-
-Tree-sitter answers are always fresh but structural (`[syntax-only]`). For compiler-accurate definitions, references, and implementation edges, point `harness` at a [SCIP](https://sourcegraph.com/docs/code-intelligence) index:
-
-```sh
-harness code index             # run detected indexers (e.g. rust-analyzer) and cache the result
-```
-
-Discovered index files are looked up in this order: an explicit path (`--scip-index` or `HARNESS_SCIP_INDEX`), the `indexes` list in `.harness/scip.json`, the shared cache directory `~/.harness/cache/scip/<workdir-hash>/`, `.harness/scip/`, and finally the workspace root. Large index files (≥ 2 MiB) get an automatic binary sidecar cache (`*.hcache`) next to the source index, so repeat queries skip re-decoding.
-
-Project-level configuration lives in `.harness/scip.json`:
-
-```json
-{
-  "enabled": true,
-  "auto_index": false,
-  "indexes": ["~/.harness/cache/scip/index.scip"],
-  "indexers": [
-    { "command": "rust-analyzer", "args": ["scip-emit", "--output", "{out}"] }
-  ]
-}
-```
-
-Set `auto_index` to `true` (or pass `--scip-auto` / `HARNESS_SCIP_AUTO=1`) to let the TUI re-index in the background when the index goes stale. Use `HARNESS_NO_CODE_INTEL=1` (or `--no-code-intel`) to disable the `# Code Navigation` prompt guidance entirely.
+Use `h.mcp.search()` and `h.mcp.call()` to discover and invoke code-intelligence
+tools through the configured MCP manager.
 
 ## Configuration
 

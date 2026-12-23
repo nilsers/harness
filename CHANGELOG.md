@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Migrate sessions to append-only JSONL event logs with legacy JSON import and backup preservation, split provider and CLI ownership into dedicated crates, and remove legacy code-intelligence CLI/TUI flags in favor of host IPC and MCP [#9830c07] (`./scripts/check.sh`: all workspace tests passed; OpenRouter and local oMLX goal checks passed)
+
 ### Fixed
 
 - Remove obsolete SCIP CLI/environment flags, saved auto-index preference, and code-navigation prompt injection [#fd4258d] (`./scripts/check.sh`: all workspace tests and `harness-code` MCP server tests passed)
