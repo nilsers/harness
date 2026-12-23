@@ -298,7 +298,7 @@ async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
     );
     assert!(agent
         .messages()
-        .iter()
+        .into_iter()
         .filter(|message| message.role == "tool")
         .all(|message| message
             .text()
@@ -883,7 +883,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
 
     let tool_msgs: Vec<_> = agent
         .messages()
-        .iter()
+        .into_iter()
         .filter(|m| m.role == "tool")
         .collect();
     assert_eq!(
@@ -903,7 +903,7 @@ fn repair_dangling_tool_calls_scans_full_history() {
         .all(|m| m.tool_call_id.as_deref() != Some("call_9")));
 
     // Synthetic response for call_1 precedes the later assistant text.
-    let roles: Vec<_> = agent.messages().iter().map(|m| m.role.as_str()).collect();
+    let roles: Vec<_> = agent.messages().into_iter().map(|m| m.role).collect();
     let call1 = roles
         .iter()
         .position(|r| *r == "tool")
@@ -973,9 +973,9 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
     let (ctx, compact) = (agent.context_tokens, agent.budgets().compact_tokens);
     let tool_len = agent
         .messages()
-        .iter()
+        .into_iter()
         .find(|m| m.tool_call_id.as_deref() == Some("old_call"))
-        .and_then(Message::text)
+        .and_then(|message| message.text().map(str::to_owned))
         .map(|c| c.len())
         .unwrap_or(0);
     assert!(
@@ -1004,7 +1004,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
 
     let aged = agent
         .messages()
-        .iter()
+        .into_iter()
         .find(|m| {
             m.role == "tool"
                 && m.text()
@@ -1070,10 +1070,10 @@ async fn rolling_summary_survives_repeated_compactions() {
 
     let prior = agent
         .messages()
-        .iter()
+        .into_iter()
         .skip(1)
         .find(|m| m.role == "user")
-        .and_then(Message::text)
+        .and_then(|message| message.text().map(str::to_owned))
         .unwrap_or_default();
     assert!(
         prior.contains("Summary one: built the widget."),
@@ -1388,9 +1388,9 @@ for line in sys.stdin:
     )));
     let ro_msg = agent
         .messages()
-        .iter()
+        .into_iter()
         .find(|m| m.tool_call_id.as_deref() == Some("call_ro"))
-        .and_then(Message::text)
+        .and_then(|message| message.text().map(str::to_owned))
         .expect("call_ro tool response");
     assert!(ro_msg.starts_with("Plan Mode (read-only):\n"));
     assert!(ro_msg.contains("truncated"));
@@ -1613,7 +1613,7 @@ async fn context_breakdown_buckets_system_tools_and_messages() {
         history2 > 0,
         "turn messages must land in the history bucket"
     );
-    let estimated = super::compaction::estimate_messages_tokens(agent.messages())
+    let estimated = super::compaction::estimate_messages_tokens(&agent.messages())
         + super::compaction::estimate_tools_tokens(&agent.current_tool_definitions);
     assert_eq!(
         system2 + tools2 + history2,
@@ -1633,7 +1633,8 @@ fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
         ExecutionMode::Auto,
     );
     agent.inject_user_context("$ echo hi\nexit_code: 0\n--- stdout ---\nhi\n".to_string());
-    let last = agent.messages().last().unwrap();
+    let messages = agent.messages();
+    let last = messages.last().unwrap();
     assert_eq!(last.role, "user");
     assert!(last.text().unwrap().contains("$ echo hi"));
     assert!(agent.context_tokens() > 0);
@@ -1706,11 +1707,11 @@ async fn bad_request_400_drops_poisoned_tail_and_recovers() {
 
     assert!(
         agent
-            .messages
+            .messages()
             .iter()
             .all(|m| matches!(m.role.as_str(), "system" | "user")),
         "poisoned tail removed: {:?}",
-        agent.messages
+        agent.messages()
     );
 
     run_turn(&mut agent, "next prompt after recovery", &tx).await;
@@ -1747,8 +1748,8 @@ async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     // Simulate a session restored from disk with a deep-JSON tool result
     // whose assistant round is already complete.
-    agent.messages.push(Message::user("old prompt"));
-    agent.messages.push(Message {
+    agent.push_message_for_test(Message::user("old prompt"));
+    agent.push_message_for_test(Message {
         role: "assistant".to_string(),
         content: None,
         tool_calls: Some(vec![ToolCall {
@@ -1761,7 +1762,7 @@ async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
         }]),
         tool_call_id: None,
     });
-    agent.messages.push(Message::tool("call_deep", &deep));
+    agent.push_message_for_test(Message::tool("call_deep", &deep));
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "next prompt", &tx).await;
@@ -1982,8 +1983,8 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
     };
 
     // Older group (superseded) + 2 recent groups (kept verbatim by MIN_RECENT_GROUPS=2)
-    agent.messages.push(Message::user("start"));
-    agent.messages.push(Message {
+    agent.push_message_for_test(Message::user("start"));
+    agent.push_message_for_test(Message {
         role: "assistant".to_string(),
         content: None,
         tool_calls: Some(vec![ToolCall {
@@ -1997,11 +1998,9 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
         }]),
         tool_call_id: None,
     });
-    agent
-        .messages
-        .push(Message::tool("old_task_call", "Tasks (0/2 done): ..."));
-    agent.messages.push(Message::user("recent 1"));
-    agent.messages.push(Message::user("recent 2"));
+    agent.push_message_for_test(Message::tool("old_task_call", "Tasks (0/2 done): ..."));
+    agent.push_message_for_test(Message::user("recent 1"));
+    agent.push_message_for_test(Message::user("recent 2"));
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     assert!(agent.compact_conversation(&tx).await);
@@ -2031,20 +2030,18 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
 
     let old_tool = req
         .iter()
-        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("old_task_call"));
-    assert_eq!(
-        old_tool.and_then(Message::text),
-        Some("[superseded task update]")
-    );
+        .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("old_task_call"))
+        .and_then(Message::text);
+    assert_eq!(old_tool, Some("[superseded task update]"));
 
     // Post-compaction user summary carries #2 Second
     let summary_user = agent
-        .messages
+        .messages()
         .iter()
         .skip(1)
         .find(|m| m.role == "user")
-        .and_then(Message::text)
-        .unwrap_or("");
+        .and_then(|message| message.text().map(str::to_owned))
+        .unwrap_or_default();
     assert!(
         summary_user.contains("#2 Second"),
         "expected active task re-injected in summary: {summary_user}"
@@ -2092,13 +2089,13 @@ async fn compaction_cooldown_prevents_loop_on_4k_window_and_context_pressure_hin
 
     // Verify context-pressure hint was appended on the tasks tool response when context_tokens >= 85% of compact_tokens
     let pressure_msg = agent
-        .messages
-        .iter()
+        .messages()
+        .into_iter()
         .find(|m| m.role == "tool" && m.text().is_some_and(|c| c.contains("of window used")));
     assert!(
         pressure_msg.is_some(),
         "expected context-pressure hint in tool message: {:?}",
-        agent.messages
+        agent.messages()
     );
 }
 
@@ -2165,8 +2162,8 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
     let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
 
     // Pending assistant tool_call for `tasks`, then disable tasks mid-turn.
-    agent.messages.push(Message::user("plan this"));
-    agent.messages.push(Message {
+    agent.push_message_for_test(Message::user("plan this"));
+    agent.push_message_for_test(Message {
         role: "assistant".to_string(),
         content: None,
         tool_calls: Some(vec![ToolCall {
@@ -2208,8 +2205,8 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
     assert!(res.is_ok());
 
     let tool_reply = agent
-        .messages
-        .iter()
+        .messages()
+        .into_iter()
         .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("pending_tasks_1"));
     assert!(
         tool_reply.is_some(),
@@ -2304,8 +2301,8 @@ async fn run_turn_with_images_hydrates_attachments_and_compaction_strips_images(
     }
 
     // Compaction strips images before calling summarizer.
-    agent.messages.push(Message::user("recent 1"));
-    agent.messages.push(Message::user("recent 2"));
+    agent.push_message_for_test(Message::user("recent 1"));
+    agent.push_message_for_test(Message::user("recent 2"));
     assert!(agent.compact_conversation(&tx).await);
     let reqs = client.seen_requests();
     assert_eq!(reqs.len(), 2);
@@ -2382,7 +2379,7 @@ async fn vision_unsupported_error_strips_images_and_surfaces_actionable_message(
         AgentEvent::Error(msg) if msg.contains("does not appear to support image inputs") && msg.contains("/model")
     )));
     assert!(
-        agent.messages().iter().all(|m| !m.has_images()),
+        agent.messages().into_iter().all(|m| !m.has_images()),
         "images must be stripped from history after model rejects vision"
     );
 
@@ -2438,10 +2435,10 @@ async fn inline_tool_output_offloads_oversized_result_at_return_time() {
 
     let tool_msg = agent
         .messages()
-        .iter()
+        .into_iter()
         .find(|m| m.role == "tool" && m.tool_call_id.as_deref() == Some("call_big"))
-        .and_then(Message::text)
-        .unwrap_or("");
+        .and_then(|message| message.text().map(str::to_owned))
+        .unwrap_or_default();
     assert!(
         tool_msg.contains("tool output offloaded to "),
         "expected inline offload marker, got: {tool_msg}"
@@ -2502,10 +2499,10 @@ async fn boundary_observation_masking_skips_llm_summarization() {
     );
     let masked = agent
         .messages()
-        .iter()
+        .into_iter()
         .find(|m| m.tool_call_id.as_deref() == Some("old_med_1"))
-        .and_then(Message::text)
-        .unwrap_or("");
+        .and_then(|message| message.text().map(str::to_owned))
+        .unwrap_or_default();
     assert!(
         masked.contains("[tool output masked:"),
         "expected masking tombstone, got: {masked}"
@@ -2532,7 +2529,7 @@ async fn ephemeral_progress_nudge_rides_outbound_request_without_mutating_messag
             .messages()
             .iter()
             .any(|m| m.text() == Some(crate::agent::progress::REMINDER_TEXT)),
-        "agent.messages must not contain synthetic nudge"
+        "agent.messages() must not contain synthetic nudge"
     );
 
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -2839,7 +2836,7 @@ fn restored_session_projection_matches_legacy_session() {
     session.log = legacy.clone();
     session.messages = legacy.project_openai_messages();
     agent.load_session(&session);
-    assert_eq!(agent.messages(), session.resolved_messages().as_slice());
+    assert_eq!(agent.messages(), session.resolved_messages());
     assert_eq!(
         agent.log.project_openai_messages(),
         legacy.project_openai_messages()
@@ -2878,10 +2875,7 @@ fn event_projection_matches_current_history_for_turns_and_compaction() {
         Message::tool("call", "original"),
     ]);
     // Observation updates the existing tool result in place.
-    agent
-        .log
-        .push_observation("call".to_string(), "masked".to_string());
-    agent.messages.pop();
+    agent.record_message(&Message::tool("call", "masked"));
     let projected = agent.log.project_openai_messages();
     assert_eq!(projected.len(), 4);
     assert_eq!(projected[3].tool_call_id.as_deref(), Some("call"));

@@ -3,8 +3,6 @@
 //! Assistant tool calls and their outcomes are paired at the type level,
 //! making dangling `tool_call_id`s unrepresentable inside core session state.
 
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::image::ImageAttachment;
@@ -176,135 +174,16 @@ impl SessionLog {
 
     /// Upgrade a legacy OpenAI wire-format `Vec<Message>` into a typed `SessionLog`.
     pub fn from_legacy_messages(messages: &[Message]) -> Self {
-        let mut tool_outputs: HashMap<&str, String> = HashMap::new();
-        for msg in messages {
-            if msg.role == "tool" {
-                if let Some(id) = msg.tool_call_id.as_deref() {
-                    tool_outputs.insert(id, msg.text_lossy().into_owned());
-                }
-            }
-        }
-
-        let mut entries = Vec::with_capacity(messages.len());
-        for msg in messages {
-            match msg.role.as_str() {
-                "system" => {
-                    entries.push(LogEntry::System {
-                        content: msg.text_lossy().into_owned(),
-                    });
-                }
-                "user" => {
-                    entries.push(LogEntry::User {
-                        content: msg.text_lossy().into_owned(),
-                        images: Vec::new(),
-                    });
-                }
-                "assistant" => {
-                    let text = msg
-                        .content
-                        .as_ref()
-                        .map(|c| c.text_lossy().into_owned())
-                        .filter(|t| !t.is_empty());
-                    let tool_calls = msg
-                        .tool_calls
-                        .as_ref()
-                        .map(|calls| {
-                            calls
-                                .iter()
-                                .map(|call| {
-                                    let route = ToolKind::from_name(&call.function.name)
-                                        .map(ToolRoute::Builtin)
-                                        .unwrap_or_else(|| {
-                                            ToolRoute::mcp(
-                                                call.function.name.clone(),
-                                                "mcp",
-                                                call.function.name.clone(),
-                                            )
-                                        });
-                                    let outcome = match tool_outputs.get(call.id.as_str()) {
-                                        Some(out) if out == "Execution declined by user." => {
-                                            ToolOutcomeStatus::Declined
-                                        }
-                                        Some(out) if out == "Execution cancelled by user." => {
-                                            ToolOutcomeStatus::Cancelled
-                                        }
-                                        Some(out) if out.starts_with("Blocked in Plan Mode:") => {
-                                            ToolOutcomeStatus::Blocked {
-                                                reason: out.clone(),
-                                            }
-                                        }
-                                        Some(out) if out.starts_with("Error:") => {
-                                            ToolOutcomeStatus::Failed { text: out.clone() }
-                                        }
-                                        Some(out) => {
-                                            ToolOutcomeStatus::Succeeded { text: out.clone() }
-                                        }
-                                        None => ToolOutcomeStatus::Cancelled,
-                                    };
-                                    ToolInvocationEntry {
-                                        call_id: call.id.clone(),
-                                        route,
-                                        arguments: call.function.arguments.clone(),
-                                        outcome,
-                                    }
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    entries.push(LogEntry::Assistant { text, tool_calls });
-                }
-                _ => {}
-            }
-        }
-        Self { entries }
+        let mut log = Self::new();
+        log.push_snapshot(messages.to_vec());
+        log
     }
 
     /// Project the domain log into OpenAI ChatCompletions wire messages.
     pub fn project_openai_messages(&self) -> Vec<Message> {
-        let mut current: Vec<Message> = Vec::new();
-        let mut legacy = SessionLog::new();
-        for entry in &self.entries {
-            match entry {
-                LogEntry::Snapshot { messages } => {
-                    current = messages.clone();
-                    legacy = SessionLog::from_legacy_messages(messages);
-                }
-                LogEntry::Message { message } => {
-                    current.push(message.clone());
-                    legacy.append(LogEntry::Message {
-                        message: message.clone(),
-                    });
-                }
-                LogEntry::Observation { call_id, text } => {
-                    if let Some(existing) = current
-                        .iter_mut()
-                        .rev()
-                        .find(|message| message.tool_call_id.as_deref() == Some(call_id))
-                    {
-                        existing.content = Some(MessageContent::Text(text.clone()));
-                    }
-                    legacy.append(entry.clone());
-                }
-                _ => legacy.append(entry.clone()),
-            }
-        }
-        if legacy.is_empty() {
-            return current;
-        }
         let mut projected = Vec::new();
-        for entry in legacy.entries() {
-            project_entry_openai(entry, &mut projected);
-        }
         for entry in &self.entries {
-            if let LogEntry::Observation { call_id, text } = entry {
-                if let Some(existing) = projected
-                    .iter_mut()
-                    .rev()
-                    .find(|message| message.tool_call_id.as_deref() == Some(call_id))
-                {
-                    existing.content = Some(MessageContent::Text(text.clone()));
-                }
-            }
+            project_entry_openai(entry, &mut projected);
         }
         projected
     }
@@ -506,10 +385,8 @@ fn project_entry_openai(entry: &LogEntry, out: &mut Vec<Message>) {
             }
         }
         LogEntry::Snapshot { messages } => {
-            let imported = SessionLog::from_legacy_messages(messages);
-            for entry in imported.entries() {
-                project_entry_openai(entry, out);
-            }
+            out.clear();
+            out.extend(messages.clone());
         }
     }
 }
@@ -545,51 +422,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_messages_upgrade_pairs_dangling_calls_and_caches_projection() {
+    fn legacy_import_preserves_messages_and_appends_typed_entries() {
         let msgs = vec![
             Message::system("sys"),
             Message::user("run ls"),
             Message {
                 role: "assistant".to_string(),
                 content: None,
-                tool_calls: Some(vec![
-                    ToolCall {
-                        id: "c1".to_string(),
-                        kind: "function".to_string(),
-                        function: FunctionCall {
-                            name: "bash".to_string(),
-                            arguments: r#"{"command":"ls"}"#.to_string(),
-                        },
+                tool_calls: Some(vec![ToolCall {
+                    id: "c1".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: r#"{"command":"ls"}"#.to_string(),
                     },
-                    ToolCall {
-                        id: "c2".to_string(),
-                        kind: "function".to_string(),
-                        function: FunctionCall {
-                            name: "bash".to_string(),
-                            arguments: r#"{"command":"pwd"}"#.to_string(),
-                        },
-                    },
-                ]),
+                }]),
                 tool_call_id: None,
             },
             Message::tool("c1", "Cargo.toml\n"),
         ];
 
-        let mut log = SessionLog::from_legacy_messages(&msgs);
-        let mut cache = OpenAiProjectionCache::default();
-        let projected = cache.sync(&log);
-        // c2 had no tool response in legacy input -> paired as Cancelled automatically
-        assert_eq!(projected.len(), 5);
-        assert_eq!(projected[3].tool_call_id.as_deref(), Some("c1"));
-        assert_eq!(projected[4].tool_call_id.as_deref(), Some("c2"));
+        let log = SessionLog::from_legacy_messages(&msgs);
+        assert_eq!(log.project_openai_messages(), msgs);
 
+        let mut log = SessionLog::from_legacy_messages(&msgs);
         log.append(LogEntry::User {
             content: "next".to_string(),
             images: Vec::new(),
         });
-        let projected2 = cache.sync(&log);
-        assert_eq!(projected2.len(), 6);
-        assert_eq!(projected2[5].text(), Some("next"));
+        let projected = log.project_openai_messages();
+        assert_eq!(projected.len(), msgs.len() + 1);
+        assert_eq!(projected.last().and_then(Message::text), Some("next"));
     }
     #[test]
     fn append_methods_preserve_projection_and_validate_results() {
@@ -643,7 +506,6 @@ mod tests {
                 outcome: ToolOutcomeStatus::Cancelled,
             }],
         );
-        log.push_observation("call".to_string(), "masked".to_string());
         log.push_snapshot(vec![
             Message::system("sys"),
             Message::user("compacted"),
@@ -662,6 +524,7 @@ mod tests {
             },
             Message::tool("call", "original"),
         ]);
+        log.push_observation("call".to_string(), "masked".to_string());
         assert!(log.push_compaction("summary".to_string(), 5, 1).is_ok());
         let messages = log.project_openai_messages();
         assert!(messages

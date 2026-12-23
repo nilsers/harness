@@ -25,7 +25,6 @@ use super::compaction::{
 };
 use super::loop_detector::{LoopAction, LoopDetector};
 use super::mode::ApprovalDecision;
-use super::pairing::reframe_deep_tool_json;
 use super::tools::{execute_tool_call, notify_finished_jobs, push_tool_message};
 use super::{Agent, AgentEvent, ExecutionMode};
 
@@ -61,7 +60,7 @@ pub async fn run_turn_inner<C: LlmClient>(
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> TurnOutcome {
     agent.refresh_snapshot();
-    if agent.messages.is_empty() {
+    if agent.projected_messages().is_empty() {
         agent
             .hooks
             .run_event(&HookEvent::SessionStart, &agent.workdir)
@@ -72,7 +71,7 @@ pub async fn run_turn_inner<C: LlmClient>(
         &format!(
             "user input (mode={:?}, messages={}, cumulative_tokens={})",
             agent.execution_mode(),
-            agent.messages.len(),
+            agent.projected_messages().len(),
             agent.cumulative_tokens
         ),
         user_input,
@@ -104,10 +103,12 @@ pub async fn run_turn_inner<C: LlmClient>(
     }
     let user_msg = Message::user_with_images(user_input, images);
     let user_msg_tokens = estimate_message_tokens(&user_msg);
-    reframe_deep_tool_json(&mut agent.messages);
+    agent.update_history(|messages| {
+        crate::llm::sanitize::reframe_deep_tool_json(messages);
+    });
     agent.record_message(&user_msg);
     if agent.context_tokens == 0 {
-        agent.context_tokens = estimate_messages_tokens(&agent.messages) + tool_tokens;
+        agent.context_tokens = estimate_messages_tokens(&agent.projected_messages()) + tool_tokens;
     } else {
         agent.context_tokens = agent.context_tokens.saturating_add(user_msg_tokens);
     }
@@ -180,7 +181,7 @@ pub async fn run_turn_inner<C: LlmClient>(
                     .map(|m| format!("/{m}"))
                     .unwrap_or_default(),
                 agent.execution_mode(),
-                agent.messages.len(),
+                agent.projected_messages().len(),
                 agent.context_tokens,
                 active_policy.compact_tokens,
                 agent.budgets.context_window,
@@ -365,11 +366,13 @@ pub(super) async fn run_llm_round<C: LlmClient>(
                 // Strip or drop the trailing image-bearing prompt so the session
                 // stays usable if the user switches to a vision model or retries.
                 agent.drop_tail_after_last_user_message();
-                if let Some(last_user) = agent.messages.iter_mut().rfind(|m| m.role == "user") {
-                    if let Some(content) = last_user.content.as_mut() {
-                        content.strip_images();
+                agent.update_history(|messages| {
+                    if let Some(last_user) = messages.iter_mut().rfind(|m| m.role == "user") {
+                        if let Some(content) = last_user.content.as_mut() {
+                            content.strip_images();
+                        }
                     }
-                }
+                });
                 agent.recount_context_tokens();
                 let reason = format!(
                     "Active model '{}' does not appear to support image inputs: {err:#}\n\nSwitch to a vision-capable model with `/model`, or resend without images.",
@@ -385,7 +388,9 @@ pub(super) async fn run_llm_round<C: LlmClient>(
                 // opened it) so the next prompt resends a shorter history,
                 // and reframe any deep JSON still present as a backstop.
                 let dropped = agent.drop_tail_after_last_user_message();
-                reframe_deep_tool_json(&mut agent.messages);
+                agent.update_history(|messages| {
+                    crate::llm::sanitize::reframe_deep_tool_json(messages);
+                });
                 agent.recount_context_tokens();
                 let reason = format!(
                     "{err:#}\n\nDropped the last {dropped} history message(s) so the next prompt can proceed. Rephrase or retry the request."
@@ -1063,12 +1068,12 @@ fn append_round_images(dst: &mut Vec<ImageAttachment>, src: Vec<ImageAttachment>
 
 pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, [Message]> {
     let needs_plan = agent.execution_mode().is_plan();
-    let needs_hydrate = agent.messages.iter().any(Message::has_images);
+    let needs_hydrate = agent.projected_messages().iter().any(Message::has_images);
     let needs_nudge = agent.pending_ephemeral_nudge.is_some();
     if !needs_plan && !needs_hydrate && !needs_nudge {
-        return Cow::Borrowed(&agent.messages);
+        return Cow::Owned(agent.projected_messages());
     }
-    let mut msgs = agent.messages.clone();
+    let mut msgs = agent.projected_messages();
     if needs_hydrate {
         for msg in &mut msgs {
             if let Some(MessageContent::Parts(parts)) = &mut msg.content {

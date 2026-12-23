@@ -5,8 +5,9 @@ use crate::llm::Message;
 
 impl<C: crate::llm::LlmClient> super::Agent<C> {
     pub(crate) fn recount_context_tokens(&mut self) {
-        self.context_tokens = super::compaction::estimate_messages_tokens(&self.messages)
-            + super::compaction::estimate_tools_tokens(&self.current_tool_definitions);
+        self.context_tokens =
+            super::compaction::estimate_messages_tokens(&self.projected_messages())
+                + super::compaction::estimate_tools_tokens(&self.current_tool_definitions);
         self.context_tokens_anchored = false;
     }
 }

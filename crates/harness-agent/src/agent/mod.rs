@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, watch};
 use crate::components::ComponentRegistry;
 use crate::config::prompt::append_tasks_section;
 use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
-use crate::domain_log::{OpenAiProjectionCache, SessionLog};
+use crate::domain_log::SessionLog;
 use crate::hooks::HookRegistry;
 use crate::image::AttachmentStore;
 use crate::llm::{LlmClient, Message};
@@ -60,8 +60,6 @@ pub struct Agent<C: LlmClient> {
     pub(super) tasks_enabled: bool,
     pub(super) budgets: ModelBudgets,
     pub(super) log: SessionLog,
-    pub(super) wire_cache: OpenAiProjectionCache,
-    pub(super) messages: Vec<Message>,
     pub(super) configured_system_prompt: String,
     pub(super) mcp_resources_context: String,
     pub(super) mcp_prompts_context: String,
@@ -168,8 +166,6 @@ impl<C: LlmClient> Agent<C> {
             tasks_enabled,
             budgets,
             log: SessionLog::new(),
-            wire_cache: OpenAiProjectionCache::default(),
-            messages: Vec::new(),
             configured_system_prompt,
             mcp_resources_context: String::new(),
             mcp_prompts_context: String::new(),
@@ -270,12 +266,13 @@ impl<C: LlmClient> Agent<C> {
 
     fn rebuild_system_prompt(&mut self) {
         self.system_prompt = self.build_system_prompt();
-        if self.messages.is_empty() {
-            self.messages
-                .push(Message::system(self.system_prompt.clone()));
-        } else if self.messages.len() == 1 && self.messages[0].role == "system" {
-            self.messages[0] = Message::system(self.system_prompt.clone());
-        }
+        let messages = self.projected_messages();
+        let updated = if messages.len() <= 1 {
+            vec![Message::system(self.system_prompt.clone())]
+        } else {
+            messages
+        };
+        self.replace_history(updated);
     }
 
     pub fn tasks_enabled(&self) -> bool {
@@ -431,8 +428,8 @@ impl<C: LlmClient> Agent<C> {
             system_prompt_text: self.system_prompt.clone(),
             system_prompt_tokens: self.system_prompt_tokens(),
             context_breakdown: self.context_breakdown(),
-            messages: self.messages.clone(),
-            message_count: self.messages.len(),
+            messages: self.projected_messages(),
+            message_count: self.projected_messages().len(),
             tasks: self.tasks.clone(),
         }
     }
@@ -454,7 +451,7 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub fn inject_user_context(&mut self, content: String) {
-        self.messages.push(Message::user(content));
+        self.log.push_message(Message::user(content));
         self.recompute_context_tokens();
         self.refresh_snapshot();
     }
@@ -487,14 +484,14 @@ impl<C: LlmClient> Agent<C> {
     /// messages removed.
     pub(super) fn drop_tail_after_last_user_message(&mut self) -> usize {
         let cut = self
-            .messages
+            .projected_messages()
             .iter()
             .rposition(|m| m.role == "user")
             .map(|i| i + 1)
             .unwrap_or(0);
-        let removed = self.messages.len().saturating_sub(cut);
-        self.messages.truncate(cut);
-        self.log.push_snapshot(self.messages.clone());
+        let messages = self.projected_messages();
+        let removed = messages.len().saturating_sub(cut);
+        self.replace_history(messages.into_iter().take(cut).collect());
         debug_log::log(
             "agent.repair",
             &format!("dropped {removed} message(s) after last user message (provider 400)"),
@@ -519,8 +516,8 @@ impl<C: LlmClient> Agent<C> {
     fn recompute_budgets(&mut self) -> ModelSwitchOutcome {
         let prev_window = self.budgets.context_window;
         self.budgets = self.budgets_for_model(&self.model);
-        if self.context_tokens == 0 && self.messages.len() > 1 {
-            self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
+        if self.context_tokens == 0 && self.projected_messages().len() > 1 {
+            self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
                 + estimate_tools_tokens(&self.current_tool_definitions);
             self.context_tokens_stale = false;
             self.context_tokens_anchored = false;
@@ -528,7 +525,7 @@ impl<C: LlmClient> Agent<C> {
             self.context_tokens_stale = true;
         }
         let exceeds_compact_threshold = self.budgets.compact_tokens > 0
-            && self.messages.len() > 2
+            && self.projected_messages().len() > 2
             && self.context_tokens >= self.budgets.compact_tokens;
         ModelSwitchOutcome {
             budgets: self.budgets,
@@ -608,10 +605,8 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub fn clear_history(&mut self) {
-        self.messages = vec![Message::system(self.system_prompt.clone())];
-        self.log = SessionLog::from_legacy_messages(&self.messages);
-        self.wire_cache.invalidate();
-        self.wire_cache.sync(&self.log);
+        self.log = SessionLog::new();
+        self.replace_history(vec![Message::system(self.system_prompt.clone())]);
         self.context_tokens = 0;
         self.context_tokens_stale = false;
         self.context_tokens_anchored = false;
@@ -627,7 +622,7 @@ impl<C: LlmClient> Agent<C> {
     pub fn set_cumulative_tokens(&mut self, total: u64) {
         self.cumulative_tokens = total;
         self.context_tokens_anchored = false;
-        self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
+        self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
             + estimate_tools_tokens(&self.current_tool_definitions);
     }
 
@@ -658,34 +653,35 @@ impl<C: LlmClient> Agent<C> {
         Ok(out)
     }
 
+    #[cfg(test)]
+    pub fn messages(&self) -> Vec<Message> {
+        self.log.project_openai_messages()
+    }
+
+    #[cfg(test)]
+    pub fn push_message_for_test(&mut self, message: Message) {
+        self.record_message(&message);
+    }
+
+    #[cfg(test)]
+    pub fn pop_message_for_test(&mut self) {
+        let mut messages = self.messages();
+        messages.pop();
+        self.replace_history(messages);
+    }
+
     pub fn message_count(&self) -> usize {
-        self.messages.len()
-    }
-
-    pub fn messages(&self) -> &[Message] {
-        &self.messages
-    }
-
-    pub fn session_log(&self) -> SessionLog {
-        SessionLog::from_legacy_messages(&self.messages)
-    }
-
-    fn refresh_projection_from_log(&mut self) {
-        self.messages = self.log.project_openai_messages();
-        self.wire_cache.invalidate();
-        self.wire_cache.sync(&self.log);
+        self.projected_messages().len()
     }
 
     pub fn load_session(&mut self, session: &crate::session::Session) {
-        if !session.log.is_empty() {
-            self.log = session.log.clone();
-            self.wire_cache.invalidate();
-            let projected = self.wire_cache.sync(&self.log).to_vec();
-            self.load_messages(projected);
-        } else {
+        if session.log.is_empty() {
             self.load_messages(session.resolved_messages());
+        } else {
+            self.log = session.log.clone();
+            self.recover_last_summary();
+            self.recompute_context_tokens();
         }
-        self.refresh_projection_from_log();
     }
 
     pub fn system_prompt_tokens(&self) -> u64 {
@@ -698,12 +694,12 @@ impl<C: LlmClient> Agent<C> {
 
     pub fn context_breakdown(&self) -> (u64, u64, u64) {
         let system = self
-            .messages
+            .projected_messages()
             .first()
             .filter(|m| m.role == "system")
             .map_or(0, compaction::estimate_message_tokens);
         let tools = estimate_tools_tokens(&self.current_tool_definitions);
-        let history = compaction::estimate_messages_tokens(&self.messages) - system;
+        let history = compaction::estimate_messages_tokens(&self.projected_messages()) - system;
         (system, tools, history)
     }
 
@@ -716,7 +712,10 @@ impl<C: LlmClient> Agent<C> {
         } else {
             self.log.push_message(message.clone());
         }
-        self.messages.push(message.clone());
+    }
+
+    pub(super) fn replace_history(&mut self, messages: Vec<Message>) {
+        self.log.push_snapshot(messages);
     }
 
     pub fn load_messages(&mut self, messages: Vec<Message>) {
@@ -725,24 +724,33 @@ impl<C: LlmClient> Agent<C> {
             self.clear_history();
             return;
         }
-        self.messages = messages;
-        if self.messages.first().map(|m| m.role.as_str()) != Some("system") {
-            self.messages
-                .insert(0, Message::system(self.system_prompt.clone()));
+        let mut messages = messages;
+        if messages.first().map(|m| m.role.as_str()) != Some("system") {
+            messages.insert(0, Message::system(self.system_prompt.clone()));
         }
-        self.recover_last_summary();
-        let changed = pairing::repair_tool_pairing(&mut self.messages);
+        let changed = pairing::repair_tool_pairing(&mut messages);
+        self.log = SessionLog::new();
+        self.replace_history(messages);
         if changed || self.context_tokens == 0 {
             self.recount_context_tokens();
         }
-        self.log = SessionLog::from_legacy_messages(&self.messages);
-        self.refresh_projection_from_log();
+        self.recover_last_summary();
         self.recompute_context_tokens();
+    }
+
+    pub(super) fn projected_messages(&self) -> Vec<Message> {
+        self.log.project_openai_messages()
+    }
+
+    pub(super) fn update_history(&mut self, update: impl FnOnce(&mut Vec<Message>)) {
+        let mut messages = self.log.project_openai_messages();
+        update(&mut messages);
+        self.replace_history(messages);
     }
 
     pub(super) fn recover_last_summary(&mut self) {
         self.last_summary = self
-            .messages
+            .projected_messages()
             .iter()
             .skip(1)
             .find(|m| m.role == "user")
@@ -755,7 +763,7 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub(super) fn recompute_context_tokens(&mut self) {
-        self.context_tokens = compaction::estimate_messages_tokens(&self.messages)
+        self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
             + estimate_tools_tokens(&self.current_tool_definitions);
         self.context_tokens_stale = false;
         self.context_tokens_anchored = false;
@@ -771,7 +779,10 @@ impl<C: LlmClient> Agent<C> {
         if outcome.did_compact() {
             debug_log::log(
                 "agent.compact",
-                &format!("compacted conversation -> {} messages", self.messages.len()),
+                &format!(
+                    "compacted conversation -> {} messages",
+                    self.projected_messages().len()
+                ),
             );
             true
         } else {

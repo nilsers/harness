@@ -731,7 +731,7 @@ impl<C: LlmClient> Agent<C> {
             policy.compact_tokens > 0 && self.context_tokens >= policy.compact_tokens;
         let message_triggered = policy.compact_tokens == 0
             && policy.compact_message_count > 0
-            && self.messages.len() >= policy.compact_message_count;
+            && self.projected_messages().len() >= policy.compact_message_count;
         token_triggered || message_triggered
     }
 
@@ -752,7 +752,10 @@ impl<C: LlmClient> Agent<C> {
         if self.needs_compaction_with(policy) {
             return true;
         }
-        if !self.context_tokens_stale && self.messages.len() > 2 && policy.compact_tokens > 0 {
+        if !self.context_tokens_stale
+            && self.projected_messages().len() > 2
+            && policy.compact_tokens > 0
+        {
             let incoming_img_tokens: u64 = images
                 .iter()
                 .map(|img| estimate_image_tokens(img.width, img.height, ImageDetail::Auto))
@@ -772,13 +775,14 @@ impl<C: LlmClient> Agent<C> {
         allow_fallback_trim: bool,
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> CompactionOutcome {
-        if !allow_fallback_trim && self.messages.len() <= 2 {
+        if !allow_fallback_trim && self.projected_messages().len() <= 2 {
             return CompactionOutcome::Skipped;
         }
 
-        let (offloaded, saved) = aged_tool_offload_pass(&mut self.messages, "aged-tool");
+        let mut messages = self.projected_messages();
+        let (offloaded, saved) = aged_tool_offload_pass(&mut messages, "aged-tool");
         if offloaded {
-            self.log.push_snapshot(self.messages.clone());
+            self.replace_history(messages);
         }
         if offloaded {
             if self.context_tokens_anchored {
@@ -790,7 +794,7 @@ impl<C: LlmClient> Agent<C> {
                 "agent.compact",
                 &format!(
                     "aged tool-output offload -> messages={} context_tokens={} compact_tokens={}",
-                    self.messages.len(),
+                    self.projected_messages().len(),
                     self.context_tokens,
                     self.budgets.compact_tokens
                 ),
@@ -806,9 +810,10 @@ impl<C: LlmClient> Agent<C> {
             }
         }
 
-        let (masked, masked_saved) = mask_aged_tool_observations(&mut self.messages, "masked-tool");
+        let mut messages = self.projected_messages();
+        let (masked, masked_saved) = mask_aged_tool_observations(&mut messages, "masked-tool");
         if masked {
-            self.log.push_snapshot(self.messages.clone());
+            self.replace_history(messages);
         }
         if masked {
             if self.context_tokens_anchored {
@@ -820,7 +825,7 @@ impl<C: LlmClient> Agent<C> {
                 "agent.compact",
                 &format!(
                     "boundary observation masking -> messages={} context_tokens={} compact_tokens={}",
-                    self.messages.len(),
+                    self.projected_messages().len(),
                     self.context_tokens,
                     self.budgets.compact_tokens
                 ),
@@ -836,29 +841,34 @@ impl<C: LlmClient> Agent<C> {
             }
         }
 
-        let before = self.messages.len();
+        let before = self.projected_messages().len();
         let request_prompt = build_compaction_request_prompt(mode, self.last_summary.as_deref());
 
-        let full_est =
-            estimate_messages_tokens(&self.messages) + estimate_text_tokens(&request_prompt);
+        let full_est = estimate_messages_tokens(&self.projected_messages())
+            + estimate_text_tokens(&request_prompt);
         let hard_summary_cap = (self.budgets.context_window.saturating_mul(85)) / 100;
 
         let summary = if full_est > hard_summary_cap {
-            let shrunk = shrink_messages_for_summary(&self.messages, self.budgets.context_window);
+            let shrunk = shrink_messages_for_summary(
+                &self.projected_messages(),
+                self.budgets.context_window,
+            );
             self.request_compaction_summary(shrunk, &request_prompt, events)
                 .await
         } else {
             let first_try = self
-                .request_compaction_summary(self.messages.clone(), &request_prompt, events)
+                .request_compaction_summary(self.projected_messages(), &request_prompt, events)
                 .await;
             match first_try {
                 Some(s) => Some(s),
                 None => {
-                    let shrunk =
-                        shrink_messages_for_summary(&self.messages, self.budgets.context_window);
-                    if shrunk.len() < self.messages.len()
+                    let shrunk = shrink_messages_for_summary(
+                        &self.projected_messages(),
+                        self.budgets.context_window,
+                    );
+                    if shrunk.len() < self.projected_messages().len()
                         || estimate_messages_tokens(&shrunk)
-                            < estimate_messages_tokens(&self.messages)
+                            < estimate_messages_tokens(&self.projected_messages())
                     {
                         self.request_compaction_summary(shrunk, &request_prompt, events)
                             .await
@@ -876,7 +886,7 @@ impl<C: LlmClient> Agent<C> {
 
         if let Some(summary) = summary {
             self.last_summary = Some(summary.clone());
-            let keep = recent_group_messages(&self.messages, MIN_RECENT_GROUPS);
+            let keep = recent_group_messages(&self.projected_messages(), MIN_RECENT_GROUPS);
             let task_suffix = match task_ctx.as_deref() {
                 Some(ctx) if !ctx.trim().is_empty() => format!("\n\n{ctx}"),
                 _ => String::new(),
@@ -913,13 +923,12 @@ impl<C: LlmClient> Agent<C> {
                 ],
             };
             head.extend(keep);
-            self.messages = head;
-            self.log.push_snapshot(self.messages.clone());
-            self.context_tokens = estimate_messages_tokens(&self.messages)
+            self.replace_history(head);
+            self.context_tokens = estimate_messages_tokens(&self.projected_messages())
                 + estimate_tools_tokens(&self.current_tool_definitions);
             self.context_tokens_stale = false;
             self.context_tokens_anchored = false;
-            let after = self.messages.len();
+            let after = self.projected_messages().len();
             let _ = events.send(AgentEvent::ContextCompacted { before, after });
             let _ = events.send(AgentEvent::ContextUpdated {
                 budgets: self.budgets,
@@ -932,24 +941,23 @@ impl<C: LlmClient> Agent<C> {
         if allow_fallback_trim {
             if let Some(trimmed) = fallback_trim_messages(
                 &self.system_prompt,
-                &self.messages,
+                &self.projected_messages(),
                 mode,
                 self.budgets.context_window,
                 task_ctx.as_deref(),
             ) {
-                self.messages = trimmed;
-                self.log.push_snapshot(self.messages.clone());
-                if self.last_summary.is_none() && self.messages.len() > 1 {
-                    let text = self.messages[1].text_lossy().into_owned();
+                self.replace_history(trimmed);
+                if self.last_summary.is_none() && self.projected_messages().len() > 1 {
+                    let text = self.projected_messages()[1].text_lossy().into_owned();
                     if !text.is_empty() {
                         self.last_summary = Some(text);
                     }
                 }
-                self.context_tokens = estimate_messages_tokens(&self.messages)
+                self.context_tokens = estimate_messages_tokens(&self.projected_messages())
                     + estimate_tools_tokens(&self.current_tool_definitions);
                 self.context_tokens_stale = false;
                 self.context_tokens_anchored = false;
-                let after = self.messages.len();
+                let after = self.projected_messages().len();
                 let _ = events.send(AgentEvent::ContextCompacted { before, after });
                 let _ = events.send(AgentEvent::ContextUpdated {
                     budgets: self.budgets,
@@ -969,7 +977,8 @@ impl<C: LlmClient> Agent<C> {
         request_prompt: &str,
         events: &mpsc::UnboundedSender<AgentEvent>,
     ) -> Option<String> {
-        let mut summary_messages = cache_aligned_summary_messages(&self.messages, summary_messages);
+        let mut summary_messages =
+            cache_aligned_summary_messages(&self.projected_messages(), summary_messages);
         collapse_superseded_tasks_in_summary_input(&mut summary_messages);
         for msg in &mut summary_messages {
             if let Some(content) = msg.content.as_mut() {
