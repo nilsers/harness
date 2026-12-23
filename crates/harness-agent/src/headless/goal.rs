@@ -26,6 +26,7 @@ pub struct HeadlessGoalConfig<'a> {
     pub initial_session: Option<Session>,
     pub session_store: Option<SessionStore>,
     pub json_output: bool,
+    pub event_handler: Option<fn(&AgentEvent)>,
 }
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
@@ -43,6 +44,7 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
         initial_session,
         session_store,
         json_output,
+        event_handler,
     } = config;
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
     let mut herdr = HerdrReporter::from_env();
@@ -120,7 +122,11 @@ pub async fn run_headless_goal<C: LlmClient + 'static>(
                     break;
                 }
                 other => {
-                    events::emit_json_event(&other);
+                    if let Some(handler) = event_handler {
+                        handler(&other);
+                    } else {
+                        events::emit_json_event(&other);
+                    }
                 }
             }
             continue;

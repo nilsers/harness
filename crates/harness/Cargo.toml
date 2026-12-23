@@ -12,6 +12,7 @@ clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
 harness_agent = { path = "../harness-agent", version = "3.0.0", package = "harness-agent" }
 harness-tui = { path = "../harness-tui", version = "3.0.0", package = "harness-tui" }
+serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util", "io-std", "sync", "fs", "net", "signal"] }
 
 [lints.rust]

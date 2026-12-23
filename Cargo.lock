@@ -752,6 +752,7 @@ dependencies = [
  "dotenvy",
  "harness-agent",
  "harness-tui",
+ "serde_json",
  "tokio",
 ]
 

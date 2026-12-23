@@ -1,3 +1,4 @@
+mod events;
 mod jobs;
 use anyhow::Result;
 use clap::Parser;
@@ -435,6 +436,7 @@ async fn main() -> Result<()> {
                 initial_session: initial_session.clone(),
                 session_store: session_store.clone(),
                 json_output: config.json,
+                event_handler: Some(events::emit_json_event),
             },
         )
         .await;
