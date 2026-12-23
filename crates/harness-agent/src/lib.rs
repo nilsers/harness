@@ -10,7 +10,6 @@ pub mod domain_log;
 pub mod event_log;
 pub mod goal;
 pub mod guardrails;
-pub mod headless;
 pub mod herdr;
 pub mod hooks;
 pub mod icons;
