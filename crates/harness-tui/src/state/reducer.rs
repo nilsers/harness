@@ -325,6 +325,17 @@ mod submit_tests {
                 has_images: true,
             }
         );
+        assert_eq!(
+            classify_submit("!   ", false),
+            SubmitKind::Shell(String::new())
+        );
+        assert_eq!(
+            classify_submit("", true),
+            SubmitKind::Prompt {
+                text: String::new(),
+                has_images: true,
+            }
+        );
     }
 }
 

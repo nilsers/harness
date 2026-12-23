@@ -53,16 +53,14 @@ pub(super) async fn handle_main_key(
             let input = std::mem::take(&mut app.input);
             let images = std::mem::take(&mut app.pending_images);
             app.history_draft = None;
-            if matches!(
-                classify_submit(&input, !images.is_empty()),
-                SubmitKind::Empty
-            ) {
+            let submission = classify_submit(&input, !images.is_empty());
+            if matches!(submission, SubmitKind::Empty) {
                 app.cursor = 0;
                 return;
             }
             app.cursor = 0;
             app.slash_selected = 0;
-            if let Some(rest) = input.trim().strip_prefix('!') {
+            if let SubmitKind::Shell(command) = submission {
                 if !images.is_empty() {
                     app.pending_images = images;
                     app.show_toast(
@@ -73,7 +71,6 @@ pub(super) async fn handle_main_key(
                     app.cursor = app.input.chars().count();
                     return;
                 }
-                let command = rest.trim().to_string();
                 if command.is_empty() {
                     return;
                 }
@@ -101,7 +98,9 @@ pub(super) async fn handle_main_key(
                 });
                 return;
             }
-            dispatch_user_prompt(app, input, images, agent, event_tx, active_task);
+            if let SubmitKind::Prompt { text, .. } = submission {
+                dispatch_user_prompt(app, text, images, agent, event_tx, active_task);
+            }
         }
         KeyCode::Esc if app.vim_mode == Some(VimMode::Insert) => {
             app.vim_mode = Some(VimMode::Normal);
