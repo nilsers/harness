@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Record observation, compaction, and provider-recovery snapshots in `SessionLog` without changing existing projections [#cbe8e93] (67 agent tests passed, full gate passed)
 - Prove snapshot projection equivalence for images and repaired legacy histories [#eb9ef9f] (`snapshot_projection_matches_legacy_messages_for_images_and_repairs`, `snapshot_projection_handles_interleaved_legacy_tool_results`, full gate passed)
 - Record complete wire messages and observation updates in `SessionLog` while preserving image content and tool ordering [#57fb090] (`complete_messages_and_observations_preserve_wire_history`, 67 agent tests passed, full gate passed)
+- Fold snapshots and observations into `SessionLog` projection while preserving valid tool results and legacy repair behavior [#0590562] (`snapshot_events_preserve_observation_and_compaction_projection`, 67 agent tests passed, full gate passed)
 
 ## [2.3.0] – 2026-12-22
 

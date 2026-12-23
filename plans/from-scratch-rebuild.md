@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, projection fold: snapshots replace current history, complete messages
+  append, and observations update matching tool results. Legacy imports preserve
+  valid results and ignore orphans. All 67 agent tests and the full gate passed.
+  Session loading and provider migration are next.
+
 - 2026-12-23, complete-message compatibility: new events store full wire messages,
   and observations update existing tool results in place. This avoids lossy legacy
   reconstruction for images and interleaved histories. All 67 agent tests and the

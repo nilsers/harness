@@ -261,11 +261,54 @@ impl SessionLog {
 
     /// Project the domain log into OpenAI ChatCompletions wire messages.
     pub fn project_openai_messages(&self) -> Vec<Message> {
-        let mut out = Vec::new();
+        let mut current: Vec<Message> = Vec::new();
+        let mut legacy = SessionLog::new();
         for entry in &self.entries {
-            project_entry_openai(entry, &mut out);
+            match entry {
+                LogEntry::Snapshot { messages } => {
+                    current = messages.clone();
+                    legacy = SessionLog::from_legacy_messages(messages);
+                }
+                LogEntry::Message { message } => {
+                    current.push(message.clone());
+                    legacy.append(LogEntry::Message {
+                        message: message.clone(),
+                    });
+                }
+                LogEntry::Observation { call_id, text } => {
+                    if let Some(existing) = current
+                        .iter_mut()
+                        .rev()
+                        .find(|message| message.tool_call_id.as_deref() == Some(call_id))
+                    {
+                        existing.content = Some(MessageContent::Text(text.clone()));
+                    } else {
+                        current.push(Message::tool(call_id, text));
+                    }
+                    legacy.append(entry.clone());
+                }
+                _ => legacy.append(entry.clone()),
+            }
         }
-        out
+        if legacy.is_empty() {
+            return current;
+        }
+        let mut projected = Vec::new();
+        for entry in legacy.entries() {
+            project_entry_openai(entry, &mut projected);
+        }
+        for entry in &self.entries {
+            if let LogEntry::Observation { call_id, text } = entry {
+                if let Some(existing) = projected
+                    .iter_mut()
+                    .rev()
+                    .find(|message| message.tool_call_id.as_deref() == Some(call_id))
+                {
+                    existing.content = Some(MessageContent::Text(text.clone()));
+                }
+            }
+        }
+        projected
     }
 
     /// Project the domain log into UI transcript items.
@@ -603,7 +646,24 @@ mod tests {
             }],
         );
         log.push_observation("call".to_string(), "masked".to_string());
-        log.push_snapshot(vec![Message::system("sys"), Message::user("compacted")]);
+        log.push_snapshot(vec![
+            Message::system("sys"),
+            Message::user("compacted"),
+            Message {
+                role: "assistant".to_string(),
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "call".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+            Message::tool("call", "original"),
+        ]);
         assert!(log.push_compaction("summary".to_string(), 5, 1).is_ok());
         let messages = log.project_openai_messages();
         assert!(messages
