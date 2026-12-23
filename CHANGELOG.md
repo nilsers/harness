@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Move clap subcommand schemas into the `harness` binary and remove duplicate agent CLI/job drivers [#832cfb3] (`parser::tests`, `cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
 - Move top-level clap parsing into the `harness` binary and convert it to plain agent runtime configuration [#336e678] (`parser::tests`, `cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
 - Route rename input editing through the shared input reducer [#be40c81] (`tui::tests`, `./scripts/check.sh` all stages passed)
 - Move code-target parsing into `harness-code` and use the shared provider reasoning type [#8904f73] (`targets::tests`, `./scripts/check.sh` all stages passed)

@@ -1,4 +1,4 @@
-use harness_agent::config::JobsArgs;
+use crate::parser::JobsArgs;
 use harness_agent::tool::jobs::{JobCommand, DEFAULT_JOB_TIMEOUT_SECS};
 
 pub fn try_build_jobs_command(args: &JobsArgs) -> Result<JobCommand<'static>, String> {
@@ -42,8 +42,8 @@ pub fn try_build_jobs_command(args: &JobsArgs) -> Result<JobCommand<'static>, St
 mod tests {
     use super::*;
     use crate::parser::Config;
+    use crate::parser::{JobsArgs, SubCommand};
     use clap::Parser;
-    use harness_agent::config::{JobsArgs, SubCommand};
 
     fn args(action: &str, id: Option<u64>) -> JobsArgs {
         let mut argv = vec![

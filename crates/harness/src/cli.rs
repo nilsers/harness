@@ -4,13 +4,13 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 pub async fn run_mcp_subcommand(
-    mcp_args: &harness_agent::config::McpArgs,
+    mcp_args: &crate::parser::McpArgs,
     workdir: &std::path::Path,
     override_path: Option<&std::path::Path>,
     env_filter: Option<&str>,
     cred_store: Arc<harness_agent::mcp::oauth::CredentialStore>,
 ) -> i32 {
-    use harness_agent::config::McpCommands;
+    use crate::parser::McpCommands;
     use harness_agent::mcp::config::{load_mcp_configs, HttpAuth, McpServerSpec};
     use harness_agent::mcp::McpManager;
     use std::time::Duration;
@@ -286,13 +286,13 @@ pub async fn run_mcp_subcommand(
 }
 
 pub async fn run_code_subcommand(
-    args: &harness_agent::config::CodeArgs,
+    args: &crate::parser::CodeArgs,
     workdir: &std::path::Path,
     max_output_bytes: usize,
 ) -> i32 {
+    use crate::parser::CodeCommands;
     use harness_agent::code::format as code_format;
     use harness_agent::code::CodeWorkspace;
-    use harness_agent::config::CodeCommands;
 
     let ws = CodeWorkspace::with_options(
         workdir.to_path_buf(),
@@ -455,7 +455,7 @@ fn emit_code_err(err: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness_agent::config::{McpArgs, McpCommands};
+    use crate::parser::{McpArgs, McpCommands};
     use harness_agent::mcp::oauth::CredentialStore;
 
     #[tokio::test]

@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use harness_agent::agent::{Agent, ExecutionMode};
 use harness_agent::components::{runner::run_component, ComponentRegistry};
-use harness_agent::config::{SubCommand, DEFAULT_OPENAI_MODEL};
+use harness_agent::config::DEFAULT_OPENAI_MODEL;
 use harness_agent::herdr::HerdrResumeDefaults;
 use harness_agent::llm::{LlmClient, ModelEntry, OpenAiClient};
 use harness_agent::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
 use harness_agent::prefs::PrefsStore;
 use harness_agent::session::{format_relative_age, SessionStore};
 use harness_agent::tool::jobs::run_job_command;
-use parser::Config;
+use parser::{Config, SubCommand};
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
 #[tokio::main]
@@ -182,7 +182,7 @@ async fn main() -> Result<()> {
     if let Some(SubCommand::Sessions(ref sessions_args)) = command {
         let store = SessionStore::global()?;
         match sessions_args.command {
-            None | Some(harness_agent::config::SessionsCommands::List) => {
+            None | Some(parser::SessionsCommands::List) => {
                 let list = store.list()?;
                 if list.is_empty() {
                     println!("No saved sessions in ~/.harness/sessions.");
@@ -196,7 +196,7 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            Some(harness_agent::config::SessionsCommands::Rename { ref id, ref title }) => {
+            Some(parser::SessionsCommands::Rename { ref id, ref title }) => {
                 match store.rename(id, title) {
                     Ok(()) => println!("Session '{id}' renamed to '{title}'."),
                     Err(err) => {
@@ -205,21 +205,19 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            Some(harness_agent::config::SessionsCommands::Delete { ref id }) => {
-                match store.load(id) {
-                    Ok(session) => match store.delete(&session.id) {
-                        Ok(()) => println!("Deleted session '{}'.", session.id),
-                        Err(err) => {
-                            eprintln!("Failed to delete session: {err}");
-                            std::process::exit(1);
-                        }
-                    },
+            Some(parser::SessionsCommands::Delete { ref id }) => match store.load(id) {
+                Ok(session) => match store.delete(&session.id) {
+                    Ok(()) => println!("Deleted session '{}'.", session.id),
                     Err(err) => {
-                        eprintln!("Failed to find session '{id}': {err}");
+                        eprintln!("Failed to delete session: {err}");
                         std::process::exit(1);
                     }
+                },
+                Err(err) => {
+                    eprintln!("Failed to find session '{id}': {err}");
+                    std::process::exit(1);
                 }
-            }
+            },
         }
         return Ok(());
     }
