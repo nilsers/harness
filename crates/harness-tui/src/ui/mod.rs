@@ -37,7 +37,7 @@ use overlays::{
 use tasks::{
     render_tasks_bar, render_tasks_drawer, tasks_bar_height, tasks_drawer_height, TasksBarProps,
 };
-use transcript::{prepare_transcript_cache, render_transcript};
+use transcript::{apply_transcript_render, prepare_transcript_cache, render_transcript};
 pub use transcript_item::{is_read_tool_command, parse_tool_path, ToolPath};
 
 pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -100,7 +100,8 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
             .constraints([Constraint::Min(30), Constraint::Length(sidebar_width)])
             .split(chunks[1]);
         prepare_transcript_cache(app, split[0].width, palette);
-        render_transcript(frame, split[0], app, palette);
+        let rendered = render_transcript(frame, split[0], app, palette);
+        apply_transcript_render(app, rendered);
         app.sidebar_area = Some(split[1]);
         if let Some(ref mut sidebar) = app.session_sidebar {
             let rects = render_session_sidebar(frame, split[1], sidebar, palette);
@@ -109,7 +110,8 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
         split[0]
     } else {
         prepare_transcript_cache(app, chunks[1].width, palette);
-        render_transcript(frame, chunks[1], app, palette);
+        let rendered = render_transcript(frame, chunks[1], app, palette);
+        apply_transcript_render(app, rendered);
         chunks[1]
     };
 

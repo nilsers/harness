@@ -40,28 +40,64 @@ pub(super) fn prepare_transcript_cache(app: &mut UiState, width: u16, palette: &
     );
 }
 
+pub struct TranscriptRender {
+    pub visible_cells: Vec<Vec<String>>,
+    pub url_hits: Vec<crate::state::url::UrlHit>,
+    pub jump_pill_area: Option<Rect>,
+    pub transcript_area: Rect,
+    pub max_scroll: usize,
+    pub scroll_state: ScrollState,
+    pub unread_below: bool,
+    pub transcript_viewport_height: u16,
+    pub collapsible_header_rows: Vec<(u16, usize)>,
+    pub transcript_row_map: Vec<Option<(usize, usize)>>,
+}
+
+pub(super) fn apply_transcript_render(app: &mut UiState, rendered: TranscriptRender) {
+    app.visible_cells = rendered.visible_cells;
+    app.url_hits = rendered.url_hits;
+    app.jump_pill_area = rendered.jump_pill_area;
+    app.transcript_area = rendered.transcript_area;
+    app.max_scroll = rendered.max_scroll;
+    app.scroll_state = rendered.scroll_state;
+    app.unread_below = rendered.unread_below;
+    app.transcript_viewport_height = rendered.transcript_viewport_height;
+    app.collapsible_header_rows = rendered.collapsible_header_rows;
+    app.transcript_row_map = rendered.transcript_row_map;
+}
+
 pub(super) fn render_transcript(
     frame: &mut Frame,
     area: Rect,
     app: &mut UiState,
     palette: &Palette,
-) {
+) -> TranscriptRender {
     let inner = area;
     let wrap_width = inner.width.max(1);
-    app.jump_pill_area = None;
-    app.collapsible_header_rows.clear();
+    let mut rendered = TranscriptRender {
+        visible_cells: Vec::new(),
+        url_hits: Vec::new(),
+        jump_pill_area: None,
+        transcript_area: inner,
+        max_scroll: 0,
+        scroll_state: app.scroll_state,
+        unread_below: app.unread_below,
+        transcript_viewport_height: inner.height,
+        collapsible_header_rows: Vec::new(),
+        transcript_row_map: Vec::new(),
+    };
 
     if app.transcript.is_empty()
         && app.streaming_content.is_empty()
         && app.streaming_reasoning.is_empty()
         && matches!(app.status, AgentStatus::Idle)
     {
-        app.max_scroll = 0;
-        app.transcript_viewport_height = inner.height;
-        app.transcript_area = inner;
+        rendered.max_scroll = 0;
+        rendered.transcript_viewport_height = inner.height;
+        rendered.transcript_area = inner;
         app.search.match_rows.clear();
         render_welcome_card(frame, area, app, palette);
-        return;
+        return rendered;
     }
 
     if app.search.active && !app.search.query.is_empty() {
@@ -118,16 +154,16 @@ pub(super) fn render_transcript(
     let visible_height = inner.height;
     let max_scroll = total_lines.saturating_sub(visible_height as usize);
 
-    app.max_scroll = max_scroll;
-    app.transcript_viewport_height = visible_height;
+    rendered.max_scroll = max_scroll;
+    rendered.transcript_viewport_height = visible_height;
     let scroll_offset = match app.scroll_state {
         ScrollState::FollowBottom => {
-            app.unread_below = false;
+            rendered.unread_below = false;
             max_scroll
         }
         ScrollState::Manual(offset) => {
             let clamped = offset.min(max_scroll);
-            app.scroll_state = ScrollState::Manual(clamped);
+            rendered.scroll_state = ScrollState::Manual(clamped);
             clamped
         }
     };
@@ -138,7 +174,7 @@ pub(super) fn render_transcript(
     for &(visual_row, item_idx) in &app.transcript_cache.collapsible_rows {
         if visual_row >= view_start && visual_row < view_end {
             let screen_y = inner.y + (visual_row - view_start) as u16;
-            app.collapsible_header_rows.push((screen_y, item_idx));
+            rendered.collapsible_header_rows.push((screen_y, item_idx));
         }
     }
 
@@ -160,7 +196,7 @@ pub(super) fn render_transcript(
         }
     }
 
-    app.transcript_row_map.clear();
+    rendered.transcript_row_map.clear();
     let mut row_cursor = local_scroll as usize;
     let mut offset = 0usize;
     while row_cursor < view_end && offset < visible_lines.len() {
@@ -170,14 +206,15 @@ pub(super) fn render_transcript(
             line_offset: 0,
         });
         for _ in 0..height {
-            app.transcript_row_map
+            rendered
+                .transcript_row_map
                 .push(row.item_idx.map(|idx| (idx, row.line_offset)));
             row_cursor += 1;
         }
         offset += 1;
     }
-    while app.transcript_row_map.len() < inner.height as usize {
-        app.transcript_row_map.push(None);
+    while rendered.transcript_row_map.len() < inner.height as usize {
+        rendered.transcript_row_map.push(None);
     }
 
     let scrolled = Paragraph::new(visible_lines)
@@ -187,7 +224,7 @@ pub(super) fn render_transcript(
 
     extend_band_backgrounds(frame.buffer_mut(), inner, palette);
 
-    app.transcript_area = inner;
+    rendered.transcript_area = inner;
     let buf = frame.buffer_mut();
     let mut visible_cells = Vec::with_capacity(inner.height as usize);
     for y in inner.y..inner.y + inner.height {
@@ -214,8 +251,8 @@ pub(super) fn render_transcript(
             }
         }
     }
-    app.visible_cells = visible_cells;
-    app.url_hits = compute_url_hits(&app.visible_cells);
+    rendered.visible_cells = visible_cells;
+    rendered.url_hits = compute_url_hits(&rendered.visible_cells);
 
     if max_scroll > 0 {
         super::overlays::shared::render_vertical_scrollbar(frame, inner, max_scroll, scroll_offset);
@@ -239,9 +276,10 @@ pub(super) fn render_transcript(
                 width: pill_w,
                 height: 1,
             };
-            app.jump_pill_area = Some(pill_area);
+            rendered.jump_pill_area = Some(pill_area);
             frame.render_widget(Clear, pill_area);
             frame.render_widget(Paragraph::new(Span::styled(label, style)), pill_area);
         }
     }
+    rendered
 }
