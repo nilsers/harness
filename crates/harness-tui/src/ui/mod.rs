@@ -223,7 +223,7 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     if let Some(ref sel) = app.session_selection {
         render_session_selection(frame, area, sel, palette);
     } else if sidebar_as_modal {
-        if let Some(ref mut sel) = app.session_sidebar {
+        if let Some(ref sel) = app.session_sidebar {
             render_session_selection(frame, area, sel, palette);
         }
     }
