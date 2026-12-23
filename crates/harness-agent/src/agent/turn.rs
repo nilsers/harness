@@ -13,7 +13,7 @@ use crate::guardrails::{
 };
 use crate::hooks::HookEvent;
 use crate::image::{parse_attachment_uri, ImageAttachment, MAX_IMAGES_PER_TURN};
-use crate::llm::{ContentPart, LlmClient, Message, MessageContent, MessageRole, StreamChunk};
+use crate::llm::{ContentPart, LlmClient, Message, MessageContent, MessageRole};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::plan_mode_system_addendum;
 use crate::tasks::{TaskActionOutcome, TaskList};
@@ -297,37 +297,77 @@ pub(super) async fn run_llm_round<C: LlmClient>(
 
         let cancel = agent.cancel.clone();
         let res = if agent.stream {
-            let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<StreamChunk>();
+            let request = harness_providers::CanonicalRequest {
+                model: agent.model.clone(),
+                messages: llm_messages.to_vec(),
+                tools: tools.clone(),
+                reasoning_effort: agent.reasoning_effort(),
+            };
+            let stream_fut = agent.client.stream(request, cancel.provider_receiver());
             let events_fwd = events.clone();
             let reasoning_flag_clone = Arc::clone(&saw_reasoning_flag);
-            let forwarder = tokio::spawn(async move {
-                while let Some(chunk) = chunk_rx.recv().await {
-                    match chunk {
-                        StreamChunk::TextDelta(s) => {
-                            let _ = events_fwd.send(AgentEvent::AssistantDelta(s));
+            let collect = async move {
+                let stream = match stream_fut.await {
+                    Ok(stream) => stream,
+                    Err(error) => return Err(anyhow::anyhow!(error.to_string())),
+                };
+                use futures_util::StreamExt;
+                let mut stream = stream;
+                let mut text = String::new();
+                let mut calls: Vec<crate::llm::ToolCall> = Vec::new();
+                let mut usage = None;
+                while let Some(event) = stream.next().await {
+                    match event {
+                        Ok(harness_providers::ProviderEvent::TextDelta(delta)) => {
+                            text.push_str(&delta);
+                            let _ = events_fwd.send(AgentEvent::AssistantDelta(delta));
                         }
-                        StreamChunk::ReasoningDelta(s) => {
+                        Ok(harness_providers::ProviderEvent::ReasoningDelta(delta)) => {
                             reasoning_flag_clone.store(true, Ordering::Relaxed);
-                            let _ = events_fwd.send(AgentEvent::ReasoningDelta(s));
+                            let _ = events_fwd.send(AgentEvent::ReasoningDelta(delta));
                         }
+                        Ok(harness_providers::ProviderEvent::ToolCallStart { id, name }) => {
+                            calls.push(crate::llm::ToolCall {
+                                id,
+                                kind: "function".to_string(),
+                                function: crate::llm::FunctionCall {
+                                    name,
+                                    arguments: String::new(),
+                                },
+                            });
+                        }
+                        Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(arguments)) => {
+                            if let Some(call) = calls.last_mut() {
+                                call.function.arguments.push_str(&arguments);
+                            }
+                        }
+                        Ok(harness_providers::ProviderEvent::Usage(value)) => usage = Some(value),
+                        Ok(harness_providers::ProviderEvent::Done(_)) => {}
+                        Err(error) => return Err(anyhow::anyhow!(error.to_string())),
                     }
                 }
-            });
-
-            let stream_fut = agent
-                .client
-                .chat_completion_stream(&llm_messages, &tools, chunk_tx);
+                let message = crate::llm::Message {
+                    role: MessageRole::Assistant,
+                    content: if text.is_empty() {
+                        None
+                    } else {
+                        Some(MessageContent::Text(text))
+                    },
+                    tool_calls: if calls.is_empty() { None } else { Some(calls) },
+                    tool_call_id: None,
+                };
+                Ok(crate::llm::ChatCompletionResponse {
+                    choices: vec![crate::llm::Choice { message }],
+                    usage,
+                })
+            };
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    drop(forwarder);
                     let _ = events.send(AgentEvent::AssistantMessageDone);
                     return Err(TurnOutcome::Aborted("Execution cancelled by user.".to_string()));
                 }
-                res = stream_fut => {
-                    let _ = forwarder.await;
-                    res
-                }
+                res = collect => res,
             }
         } else {
             let req_fut = agent.client.chat_completion(&llm_messages, &tools);

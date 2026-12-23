@@ -49,6 +49,10 @@ impl CancelToken {
         *self.rx.borrow()
     }
 
+    pub fn provider_receiver(&self) -> watch::Receiver<bool> {
+        self.rx.clone()
+    }
+
     pub async fn cancelled(&self) {
         if *self.rx.borrow() {
             return;
