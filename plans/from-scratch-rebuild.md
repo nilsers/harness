@@ -724,6 +724,10 @@ Preserve, in this order of priority:
   tests now cover images and observation updates. All 69 agent tests and clippy
   passed. Provider and persistence migration remain separate boundaries.
 
+- 2026-12-23, projection tests: restored-session and turn/compaction equivalence
+  tests now cover images and observation updates. All 69 agent tests and clippy
+  passed. Provider and persistence migration remain separate boundaries.
+
 - 2026-12-23, projection equivalence: added a direct turn/compaction test for
   images and observation updates. The test now asserts one masked tool result per
   call, matching the intended event semantics. All 69 agent tests and clippy passed.

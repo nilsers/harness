@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Verify restored sessions and event projections preserve tool results and image content [#f09ee5e] (`restored_session_projection_matches_legacy_session`, `event_projection_matches_current_history_for_turns_and_compaction`, 69 agent tests passed)
 - Verify restored sessions and event projections preserve tool results and image content [#469630f] (`restored_session_projection_matches_legacy_session`, `event_projection_matches_current_history_for_turns_and_compaction`, 69 agent tests passed)
 - Verify restored sessions and event projections preserve tool results and image content [#113a42b] (`restored_session_projection_matches_legacy_session`, `event_projection_matches_current_history_for_turns_and_compaction`, 69 agent tests passed)
+- Verify restored sessions and event projections preserve tool results and image content [#7d36c02] (`restored_session_projection_matches_legacy_session`, `event_projection_matches_current_history_for_turns_and_compaction`, 69 agent tests passed)
 
 ## [2.3.0] – 2026-12-22
 
