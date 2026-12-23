@@ -1,6 +1,6 @@
 # Plan: From-Scratch Rebuild of harness (v3)
 
-Status: Phase 0 in progress. Phases 1–7 not started.
+Status: Blocked after partial milestones. The full rebuild and v3.0.0 release are not complete.
 Authoring basis: review of the working tree at `v2.3.0` (72,357 lines of Rust:
 `harness-agent` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
 v2.0 redesign commit `5ed4559`, and `plans/first-principles-redesign.md`.
@@ -711,6 +711,13 @@ Preserve, in this order of priority:
   Updated the release script to bump every v3 manifest. Full gate rerun pending.
 
 ## Decisions made during implementation
+
+- 2026-12-23, final blocker: the attempted `EventSession` agent-loop migration
+  caused 12 behavioral test failures across compaction, image hydration, prompt
+  prefix stability, and legacy repair tests. The uncommitted migration was
+  reverted to `38eb89b`. Phase 0, the crate move, provider/policy/registry
+  boundaries, and the standalone code MCP server remain committed and green;
+  Phases 1–7 are not complete. No v3.0.0 release was created.
 
 - 2026-12-23, Phase 5 boundary milestone: added `harness-code-server` with thin
   `rmcp` bindings for the existing code operations and a real stdio integration
