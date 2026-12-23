@@ -17,14 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Project provider requests from the session event log while preserving legacy messages, images, repaired tool calls, and compaction snapshots [#8752c3a] (`agent::tests`, `domain_log::tests`, `./scripts/check.sh` all stages passed)
-- Persist sessions as JSONL metadata and sequenced events, with legacy JSON import and malformed-sequence rejection [#4c9ab88] (`session::tests`, `./scripts/check.sh` all stages passed)
-- Consume canonical provider event streams in the agent loop and expose them from the HTTP adapter [#607f099] (`agent::tests`, `harness-providers` mock stream test, `./scripts/check.sh` all stages passed)
-- Move the executable entry point into the `harness` crate and verify its real CLI help output [#7bb23ac] (`cargo run -p harness -- --help`, `./scripts/check.sh` all stages passed)
-- Move MCP transport into `harness-mcp` and verify code-server discovery through `McpManager` [#2e6b437] [#3ff3dc8] (`harness-mcp` tests, `code_server::manager_discovers_and_calls_code_server`, `./scripts/check.sh` all stages passed)
-
-### Added
-
 - Add the v3 workspace crates and verify `rmcp` stdio, Streamable HTTP, and OAuth PKCE integration [#407b318] (`spike_tests`, `./scripts/check.sh` all stages passed)
 - Move the runtime into `harness-agent`, remove `harness-core`, and add checked event-session and JSONL primitives [#55cd3aa] (`event_log::tests`, workspace tests, clippy clean)
 - Add canonical provider events, a mock provider stream test, policy decisions, and a tool registry dispatch boundary [#dd4d828] (`mock_provider_streams_canonical_events`, `policy::tests`, `registry::tests`, clippy clean)
