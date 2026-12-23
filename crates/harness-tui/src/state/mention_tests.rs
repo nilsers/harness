@@ -17,7 +17,7 @@ fn harness() -> (
     tokio::sync::mpsc::UnboundedSender<harness_agent::agent::AgentEvent>,
 ) {
     use harness_agent::agent::{Agent, AgentHandle, ExecutionMode};
-    let client = Arc::new(crate::tui::tests::MockLlmClient);
+    let client = Arc::new(crate::test_support::MockLlmClient);
     let cfg = Config::parse_from(["harness", "--no-stream"]);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());

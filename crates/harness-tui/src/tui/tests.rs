@@ -14,36 +14,9 @@ use super::events::{handle_agent_event, is_complete_slash_command};
 use super::CopyTarget;
 use crate::state::QueuedPrompt;
 use crate::state::{App, MouseSelection, PendingApproval, ScrollState};
-use harness_agent::llm::MessageRole;
 use harness_agent::session::TranscriptItem;
 
-pub(crate) struct MockLlmClient;
-
-#[async_trait::async_trait]
-impl harness_agent::llm::LlmClient for MockLlmClient {
-    async fn chat_completion(
-        &self,
-        _messages: &[harness_agent::llm::Message],
-        _tools: &[harness_agent::llm::ToolDefinition],
-    ) -> anyhow::Result<harness_agent::llm::ChatCompletionResponse> {
-        Ok(harness_agent::llm::ChatCompletionResponse {
-            choices: vec![harness_agent::llm::Choice {
-                message: harness_agent::llm::Message {
-                    role: MessageRole::Assistant,
-                    content: Some(harness_agent::llm::MessageContent::Text("ok".to_string())),
-                    tool_calls: None,
-                    tool_call_id: None,
-                },
-            }],
-            usage: Some(harness_agent::llm::Usage {
-                prompt_tokens: 10,
-                completion_tokens: 0,
-                total_tokens: 10,
-                ..Default::default()
-            }),
-        })
-    }
-}
+pub(crate) use crate::test_support::MockLlmClient;
 
 #[test]
 fn extracts_last_assistant_tool_and_full_transcript() {
