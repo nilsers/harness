@@ -701,65 +701,14 @@ impl<C: LlmClient> Agent<C> {
     }
 
     pub(super) fn record_message(&mut self, message: &Message) {
-        let entry = match message.role.as_str() {
-            "system" => crate::domain_log::LogEntry::System {
-                content: message.text_lossy().into_owned(),
-            },
-            "user" => crate::domain_log::LogEntry::User {
-                content: message.text_lossy().into_owned(),
-                images: Vec::new(),
-            },
-            "assistant" => {
-                let text = message
-                    .content
-                    .as_ref()
-                    .map(|content| content.text_lossy().into_owned())
-                    .filter(|text| !text.is_empty());
-                let tool_calls = message
-                    .tool_calls
-                    .clone()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|call| crate::domain_log::ToolInvocationEntry {
-                        call_id: call.id,
-                        route: ToolKind::from_name(&call.function.name)
-                            .map(ToolRoute::Builtin)
-                            .unwrap_or_else(|| {
-                                ToolRoute::mcp(
-                                    call.function.name.clone(),
-                                    "mcp",
-                                    call.function.name.clone(),
-                                )
-                            }),
-                        arguments: call.function.arguments,
-                        outcome: crate::domain_log::ToolOutcomeStatus::Cancelled,
-                    })
-                    .collect();
-                crate::domain_log::LogEntry::Assistant { text, tool_calls }
+        if message.role == "tool" {
+            if let Some(call_id) = message.tool_call_id.as_deref() {
+                self.log
+                    .push_observation(call_id.to_string(), message.text_lossy().into_owned());
             }
-            "tool" => {
-                let call_id = message.tool_call_id.clone().unwrap_or_default();
-                let text = message.text_lossy().into_owned();
-                let outcome = if text == "Execution declined by user." {
-                    crate::domain_log::ToolOutcomeStatus::Declined
-                } else if text == "Execution cancelled by user." {
-                    crate::domain_log::ToolOutcomeStatus::Cancelled
-                } else if text.starts_with("Blocked in Plan Mode:") {
-                    crate::domain_log::ToolOutcomeStatus::Blocked { reason: text }
-                } else if text.starts_with("Error:") {
-                    crate::domain_log::ToolOutcomeStatus::Failed { text }
-                } else {
-                    crate::domain_log::ToolOutcomeStatus::Succeeded { text }
-                };
-                if self.log.push_tool_result(&call_id, outcome).is_err() {
-                    self.log.push_snapshot(vec![message.clone()]);
-                }
-                self.messages.push(message.clone());
-                return;
-            }
-            _ => return,
-        };
-        self.log.append(entry);
+        } else {
+            self.log.push_message(message.clone());
+        }
         self.messages.push(message.clone());
     }
 

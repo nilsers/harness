@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, complete-message compatibility: new events store full wire messages,
+  and observations update existing tool results in place. This avoids lossy legacy
+  reconstruction for images and interleaved histories. All 67 agent tests and the
+  full gate passed. Provider and persistence migration remains the next boundary.
+
 - 2026-12-23, projection compatibility: snapshots now import through the existing
   legacy projection, preserving images and interleaved tool-result repair behavior.
   Equivalence tests and the full gate passed. The duplicate wire vector can now be

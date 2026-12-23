@@ -63,6 +63,9 @@ pub enum LogEntry {
         before: usize,
         after: usize,
     },
+    Message {
+        message: Message,
+    },
     Observation {
         call_id: String,
         text: String,
@@ -157,6 +160,10 @@ impl SessionLog {
             after,
         });
         Ok(())
+    }
+
+    pub fn push_message(&mut self, message: Message) {
+        self.entries.push(LogEntry::Message { message });
     }
 
     pub fn push_observation(&mut self, call_id: String, text: String) {
@@ -344,6 +351,11 @@ impl SessionLog {
                         }
                     }
                 }
+                LogEntry::Message { message } => {
+                    let mut snapshot = SessionLog::new();
+                    snapshot.push_snapshot(vec![message.clone()]);
+                    out.extend(snapshot.project_transcript());
+                }
                 LogEntry::Observation { call_id, text } => {
                     out.push(TranscriptItem::ToolResult {
                         kind: ToolRoute::Builtin(ToolKind::Bash),
@@ -440,8 +452,17 @@ fn project_entry_openai(entry: &LogEntry, out: &mut Vec<Message>) {
                 "Conversation summary so far:\n{summary}"
             )));
         }
+        LogEntry::Message { message } => out.push(message.clone()),
         LogEntry::Observation { call_id, text } => {
-            out.push(Message::tool(call_id, text));
+            if let Some(existing) = out
+                .iter_mut()
+                .rev()
+                .find(|message| message.tool_call_id.as_deref() == Some(call_id))
+            {
+                existing.content = Some(MessageContent::Text(text.clone()));
+            } else {
+                out.push(Message::tool(call_id, text));
+            }
         }
         LogEntry::Snapshot { messages } => {
             let imported = SessionLog::from_legacy_messages(messages);
@@ -677,5 +698,48 @@ mod tests {
             snapshot.project_openai_messages(),
             legacy.project_openai_messages()
         );
+    }
+    #[test]
+    fn complete_messages_and_observations_preserve_wire_history() {
+        let image = ImageAttachment {
+            id: "0123456789abcdef".to_string(),
+            format: crate::image::ImageFormat::Png,
+            width: Some(2),
+            height: Some(1),
+            byte_len: 68,
+            label: "pixel.png".to_string(),
+            resize_note: None,
+        };
+        let mut log = SessionLog::new();
+        log.push_message(Message::system("sys"));
+        log.push_message(Message::user_with_images(
+            "look",
+            std::slice::from_ref(&image),
+        ));
+        log.push_message(Message {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "call".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        });
+        log.push_message(Message::tool("call", "original"));
+        log.push_observation("call".to_string(), "masked".to_string());
+        let messages = log.project_openai_messages();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(
+            messages[1]
+                .content
+                .as_ref()
+                .map(MessageContent::image_count),
+            Some(1)
+        );
+        assert_eq!(messages[3].text_lossy(), "masked");
     }
 }

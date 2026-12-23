@@ -37,6 +37,36 @@ impl EventSession {
                         session.push_tool_result(&call.call_id, call.outcome.clone())?;
                     }
                 }
+                LogEntry::Message { message } => {
+                    let imported = crate::domain_log::SessionLog::from_legacy_messages(
+                        std::slice::from_ref(message),
+                    );
+                    for entry in imported.entries() {
+                        match entry {
+                            LogEntry::System { content } => {
+                                session.push_system_prompt(content.clone())?
+                            }
+                            LogEntry::User { content, images } => {
+                                session.push_user(content.clone(), images.clone())?
+                            }
+                            LogEntry::Assistant { text, tool_calls } => {
+                                session.push_assistant(text.clone(), tool_calls.clone())?;
+                                for call in tool_calls {
+                                    session
+                                        .push_tool_result(&call.call_id, call.outcome.clone())?;
+                                }
+                            }
+                            LogEntry::Compaction {
+                                summary,
+                                before,
+                                after,
+                            } => session.push_compaction(summary.clone(), *before, *after)?,
+                            LogEntry::Message { .. }
+                            | LogEntry::Observation { .. }
+                            | LogEntry::Snapshot { .. } => {}
+                        }
+                    }
+                }
                 LogEntry::Observation { call_id, text } => {
                     session.push_tool_result(
                         call_id,
@@ -65,7 +95,9 @@ impl EventSession {
                                 before,
                                 after,
                             } => session.push_compaction(summary.clone(), *before, *after)?,
-                            LogEntry::Observation { .. } | LogEntry::Snapshot { .. } => {}
+                            LogEntry::Message { .. }
+                            | LogEntry::Observation { .. }
+                            | LogEntry::Snapshot { .. } => {}
                         }
                     }
                 }
