@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use clap::Parser;
 use ratatui::layout::Rect;
 
 use crate::theme::Theme;
@@ -15,6 +14,13 @@ use super::CopyTarget;
 use crate::state::QueuedPrompt;
 use crate::state::{App, MouseSelection, PendingApproval, ScrollState};
 use harness_agent::session::TranscriptItem;
+
+fn test_config() -> Config {
+    Config {
+        no_stream: true,
+        ..Config::default()
+    }
+}
 
 pub(crate) use crate::test_support::MockLlmClient;
 
@@ -411,7 +417,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
     });
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Confirm), tx.clone());
     let mut active_task = None;
 
@@ -460,7 +466,7 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    let mut cfg = test_config();
     cfg.max_turns = Some(2);
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
@@ -529,7 +535,7 @@ async fn plain_editing_reducer_preserves_utf8_input() {
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
@@ -673,7 +679,7 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
     });
 
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness"]);
+    let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
@@ -731,7 +737,7 @@ async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    let mut cfg = test_config();
     cfg.max_turns = Some(2);
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
@@ -816,7 +822,7 @@ async fn vim_normal_j_k_scroll_transcript() {
     let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    let mut cfg = test_config();
     cfg.max_turns = Some(2);
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
@@ -941,7 +947,7 @@ async fn cmd_c_copies_mouse_selection() {
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
@@ -972,7 +978,7 @@ async fn double_esc_cancels_running_turn() {
     );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
 
     let cancel = CancelToken::new();
@@ -1048,7 +1054,7 @@ async fn stale_first_esc_does_not_cancel() {
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     // A turn is running, so Esc arming applies; a stale first press re-arms
     // instead of cancelling.
@@ -1092,7 +1098,7 @@ async fn single_esc_while_idle_pops_queued_message_without_cancel() {
     app.queued_messages.push_back(QueuedPrompt::text("queued"));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
@@ -1525,7 +1531,7 @@ type BangSetup = (
 fn bang_test_setup(mode: ExecutionMode) -> BangSetup {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, mode), tx.clone());
     let app = App::new(
         "m".to_string(),
@@ -1563,7 +1569,11 @@ async fn effort_selection_survives_model_switches_and_persists_per_model() {
         "gpt-4o".to_string(),
         None,
     ));
-    let cfg = Config::parse_from(["harness", "--no-stream", "--model", "gpt-4o"]);
+    let cfg = {
+        let mut cfg = test_config();
+        cfg.model = Some("gpt-4o".to_string());
+        cfg
+    };
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
 
@@ -1826,7 +1836,7 @@ async fn skills_command_push_resets_history_index() {
     app.history_idx = Some(0);
 
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness"]);
+    let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
@@ -1876,7 +1886,7 @@ async fn form_elicitation_enter_submits_typed_json() {
     app.cursor = app.input.chars().count();
 
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness"]);
+    let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
@@ -1946,7 +1956,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
     };
 
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness"]);
+    let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
     let mut active_task = None;
@@ -2003,7 +2013,7 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     app.prefs_store = Some(prefs_store.clone());
 
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let mut raw_agent = Agent::new(client, &cfg, app.mode);
     raw_agent.bind_task_session(app.session.id.clone(), Some(task_store.clone()));
 
@@ -2105,7 +2115,7 @@ async fn image_slash_commands_backspace_and_dropped_paste_work() {
     );
     app.attachment_store = Some(AttachmentStore::in_dir(dir.join("attachments")));
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = test_config();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
     let mut active_task = None;
@@ -2210,7 +2220,7 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
         Theme::Ansi,
     );
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness"]);
+    let cfg = Config::default();
     let (tx, _rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
     let mut active_task = None;
@@ -2369,7 +2379,7 @@ async fn mouse_slash_command_toggles_capture_and_clears_selection() {
         Theme::Ansi,
     );
     let client = Arc::new(MockLlmClient);
-    let cfg = Config::parse_from(["harness"]);
+    let cfg = Config::default();
     let (tx, _rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
     let mut active_task = None;

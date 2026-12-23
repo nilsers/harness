@@ -637,6 +637,58 @@ pub fn is_local_base_url(url: &str) -> bool {
     ) || host.ends_with(".local")
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            command: None,
+            mlx: false,
+            api_key: None,
+            base_url: None,
+            model: None,
+            images: Vec::new(),
+            reasoning_effort: None,
+            workdir: None,
+            no_code_intel: false,
+            no_tasks: false,
+            timeout: 30,
+            scip_auto: false,
+            scip_auto_interval: 0,
+            max_turns: None,
+            max_goal_iterations: 30,
+            max_output_bytes: None,
+            confirm: false,
+            yolo: false,
+            no_stream: false,
+            system_prompt: None,
+            agents_md: true,
+            global_agents_md: None,
+            goal: None,
+            verify: None,
+            json: false,
+            context_window: None,
+            compact_tokens: None,
+            compact_message_count: 24,
+            compact_tokens_models: Vec::new(),
+            progress_updates: true,
+            max_tokens: None,
+            continue_session: false,
+            resume: None,
+            sessions: false,
+            theme: crate::theme::Theme::Ansi,
+            icons: None,
+            rename: None,
+            debug: false,
+            debug_log: None,
+            no_update_check: false,
+            no_mouse: false,
+            mcp_config: None,
+            mcp_servers: None,
+            eager_mcp: false,
+            consolidate_tools: false,
+        }
+    }
+}
+
 impl Config {
     pub fn resolved_base_url(&self) -> String {
         if let Some(ref url) = self.base_url {

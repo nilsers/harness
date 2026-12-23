@@ -3,7 +3,6 @@
 use super::*;
 use crate::test_support::{handle_key_event_for_test, refresh_mention_for_test};
 use crate::theme::Theme;
-use clap::Parser;
 use harness_agent::agent::ExecutionMode;
 use harness_agent::config::Config;
 use std::sync::Arc;
@@ -18,7 +17,10 @@ fn harness() -> (
 ) {
     use harness_agent::agent::{Agent, AgentHandle, ExecutionMode};
     let client = Arc::new(crate::test_support::MockLlmClient);
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = Config {
+        no_stream: true,
+        ..Config::default()
+    };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     (agent, tx)

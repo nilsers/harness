@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
-use clap::Parser;
 use tokio::sync::mpsc;
 
 use crate::config::Config;
@@ -161,8 +160,15 @@ fn write_skill(workdir: &Path, skill_id: &str, description: &str, body: &str, di
     .is_ok());
 }
 
+fn base_config() -> Config {
+    Config {
+        no_stream: true,
+        ..Config::default()
+    }
+}
+
 fn test_config() -> Config {
-    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    let mut cfg = base_config();
     cfg.compact_tokens = Some(1_000);
     cfg.compact_message_count = 0;
     cfg.max_turns = Some(8);
@@ -702,7 +708,11 @@ async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_bud
         text_response("Recovered with learned 8k budgets!", 200),
     ]));
 
-    let cfg = Config::parse_from(["harness", "--no-stream", "--model", "qwen3-32b"]);
+    let cfg = {
+        let mut cfg = base_config();
+        cfg.model = Some("qwen3-32b".to_string());
+        cfg
+    };
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
     // Initially assumes Qwen3 native 131k window
@@ -725,7 +735,11 @@ async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_bud
 #[test]
 fn switching_models_recomputes_budgets_and_flags_oversized_history() {
     let client = Arc::new(MockLlmClient::new(Vec::new()));
-    let cfg = Config::parse_from(["harness", "--no-stream", "--model", "gpt-4.1"]);
+    let cfg = {
+        let mut cfg = base_config();
+        cfg.model = Some("gpt-4.1".to_string());
+        cfg
+    };
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
@@ -782,7 +796,7 @@ async fn goal_turns_use_raised_default_limit() {
         text_response("Done!\n<GOAL_COMPLETE>finished goal</GOAL_COMPLETE>", 100),
     ]));
 
-    let mut cfg = Config::parse_from(["harness", "--no-stream"]);
+    let mut cfg = base_config();
     cfg.compact_tokens = Some(1_000);
     cfg.compact_message_count = 0;
     let mode = ExecutionMode::Auto;
@@ -1629,9 +1643,7 @@ async fn context_breakdown_buckets_system_tools_and_messages() {
 
 #[test]
 fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
-    use crate::config::Config;
-    use clap::Parser;
-    let cfg = Config::parse_from(["harness", "--no-stream"]);
+    let cfg = base_config();
     let mut agent = Agent::new(
         Arc::new(MockLlmClient::new(vec![])),
         &cfg,
@@ -2115,7 +2127,11 @@ async fn opt_out_disables_tasks_tool_prompts_and_disk_writes_and_preserves_mcp_o
         ),
         text_response("Done without tasks.", 120),
     ]));
-    let mut cfg = Config::parse_from(["harness", "--no-tasks", "--no-stream"]);
+    let mut cfg = {
+        let mut cfg = base_config();
+        cfg.no_tasks = true;
+        cfg
+    };
     cfg.compact_tokens = Some(100_000);
     let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
     agent.bind_task_session("sess-off".to_string(), Some(store.clone()));
@@ -2219,7 +2235,7 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
 
 #[test]
 fn tool_inventory_matches_tool_definitions_and_prompt_when_enabled() {
-    let cfg = Config::parse_from(["harness"]);
+    let cfg = Config::default();
     let agent = Agent::new(
         Arc::new(MockLlmClient::new(Vec::new())),
         &cfg,

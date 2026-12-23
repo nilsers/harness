@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Use deterministic runtime configuration defaults in agent and TUI tests [#3eefad4] (`./scripts/check.sh` all stages passed)
 - Move TUI key-event test helpers into `test_support` and remove duplicate wrappers [#bc99cb6] (`tui::tests`, `./scripts/check.sh` all stages passed)
 - Project provider requests from the session event log while preserving legacy messages, images, repaired tool calls, and compaction snapshots [#8752c3a] (`agent::tests`, `domain_log::tests`, `./scripts/check.sh` all stages passed)
 - Persist sessions as JSONL metadata and sequenced events, with legacy JSON import and malformed-sequence rejection [#4c9ab88] (`session::tests`, `./scripts/check.sh` all stages passed)
