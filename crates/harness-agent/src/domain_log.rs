@@ -100,6 +100,58 @@ impl SessionLog {
         self.entries.clear();
     }
 
+    pub fn push_system(&mut self, content: String) {
+        self.entries.push(LogEntry::System { content });
+    }
+
+    pub fn push_user(&mut self, content: String, images: Vec<ImageAttachment>) {
+        self.entries.push(LogEntry::User { content, images });
+    }
+
+    pub fn push_assistant(&mut self, text: Option<String>, tool_calls: Vec<ToolInvocationEntry>) {
+        self.entries.push(LogEntry::Assistant { text, tool_calls });
+    }
+
+    pub fn push_tool_result(
+        &mut self,
+        call_id: &str,
+        outcome: ToolOutcomeStatus,
+    ) -> Result<(), String> {
+        let call = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find_map(|entry| match entry {
+                LogEntry::Assistant { tool_calls, .. } => {
+                    tool_calls.iter_mut().find(|call| call.call_id == call_id)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| format!("tool result has no matching call: {call_id}"))?;
+        if call.outcome != ToolOutcomeStatus::Cancelled {
+            return Err(format!("tool result already exists: {call_id}"));
+        }
+        call.outcome = outcome;
+        Ok(())
+    }
+
+    pub fn push_compaction(
+        &mut self,
+        summary: String,
+        before: usize,
+        after: usize,
+    ) -> Result<(), String> {
+        if before > self.entries.len() || after > before {
+            return Err("invalid compaction range".to_string());
+        }
+        self.entries.push(LogEntry::Compaction {
+            summary,
+            before,
+            after,
+        });
+        Ok(())
+    }
+
     /// Upgrade a legacy OpenAI wire-format `Vec<Message>` into a typed `SessionLog`.
     pub fn from_legacy_messages(messages: &[Message]) -> Self {
         let mut tool_outputs: HashMap<&str, String> = HashMap::new();
@@ -408,5 +460,43 @@ mod tests {
         let projected2 = cache.sync(&log);
         assert_eq!(projected2.len(), 6);
         assert_eq!(projected2[5].text(), Some("next"));
+    }
+    #[test]
+    fn append_methods_preserve_projection_and_validate_results() {
+        let mut log = SessionLog::new();
+        log.push_system("sys".to_string());
+        log.push_user("hello".to_string(), Vec::new());
+        log.push_assistant(
+            None,
+            vec![ToolInvocationEntry {
+                call_id: "call".to_string(),
+                route: ToolRoute::Builtin(ToolKind::Bash),
+                arguments: "{}".to_string(),
+                outcome: ToolOutcomeStatus::Cancelled,
+            }],
+        );
+        assert!(log
+            .push_tool_result("missing", ToolOutcomeStatus::Cancelled)
+            .is_err());
+        assert!(log
+            .push_tool_result(
+                "call",
+                ToolOutcomeStatus::Succeeded {
+                    text: "ok".to_string(),
+                },
+            )
+            .is_ok());
+        assert!(log
+            .push_tool_result("call", ToolOutcomeStatus::Cancelled)
+            .is_err());
+        let messages = log.project_openai_messages();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[3].tool_call_id.as_deref(), Some("call"));
+        assert_eq!(messages[3].text_lossy(), "ok");
+        assert!(log.push_compaction("summary".to_string(), 3, 1).is_ok());
+        assert!(log
+            .project_openai_messages()
+            .iter()
+            .any(|message| message.text_lossy().contains("summary")));
     }
 }

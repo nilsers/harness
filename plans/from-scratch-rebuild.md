@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, log compatibility increment: added checked `SessionLog` append and
+  compaction methods. The existing projection remains the compatibility reference;
+  snapshot-backed compaction will preserve exact message ordering while old events
+  stay append-only.
+
 - 2026-12-23, MCP discovery milestone: added `tool_search` with query/name args,
   read-only guardrail classification, and manager-backed search/detail calls.
   The end-to-end fixture proves lazy schemas stay omitted and search reaches the

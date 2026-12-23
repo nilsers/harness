@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Add canonical provider events, a mock provider stream test, policy decisions, and a tool registry dispatch boundary [#dd4d828] (`mock_provider_streams_canonical_events`, `policy::tests`, `registry::tests`, clippy clean)
 - Add `harness-code-server`, exposing outline, show, search, definition, references, implementations, and syntax checks over MCP [#8ca1493] (`code_server::stdio_server_lists_and_calls_outline`, clippy clean)
 - Add `tool_search` for discovering connected MCP tools and schemas while keeping lazy schemas out of the default prefix [#38eb89b] (`tool_search_discovers_mcp_schema_without_eager_definitions`, 67 agent tests passed, clippy clean)
+- Add checked append and compaction methods to `SessionLog` with projection and invalid-result tests [#b13c818] (`append_methods_preserve_projection_and_validate_results`, full gate passed)
 
 ## [2.3.0] – 2026-12-22
 
