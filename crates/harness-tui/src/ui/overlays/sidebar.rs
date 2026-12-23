@@ -16,7 +16,7 @@ use crate::ui::{badge_style, format_compact_tokens, muted_style};
 pub(in crate::ui) fn render_session_sidebar(
     frame: &mut Frame,
     area: Rect,
-    sel: &mut SessionSelection,
+    sel: &SessionSelection,
     palette: &Palette,
 ) -> Vec<(Rect, usize)> {
     frame.render_widget(Clear, area);

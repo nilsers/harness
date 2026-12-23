@@ -15,7 +15,7 @@ use crate::ui::{badge_style, muted_style};
 pub(in crate::ui) fn render_skill_selection(
     frame: &mut Frame,
     area: Rect,
-    sel: &mut SkillSelection,
+    sel: &SkillSelection,
     palette: &Palette,
     icon_mode: crate::markdown::IconMode,
 ) {
@@ -37,7 +37,7 @@ pub(in crate::ui) fn render_skill_selection(
 fn render_skill_list(
     frame: &mut Frame,
     area: Rect,
-    sel: &mut SkillSelection,
+    sel: &SkillSelection,
     skills: &[harness_agent::skills::SkillSpec],
     palette: &Palette,
 ) {
@@ -203,7 +203,7 @@ fn render_skill_list(
 fn render_skill_detail(
     frame: &mut Frame,
     area: Rect,
-    _sel: &mut SkillSelection,
+    _sel: &SkillSelection,
     scroll: u16,
     skill: Option<&harness_agent::skills::SkillSpec>,
     palette: &Palette,

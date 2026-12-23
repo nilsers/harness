@@ -103,7 +103,7 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
         let rendered = render_transcript(frame, split[0], app, palette);
         apply_transcript_render(app, rendered);
         app.sidebar_area = Some(split[1]);
-        if let Some(ref mut sidebar) = app.session_sidebar {
+        if let Some(ref sidebar) = app.session_sidebar {
             let rects = render_session_sidebar(frame, split[1], sidebar, palette);
             app.sidebar_item_rects = rects;
         }
@@ -234,7 +234,7 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     if let Some(ref sel) = app.upgrade_selection {
         render_upgrade_selection(frame, area, sel, palette);
     }
-    if let Some(ref mut sel) = app.skill_selection {
+    if let Some(ref sel) = app.skill_selection {
         render_skill_selection(frame, area, sel, palette, app.icon_mode);
     }
     if let Some(ref mut sel) = app.mcp_selection {
