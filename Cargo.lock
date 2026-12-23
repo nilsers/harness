@@ -773,6 +773,8 @@ name = "harness-code"
 version = "2.3.0"
 dependencies = [
  "anyhow",
+ "rmcp",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",

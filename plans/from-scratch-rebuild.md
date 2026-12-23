@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, Phase 5 boundary milestone: added `harness-code-server` with thin
+  `rmcp` bindings for the existing code operations and a real stdio integration
+  test. The server is not yet connected to the agent's `tool_search` path or
+  the legacy CLI/TUI removal tasks. Integration test and clippy passed.
+
 - 2026-12-23, Phase 2/3 boundary milestone: added canonical provider events and
   a mock provider stream, policy decisions, and a tool registry. These are
   independent boundaries; the existing agent loop has not been migrated yet.

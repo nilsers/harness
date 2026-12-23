@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "code-intelligence": {
+      "command": "harness-code-server",
+      "args": [],
+      "enabled": true,
+      "description": "Tree-sitter and SCIP code navigation tools"
+    }
+  }
+}
