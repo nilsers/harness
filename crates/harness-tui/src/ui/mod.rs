@@ -113,8 +113,8 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
         .split(area);
     layout.tasks_bar_area = (bar_height > 0).then_some(chunks[3]);
 
-    app.sidebar_area = None;
-    app.sidebar_item_rects.clear();
+    layout.sidebar_area = None;
+    layout.sidebar_item_rects.clear();
     let sidebar_as_modal = app.session_sidebar.is_some() && chunks[1].width < 60;
     let transcript_rect = if app.session_sidebar.is_some() && !sidebar_as_modal {
         let sidebar_width = if area.width < 110 { 28 } else { 36 };
@@ -125,10 +125,10 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
         prepare_transcript_cache(app, split[0].width, palette);
         let rendered = render_transcript(frame, split[0], app, palette);
         apply_transcript_render(app, rendered);
-        app.sidebar_area = Some(split[1]);
+        layout.sidebar_area = Some(split[1]);
         if let Some(ref sidebar) = app.session_sidebar {
             let rects = render_session_sidebar(frame, split[1], sidebar, palette);
-            app.sidebar_item_rects = rects;
+            layout.sidebar_item_rects = rects;
         }
         split[0]
     } else {
@@ -142,7 +142,7 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
         render_tasks_drawer(frame, chunks[2], &app.tasks, palette);
     }
     if bar_height > 0 {
-        app.tasks_bar_area = Some(chunks[3]);
+        layout.tasks_bar_area = Some(chunks[3]);
         let is_busy = !matches!(app.status, AgentStatus::Idle);
         render_tasks_bar(
             frame,
