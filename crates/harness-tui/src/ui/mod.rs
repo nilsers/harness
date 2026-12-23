@@ -44,12 +44,34 @@ pub const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", 
 
 const MAX_INPUT_VISIBLE_LINES: usize = 6;
 
+pub struct RenderLayout {
+    pub tasks_bar_area: Option<Rect>,
+    pub sidebar_area: Option<Rect>,
+    pub sidebar_item_rects: Vec<(Rect, usize)>,
+    pub last_input_width: usize,
+}
+
+pub fn prepare_render_layout(app: &UiState, area: Rect) -> RenderLayout {
+    let prefix = input_prefix(&InputView::from_state(app));
+    RenderLayout {
+        tasks_bar_area: None,
+        sidebar_area: None,
+        sidebar_item_rects: Vec::new(),
+        last_input_width: area.width.saturating_sub(prefix.len() as u16).max(1) as usize,
+    }
+}
+
+pub fn apply_render_layout(app: &mut UiState, layout: RenderLayout) {
+    app.tasks_bar_area = layout.tasks_bar_area;
+    app.sidebar_area = layout.sidebar_area;
+    app.sidebar_item_rects = layout.sidebar_item_rects;
+    app.last_input_width = layout.last_input_width;
+}
+
 pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     let area = frame.area();
-    app.tasks_bar_area = None;
-    let prefix = input_prefix(&InputView::from_state(app));
-    let inner_input_width = area.width.saturating_sub(prefix.len() as u16).max(1) as usize;
-    app.last_input_width = inner_input_width;
+    let mut layout = prepare_render_layout(app, area);
+    let inner_input_width = layout.last_input_width;
     let visual_input_lines = compute_visual_input_lines(&app.input, inner_input_width);
     let input_height = (visual_input_lines.len().clamp(1, MAX_INPUT_VISIBLE_LINES) as u16) + 2;
     let queue_height = if app.queued_messages.is_empty() { 0 } else { 1 };
@@ -89,6 +111,7 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
             Constraint::Length(footer_height),
         ])
         .split(area);
+    layout.tasks_bar_area = (bar_height > 0).then_some(chunks[3]);
 
     app.sidebar_area = None;
     app.sidebar_item_rects.clear();
@@ -243,6 +266,7 @@ pub fn render(frame: &mut Frame, app: &mut UiState, palette: &Palette) {
     if app.show_help_modal {
         render_help_overlay(frame, area, app, palette);
     }
+    apply_render_layout(app, layout);
 }
 
 pub(super) fn extend_band_backgrounds(buf: &mut Buffer, area: Rect, palette: &Palette) {
