@@ -1,5 +1,6 @@
 mod cli;
 mod events;
+mod goal;
 mod jobs;
 use anyhow::Result;
 use clap::Parser;
@@ -425,10 +426,11 @@ async fn main() -> Result<()> {
             println!("[debug] Logging to {}", path.display());
         }
         let goal_compact_tokens = agent.budgets().compact_tokens;
-        let exit_code = harness_agent::headless::run_headless_goal(
+        let exit_code = goal::run_headless_goal(
             agent,
-            harness_agent::headless::HeadlessGoalConfig {
+            goal::HeadlessGoalConfig {
                 objective: &objective,
+                model: model.clone(),
                 initial_images,
                 verify_code: config.verify.as_deref(),
                 max_iterations: config.max_goal_iterations_limit(),
