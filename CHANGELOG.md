@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Add `harness-code-server`, exposing outline, show, search, definition, references, implementations, and syntax checks over MCP [#8ca1493] (`code_server::stdio_server_lists_and_calls_outline`, clippy clean)
 - Add `tool_search` for discovering connected MCP tools and schemas while keeping lazy schemas out of the default prefix [#38eb89b] (`tool_search_discovers_mcp_schema_without_eager_definitions`, 67 agent tests passed, clippy clean)
 - Add checked append and compaction methods to `SessionLog` with projection and invalid-result tests [#b13c818] (`append_methods_preserve_projection_and_validate_results`, full gate passed)
+- Add append-only observation and snapshot events for exact projection-compatible compaction [#417d85c] (`snapshot_events_preserve_observation_and_compaction_projection`, full gate passed)
 
 ## [2.3.0] – 2026-12-22
 

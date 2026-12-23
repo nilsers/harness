@@ -712,6 +712,11 @@ Preserve, in this order of priority:
 
 ## Decisions made during implementation
 
+- 2026-12-23, snapshot compatibility increment: added observation and snapshot
+  events with projection and transcript mappings. The full gate passed. Agent
+  integration will use snapshots for explicit observation/compaction updates,
+  preserving exact ordering while retaining append-only history.
+
 - 2026-12-23, log compatibility increment: added checked `SessionLog` append and
   compaction methods. The existing projection remains the compatibility reference;
   snapshot-backed compaction will preserve exact message ordering while old events

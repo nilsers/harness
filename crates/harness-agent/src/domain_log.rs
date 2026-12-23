@@ -63,6 +63,13 @@ pub enum LogEntry {
         before: usize,
         after: usize,
     },
+    Observation {
+        call_id: String,
+        text: String,
+    },
+    Snapshot {
+        messages: Vec<Message>,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +157,14 @@ impl SessionLog {
             after,
         });
         Ok(())
+    }
+
+    pub fn push_observation(&mut self, call_id: String, text: String) {
+        self.entries.push(LogEntry::Observation { call_id, text });
+    }
+
+    pub fn push_snapshot(&mut self, messages: Vec<Message>) {
+        self.entries.push(LogEntry::Snapshot { messages });
     }
 
     /// Upgrade a legacy OpenAI wire-format `Vec<Message>` into a typed `SessionLog`.
@@ -329,6 +344,50 @@ impl SessionLog {
                         }
                     }
                 }
+                LogEntry::Observation { call_id, text } => {
+                    out.push(TranscriptItem::ToolResult {
+                        kind: ToolRoute::Builtin(ToolKind::Bash),
+                        command: call_id.clone(),
+                        output: ToolOutput {
+                            exit_code: Some(0),
+                            timed_out: false,
+                            stdout: text.clone(),
+                            stderr: String::new(),
+                        },
+                        summary: None,
+                        duration_ms: None,
+                        images: Vec::new(),
+                    });
+                }
+                LogEntry::Snapshot { messages } => {
+                    for message in messages {
+                        match message.role.as_str() {
+                            "user" => {
+                                out.push(TranscriptItem::User(message.text_lossy().into_owned()))
+                            }
+                            "assistant" => out
+                                .push(TranscriptItem::Assistant(message.text_lossy().into_owned())),
+                            "tool" => {
+                                if let Some(call_id) = message.tool_call_id.as_deref() {
+                                    out.push(TranscriptItem::ToolResult {
+                                        kind: ToolRoute::Builtin(ToolKind::Bash),
+                                        command: call_id.to_string(),
+                                        output: ToolOutput {
+                                            exit_code: Some(0),
+                                            timed_out: false,
+                                            stdout: message.text_lossy().into_owned(),
+                                            stderr: String::new(),
+                                        },
+                                        summary: None,
+                                        duration_ms: None,
+                                        images: Vec::new(),
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 LogEntry::Compaction { before, after, .. } => {
                     out.push(TranscriptItem::Compacted {
                         before: *before,
@@ -380,6 +439,12 @@ fn project_entry_openai(entry: &LogEntry, out: &mut Vec<Message>) {
             out.push(Message::user(format!(
                 "Conversation summary so far:\n{summary}"
             )));
+        }
+        LogEntry::Observation { call_id, text } => {
+            out.push(Message::tool(call_id, text));
+        }
+        LogEntry::Snapshot { messages } => {
+            out.extend(messages.iter().cloned());
         }
     }
 }
@@ -496,6 +561,35 @@ mod tests {
         assert!(log.push_compaction("summary".to_string(), 3, 1).is_ok());
         assert!(log
             .project_openai_messages()
+            .iter()
+            .any(|message| message.text_lossy().contains("summary")));
+    }
+    #[test]
+    fn snapshot_events_preserve_observation_and_compaction_projection() {
+        let mut log = SessionLog::new();
+        log.push_system("sys".to_string());
+        log.push_user("old".to_string(), Vec::new());
+        log.push_assistant(
+            None,
+            vec![ToolInvocationEntry {
+                call_id: "call".to_string(),
+                route: ToolRoute::Builtin(ToolKind::Bash),
+                arguments: "{}".to_string(),
+                outcome: ToolOutcomeStatus::Cancelled,
+            }],
+        );
+        log.push_observation("call".to_string(), "masked".to_string());
+        log.push_snapshot(vec![Message::system("sys"), Message::user("compacted")]);
+        assert!(log.push_compaction("summary".to_string(), 5, 1).is_ok());
+        let messages = log.project_openai_messages();
+        assert!(messages
+            .iter()
+            .any(|message| message.tool_call_id.as_deref() == Some("call")
+                && message.text_lossy() == "masked"));
+        assert!(messages
+            .iter()
+            .any(|message| message.text_lossy() == "compacted"));
+        assert!(messages
             .iter()
             .any(|message| message.text_lossy().contains("summary")));
     }
