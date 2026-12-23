@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Remove the legacy `harness code` CLI and its parser surface; code intelligence remains available through host IPC and MCP [#e15a190] (`./scripts/check.sh`: 28 CLI and all workspace tests passed)
 - Remove the legacy TUI `/code` commands and background SCIP auto-indexing; code queries remain available through host IPC and MCP [#ef3d216] (`./scripts/check.sh`: 177 TUI tests and all workspace tests passed)
 - Route Python `h.code` through host IPC and remove the `HARNESS_EXE` subprocess fallback [#24fc203] (`tool::tests`, `agent::tests::python_ipc_bridge_handles_code_and_tasks_without_spawning_cli`, `./scripts/check.sh` all stages passed)
 - Move TUI test helpers out of the state module and remove test-only `state -> tui` coupling [#5e25846] (`./scripts/check.sh`: 185 TUI tests and all workspace tests passed)

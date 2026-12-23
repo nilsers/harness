@@ -53,22 +53,6 @@ async fn main() -> Result<()> {
         );
     }
 
-    if let Some(SubCommand::Code(ref code_args)) = command {
-        let workdir = config.resolved_workdir();
-        let exit_code = cli::run_code_subcommand(
-            code_args,
-            &workdir,
-            config
-                .max_output_bytes
-                .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES_CAP),
-        )
-        .await;
-        if exit_code != 0 {
-            std::process::exit(exit_code);
-        }
-        return Ok(());
-    }
-
     if let Some(SubCommand::Jobs(ref jobs_args)) = command {
         let cmd = match jobs::try_build_jobs_command(jobs_args) {
             Ok(cmd) => cmd,
