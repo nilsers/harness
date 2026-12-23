@@ -1,6 +1,6 @@
 [package]
 name = "harness-tui"
-version = "2.3.0"
+version = "3.0.0"
 edition = "2021"
 rust-version = "1.90"
 description = "Interactive TUI for the harness AI agent: ratatui frontend over harness-agent"

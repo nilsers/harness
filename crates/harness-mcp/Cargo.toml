@@ -10,7 +10,7 @@ repository = "https://github.com/nilsers/harness"
 nix = { version = "0.30", default-features = false, features = ["signal", "process"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 harness_providers = { path = "../harness-providers", version = "3.0.0", package = "harness-providers" }
-harness_code = { path = "../harness-code", version = "2.3.0", package = "harness-code" }
+harness_code = { path = "../harness-code", version = "3.0.0", package = "harness-code" }
 futures-util = "0.3"
 async-trait = "0.1"
 anyhow = "1"
