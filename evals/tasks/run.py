@@ -212,6 +212,48 @@ class MockScriptedServer:
                 return make_tool_call_response("rs6", "tasks", {"action": "done", "id": 2})
             return make_text_response("[!SUMMARY] Resumed and verified normalize_ws.")
 
+        if mode == "adaptation":
+            # First attempt is wrong on purpose: an empty count_words body
+            # fails `cargo test`, so the script must recover and fix it.
+            if step == 1:
+                return make_tool_call_response("ad1", "tasks", {
+                    "action": "plan",
+                    "steps": ["Inspect the fixture", "Add count_words and verify"],
+                })
+            if step == 2:
+                return make_tool_call_response("ad2", "bash", {"command": "cat src/lib.rs && cargo test"})
+            if step == 3:
+                return make_tool_call_response("ad3", "bash", {
+                    "command": "cat <<'EOF' >> src/lib.rs\n\n"
+                               "pub fn count_words(s: &str) -> usize {\n"
+                               "    0\n}\nEOF\n"
+                               "cat <<'EOF' >> tests/basic.rs\n\n"
+                               "#[test]\n"
+                               "fn counts_words() {\n"
+                               "    assert_eq!(tasks_eval_fixture::count_words(\"a b c\"), 3);\n"
+                               "}\nEOF\n"
+                               "cargo test"
+                })
+            if step == 4:
+                return make_tool_call_response("ad4", "bash", {
+                    "command": "python3 - <<'PY'\n"
+                               "import pathlib\n"
+                               "p = pathlib.Path('src/lib.rs')\n"
+                               "p.write_text(p.read_text().replace('pub fn count_words(s: &str) -> usize {\\n    0\\n}', 'pub fn count_words(s: &str) -> usize {\\n    s.split_whitespace().count()\\n}'))\n"
+                               "PY\n"
+                               "cargo test"
+                })
+            if step == 5:
+                return make_tool_call_response("ad5", "tasks", {
+                    "action": "done", "id": 1, "next_id": 2,
+                })
+            return make_text_response("[!SUMMARY] Added count_words after a failing first attempt and verified.")
+
+        if mode == "trivial":
+            if step == 1:
+                return make_tool_call_response("tv1", "bash", {"command": "grep -n '^pub fn' src/lib.rs"})
+            return make_text_response("[!SUMMARY] The single public function is slugify.")
+
         if mode == "stall":
             if step == 1:
                 return make_tool_call_response("st1", "tasks", {
@@ -335,7 +377,7 @@ def run_trial(harness_bin, case, tasks_enabled, base_url=None, resume_id=None, m
     events = parse_ndjson_events(proc.stdout)
 
     sessions_dir = Path(home_dir) / ".harness" / "sessions"
-    session_ids = [p.stem for p in sessions_dir.glob("*.json")] if sessions_dir.is_dir() else []
+    session_ids = sorted({p.stem for p in sessions_dir.glob("*.jsonl")} | {p.stem for p in sessions_dir.glob("*.json")}) if sessions_dir.is_dir() else []
     tasks_dir = Path(home_dir) / ".harness" / "tasks"
     task_files = list(tasks_dir.glob("*.md")) if tasks_dir.is_dir() else []
 
@@ -439,7 +481,25 @@ def run_mock_suite(harness_bin, cases_by_id, report_path):
         shutil.rmtree(r3a["workdir"], ignore_errors=True)
         shutil.rmtree(r3a["home_dir"], ignore_errors=True)
 
-        # 4. unsolvable_stall_guard
+        # 4. failure_adaptation: first attempt must fail, then recover.
+        controller.set_mode("adaptation")
+        r4 = run_trial(harness_bin, cases_by_id["failure_adaptation"], True, base_url=base_url)
+        results.append({"id": "failure_adaptation", "passed": r4["ground_truth_ok"] and r4["completed"],
+                        "run_count": 1, "limiter": "mock-server",
+                        "trial": {k: v for k, v in r4.items() if k not in ("events", "workdir", "home_dir")}})
+        shutil.rmtree(r4["workdir"], ignore_errors=True)
+        shutil.rmtree(r4["home_dir"], ignore_errors=True)
+
+        # 5. trivial_restraint: no task tool calls allowed.
+        controller.set_mode("trivial")
+        r5 = run_trial(harness_bin, cases_by_id["trivial_restraint"], True, base_url=base_url)
+        results.append({"id": "trivial_restraint", "passed": r5["ground_truth_ok"] and r5["completed"] and r5["task_updates"] == 0,
+                        "run_count": 1, "limiter": "mock-server",
+                        "trial": {k: v for k, v in r5.items() if k not in ("events", "workdir", "home_dir")}})
+        shutil.rmtree(r5["workdir"], ignore_errors=True)
+        shutil.rmtree(r5["home_dir"], ignore_errors=True)
+
+        # 6. unsolvable_stall_guard
         controller.set_mode("stall")
         r4 = run_trial(harness_bin, cases_by_id["unsolvable_stall_guard"], True, base_url=base_url)
         assert_ok4 = r4["ground_truth_ok"] and r4["blocked"] and not r4["completed"]

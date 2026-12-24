@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Improve e2e tests and evals: `evals/tasks` mock suite now covers all six cases (added `failure_adaptation` with a failing first attempt and `trivial_restraint`); fix session discovery globbing `.jsonl` files; rewrite `evals/scip` to drive `harness-code-server` over MCP (the `harness code` CLI was removed in Phase 5), with `line_span`/`kind_equals`/`name_equals`/`field_equals` matchers and a real `scip, stale` assertion (14/14); add deterministic headless `--goal` e2e tests (`crates/harness/tests/headless_goal_e2e.rs`) against a scripted mock LLM (`headless_goal_runs_bash_tools_and_completes`, `headless_goal_without_api_key_exits_before_running`)
+
 ## [3.1.0] – 2026-12-24
 
 ### Changed

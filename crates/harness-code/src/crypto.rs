@@ -213,3 +213,79 @@ pub fn generate_oauth_state() -> Result<String> {
     fill_random_bytes(&mut buf)?;
     Ok(base64url_encode(&buf))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_nist_test_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn base64_matches_standard_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"nvim"), "bnZpbQ==");
+        assert_eq!(base64_encode(b"-S"), "LVM=");
+        assert_eq!(
+            base64_encode(b"Apply 3 to add, 1 to change, 0 to destroy?"),
+            "QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/"
+        );
+    }
+
+    #[test]
+    fn base64_decode_round_trips_and_rejects_invalid() {
+        for input in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            b"hello world!",
+            &[0, 1, 255, 128, 64],
+        ] {
+            let enc = base64_encode(input);
+            let dec = base64_decode(&enc).unwrap_or_else(|e| panic!("valid base64: {e}"));
+            assert_eq!(dec, input);
+        }
+        assert!(base64_decode("abc").is_err());
+        assert!(base64_decode("ab=d").is_err());
+        assert!(base64_decode("ab*d").is_err());
+    }
+
+    #[test]
+    fn pkce_s256_matches_rfc7636_appendix_b_vector() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            pkce_s256_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn random_pkce_verifier_and_state_are_unique_and_valid_length() {
+        let v1 = generate_pkce_verifier().unwrap_or_else(|e| panic!("verifier: {e}"));
+        let v2 = generate_pkce_verifier().unwrap_or_else(|e| panic!("verifier: {e}"));
+        assert_eq!(v1.len(), 43);
+        assert_ne!(v1, v2);
+
+        let s1 = generate_oauth_state().unwrap_or_else(|e| panic!("state: {e}"));
+        let s2 = generate_oauth_state().unwrap_or_else(|e| panic!("state: {e}"));
+        assert_eq!(s1.len(), 22);
+        assert_ne!(s1, s2);
+    }
+}

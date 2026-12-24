@@ -6,6 +6,7 @@ pub(crate) fn unix_now() -> u64 {
 }
 
 fn floor_char_boundary(value: &str, mut index: usize) -> usize {
+    index = index.min(value.len());
     while index > 0 && !value.is_char_boundary(index) {
         index -= 1;
     }

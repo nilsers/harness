@@ -83,8 +83,11 @@ pub(crate) fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
     }
+    if max_bytes < 3 {
+        return s[..crate::floor_char_boundary(s, max_bytes)].to_string();
+    }
     // Reserve 3 bytes for the ellipsis so the result never exceeds max_bytes.
-    let end = crate::floor_char_boundary(s, max_bytes.saturating_sub(3));
+    let end = crate::floor_char_boundary(s, max_bytes - 3);
     format!("{}…", &s[..end])
 }
 pub(crate) async fn read_loop(
@@ -345,5 +348,23 @@ pub(crate) async fn stdio_send_notification(
         let _ = conn.stdin.write_all(line.as_bytes()).await;
         let _ = conn.stdin.write_all(b"\n").await;
         let _ = conn.stdin.flush().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_utf8_prefix_respects_small_limits() {
+        assert_eq!(truncate_utf8_prefix("hello", 0), "");
+        assert_eq!(truncate_utf8_prefix("hello", 1), "h");
+        assert_eq!(truncate_utf8_prefix("hello", 2), "he");
+        assert_eq!(truncate_utf8_prefix("hello", 3), "…");
+        assert_eq!(truncate_utf8_prefix("héllo", 2), "h");
+        assert_eq!(truncate_utf8_prefix("hello", 10), "hello");
+        for max in 0..=6 {
+            assert!(truncate_utf8_prefix("日本語テスト", max).len() <= max);
+        }
     }
 }

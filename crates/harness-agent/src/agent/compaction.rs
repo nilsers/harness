@@ -12,7 +12,7 @@ use crate::model_limits::{
     summary_input_target_tokens,
 };
 use crate::tasks::task_context_budget_bytes;
-use crate::tool::{next_spill_log_path, MAX_SPILL_BYTES, TASKS_TOOL_NAME};
+use crate::tool::{floor_char_boundary, next_spill_log_path, MAX_SPILL_BYTES, TASKS_TOOL_NAME};
 use harness_providers::Provider;
 
 use super::{Agent, AgentEvent};
@@ -211,14 +211,6 @@ pub(super) fn truncate_utf8_head_tail(s: &str, max_bytes: usize) -> String {
         return s.to_string();
     }
     format!("{}{marker}{}", &s[..head_end], &s[tail_start..])
-}
-
-fn floor_char_boundary(s: &str, idx: usize) -> usize {
-    let mut i = idx.min(s.len());
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
 }
 
 fn ceil_char_boundary(s: &str, idx: usize) -> usize {

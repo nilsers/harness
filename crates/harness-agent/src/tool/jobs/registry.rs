@@ -8,9 +8,9 @@ use tokio::process::Command;
 use crate::session::unix_now;
 
 use super::job_log::wait_job_in;
-use super::meta::{jobs_dir, pid_alive, write_meta_atomic_in, JobMeta, JobState, SpawnedJob};
-
-pub const HARNESS_JOBS_DIR_ENV: &str = "HARNESS_JOBS_DIR";
+use super::meta::{
+    jobs_dir, pid_alive, write_meta_atomic_in, JobMeta, JobState, SpawnedJob, HARNESS_JOBS_DIR_ENV,
+};
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 

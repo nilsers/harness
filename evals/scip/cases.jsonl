@@ -1,8 +1,14 @@
-{"id": "status_reports_scip", "command": ["code", "status"], "expect": {"kind": "status_has_scip"}, "provenance": "any"}
-{"id": "outline_finds_fn", "command": ["code", "outline", "src/main.rs"], "expect": {"kind": "symbol_contains", "value": "main"}, "provenance": "none"}
-{"id": "search_symbol", "command": ["code", "search", "Greeter"], "expect": {"kind": "symbol_contains", "value": "Greeter"}, "provenance": "scip"}
-{"id": "def_line_lookup", "command": ["code", "def", "src/main.rs:5"], "expect": {"kind": "symbol_contains", "value": "Greeter"}, "provenance": "scip"}
-{"id": "refs_cross_file", "command": ["code", "refs", "Dog", "--role", "read"], "expect": {"kind": "count_gte", "value": 1}, "provenance": "scip"}
-{"id": "impls_trait", "command": ["code", "impls", "Animal"], "expect": {"kind": "count_gte", "value": 2}, "provenance": "syntax-only"}
-{"id": "treesitter_fallback_forces", "command": ["code", "--backend", "treesitter", "search", "Greeter"], "expect": {"kind": "symbol_contains", "value": "Greeter"}, "provenance": "syntax-only"}
-{"id": "stale_after_touch", "command": ["code", "def", "src/main.rs:5"], "expect": {"kind": "provenance_is", "value": "scip, stale"}, "provenance": "scip, stale", "touch_file": "src/main.rs"}
+{"id": "outline_finds_main", "tool": "outline", "arguments": {"path": "src/main.rs", "limit": 50}, "expect": {"kind": "name_equals", "value": "main"}, "provenance": "none"}
+{"id": "outline_greeter_kind", "tool": "outline", "arguments": {"path": "src/main.rs", "limit": 50}, "expect": {"kind": "kind_equals", "value": "struct", "name": "Greeter"}, "provenance": "none"}
+{"id": "search_symbol_scip", "tool": "search", "arguments": {"query": "Greeter", "limit": 10}, "expect": {"kind": "symbol_contains", "value": "Greeter"}, "provenance": "scip"}
+{"id": "search_line_span_scip", "tool": "search", "arguments": {"query": "Greeter", "limit": 10}, "expect": {"kind": "line_span", "name": "Greeter", "start": 5, "end": 15}, "provenance": "scip"}
+{"id": "def_line_lookup_scip", "tool": "def", "arguments": {"target": "src/main.rs:5", "limit": 10}, "expect": {"kind": "name_equals", "value": "Greeter"}, "provenance": "scip"}
+{"id": "def_symbol_lookup_scip", "tool": "def", "arguments": {"target": "Dog", "limit": 10}, "expect": {"kind": "name_equals", "value": "Dog"}, "provenance": "scip"}
+{"id": "refs_cross_file_scip", "tool": "refs", "arguments": {"target": "Dog", "limit": 10}, "expect": {"kind": "line_contains", "value": 16}, "provenance": "scip"}
+{"id": "refs_speak_scip", "tool": "refs", "arguments": {"target": "speak", "limit": 10}, "expect": {"kind": "line_contains", "value": 17}, "provenance": "syntax-only"}
+{"id": "impls_trait_syntax_only", "tool": "impls", "arguments": {"target": "Animal", "limit": 10}, "expect": {"kind": "count_gte", "value": 2}, "provenance": "syntax-only"}
+{"id": "impls_subjects", "tool": "impls", "arguments": {"target": "Animal", "limit": 10}, "expect": {"kind": "field_equals", "field": "subject", "value": "Cat"}, "provenance": "syntax-only"}
+{"id": "show_greeter_line", "tool": "show", "arguments": {"path": "src/main.rs", "line": 5, "max_lines": 20}, "expect": {"kind": "name_equals", "value": "Greeter"}, "provenance": "none"}
+{"id": "show_symbol_greet", "tool": "show", "arguments": {"path": "src/main.rs", "symbol": "greet", "max_lines": 20}, "expect": {"kind": "name_equals", "value": "greet"}, "provenance": "none"}
+{"id": "check_clean", "tool": "check", "arguments": {"paths": ["src/main.rs", "src/shapes.rs"]}, "expect": {"kind": "field_equals", "field": "total_errors", "value": 0}, "provenance": "none"}
+{"id": "stale_after_touch", "tool": "def", "arguments": {"target": "src/main.rs:5", "limit": 10}, "expect": {"kind": "name_equals", "value": "Greeter"}, "provenance": "scip, stale", "touch_file": "src/main.rs"}

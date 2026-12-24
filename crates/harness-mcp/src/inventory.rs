@@ -569,11 +569,14 @@ pub(crate) fn prompt_argument_names(arguments: &[Value]) -> Vec<String> {
 /// Truncate `s` to at most `max_chars` Unicode scalar values on a valid UTF-8
 /// boundary, collapsing embedded whitespace/newlines to single spaces.
 pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
     let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = collapsed.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        let trimmed: String = head.chars().take(max_chars.saturating_sub(1)).collect();
+        let trimmed: String = head.chars().take(max_chars - 1).collect();
         format!("{trimmed}…")
     } else {
         head
@@ -716,5 +719,8 @@ mod tests {
         assert!(truncated.ends_with('…'));
         assert_eq!(truncated.chars().count(), 8);
         assert_eq!(truncate_chars("abc", 10), "abc");
+        assert_eq!(truncate_chars("abc", 0), "");
+        assert_eq!(truncate_chars("abc", 1), "…");
+        assert_eq!(truncate_chars("abc", 2), "a…");
     }
 }

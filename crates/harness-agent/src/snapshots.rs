@@ -15,7 +15,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+
+use crate::session::unix_now;
 
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const NON_GIT_MAX_ENTRIES: usize = 2_000;
@@ -631,13 +633,6 @@ fn stable_folder_key(resolved: &Path) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,8 +641,8 @@ mod tests {
 
     fn tmp_root(tag: &str) -> PathBuf {
         let n = TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(
