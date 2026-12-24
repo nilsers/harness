@@ -13,11 +13,12 @@ use crate::guardrails::{
 };
 use crate::hooks::HookEvent;
 use crate::image::{parse_attachment_uri, ImageAttachment, MAX_IMAGES_PER_TURN};
-use crate::llm::{ContentPart, LlmClient, Message, MessageContent, MessageRole};
+use crate::llm::{ContentPart, Message, MessageContent, MessageRole};
 use crate::model_limits::ContextWindowSource;
 use crate::plan::plan_mode_system_addendum;
 use crate::tasks::{TaskActionOutcome, TaskList};
 use crate::tool::{jobs, BashArgs, ExecuteCodeArgs, SkillArgs, TasksArgs, ToolKind, ToolRoute};
+use harness_providers::Provider;
 
 use super::compaction::{
     estimate_message_tokens, estimate_messages_tokens, estimate_tools_tokens,
@@ -50,7 +51,7 @@ pub(super) struct TurnResult {
     pub used_tools: bool,
 }
 
-pub async fn run_turn_inner<C: LlmClient>(
+pub async fn run_turn_inner<C: Provider>(
     agent: &mut Agent<C>,
     user_input: &str,
     images: &[ImageAttachment],
@@ -282,7 +283,7 @@ pub async fn run_turn_inner<C: LlmClient>(
     }
 }
 
-pub(super) async fn run_llm_round<C: LlmClient>(
+pub(super) async fn run_llm_round<C: Provider>(
     agent: &mut Agent<C>,
     mid_turn_mode: CompactionMode<'_>,
     events: &mpsc::UnboundedSender<AgentEvent>,
@@ -296,89 +297,82 @@ pub(super) async fn run_llm_round<C: LlmClient>(
         let saw_reasoning_flag = Arc::new(AtomicBool::new(false));
 
         let cancel = agent.cancel.clone();
-        let res = if agent.stream {
-            let request = harness_providers::CanonicalRequest {
-                model: agent.model.clone(),
-                messages: llm_messages.to_vec(),
-                tools: tools.clone(),
-                reasoning_effort: agent.reasoning_effort(),
+        let forward_deltas = agent.stream;
+        let request = harness_providers::CanonicalRequest {
+            model: agent.model.clone(),
+            messages: llm_messages.to_vec(),
+            tools: tools.clone(),
+            reasoning_effort: agent.reasoning_effort(),
+        };
+        let stream_fut = agent.client.stream(request, cancel.provider_receiver());
+        let events_fwd = events.clone();
+        let reasoning_flag_clone = Arc::clone(&saw_reasoning_flag);
+        let collect = async move {
+            let stream = match stream_fut.await {
+                Ok(stream) => stream,
+                Err(error) => return Err(anyhow::anyhow!(error.to_string())),
             };
-            let stream_fut = agent.client.stream(request, cancel.provider_receiver());
-            let events_fwd = events.clone();
-            let reasoning_flag_clone = Arc::clone(&saw_reasoning_flag);
-            let collect = async move {
-                let stream = match stream_fut.await {
-                    Ok(stream) => stream,
-                    Err(error) => return Err(anyhow::anyhow!(error.to_string())),
-                };
-                use futures_util::StreamExt;
-                let mut stream = stream;
-                let mut text = String::new();
-                let mut calls: Vec<crate::llm::ToolCall> = Vec::new();
-                let mut usage = None;
-                while let Some(event) = stream.next().await {
-                    match event {
-                        Ok(harness_providers::ProviderEvent::TextDelta(delta)) => {
-                            text.push_str(&delta);
+            use futures_util::StreamExt;
+            let mut stream = stream;
+            let mut text = String::new();
+            let mut calls: Vec<crate::llm::ToolCall> = Vec::new();
+            let mut usage = None;
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(harness_providers::ProviderEvent::TextDelta(delta)) => {
+                        text.push_str(&delta);
+                        if forward_deltas {
                             let _ = events_fwd.send(AgentEvent::AssistantDelta(delta));
                         }
-                        Ok(harness_providers::ProviderEvent::ReasoningDelta(delta)) => {
-                            reasoning_flag_clone.store(true, Ordering::Relaxed);
+                    }
+                    Ok(harness_providers::ProviderEvent::ReasoningDelta(delta)) => {
+                        reasoning_flag_clone.store(true, Ordering::Relaxed);
+                        if forward_deltas {
                             let _ = events_fwd.send(AgentEvent::ReasoningDelta(delta));
                         }
-                        Ok(harness_providers::ProviderEvent::ToolCallStart { id, name }) => {
-                            calls.push(crate::llm::ToolCall {
-                                id,
-                                kind: "function".to_string(),
-                                function: crate::llm::FunctionCall {
-                                    name,
-                                    arguments: String::new(),
-                                },
-                            });
-                        }
-                        Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(arguments)) => {
-                            if let Some(call) = calls.last_mut() {
-                                call.function.arguments.push_str(&arguments);
-                            }
-                        }
-                        Ok(harness_providers::ProviderEvent::Usage(value)) => usage = Some(value),
-                        Ok(harness_providers::ProviderEvent::Done(_)) => {}
-                        Err(error) => return Err(anyhow::anyhow!(error.to_string())),
                     }
+                    Ok(harness_providers::ProviderEvent::ToolCallStart { id, name }) => {
+                        calls.push(crate::llm::ToolCall {
+                            id,
+                            kind: "function".to_string(),
+                            function: crate::llm::FunctionCall {
+                                name,
+                                arguments: String::new(),
+                            },
+                        });
+                    }
+                    Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(arguments)) => {
+                        if let Some(call) = calls.last_mut() {
+                            call.function.arguments.push_str(&arguments);
+                        }
+                    }
+                    Ok(harness_providers::ProviderEvent::Usage(value)) => usage = Some(value),
+                    Ok(harness_providers::ProviderEvent::Done(_)) => {}
+                    Err(error) => return Err(anyhow::anyhow!(error.to_string())),
                 }
-                let message = crate::llm::Message {
-                    role: MessageRole::Assistant,
-                    content: if text.is_empty() {
-                        None
-                    } else {
-                        Some(MessageContent::Text(text))
-                    },
-                    tool_calls: if calls.is_empty() { None } else { Some(calls) },
-                    tool_call_id: None,
-                };
-                Ok(crate::llm::ChatCompletionResponse {
-                    choices: vec![crate::llm::Choice { message }],
-                    usage,
-                })
+            }
+            let message = crate::llm::Message {
+                role: MessageRole::Assistant,
+                content: if text.is_empty() {
+                    None
+                } else {
+                    Some(MessageContent::Text(text))
+                },
+                tool_calls: if calls.is_empty() { None } else { Some(calls) },
+                tool_call_id: None,
             };
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    let _ = events.send(AgentEvent::AssistantMessageDone);
-                    return Err(TurnOutcome::Aborted("Execution cancelled by user.".to_string()));
-                }
-                res = collect => res,
+            Ok(crate::llm::ChatCompletionResponse {
+                choices: vec![crate::llm::Choice { message }],
+                usage,
+            })
+        };
+        let res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                let _ = events.send(AgentEvent::AssistantMessageDone);
+                return Err(TurnOutcome::Aborted("Execution cancelled by user.".to_string()));
             }
-        } else {
-            let req_fut = agent.client.chat_completion(&llm_messages, &tools);
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    let _ = events.send(AgentEvent::AssistantMessageDone);
-                    return Err(TurnOutcome::Aborted("Execution cancelled by user.".to_string()));
-                }
-                res = req_fut => res,
-            }
+            res = collect => res,
         };
         drop(llm_messages);
 
@@ -521,7 +515,7 @@ fn is_vision_unsupported_error(err: &anyhow::Error, llm_has_images: bool) -> boo
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn check_pre_tool_hooks<C: LlmClient>(
+async fn check_pre_tool_hooks<C: Provider>(
     agent: &mut Agent<C>,
     tool_name: &str,
     tool_input: &str,
@@ -551,7 +545,7 @@ async fn check_pre_tool_hooks<C: LlmClient>(
     Some(reason)
 }
 
-pub(super) async fn run_tool_calls<C: LlmClient>(
+pub(super) async fn run_tool_calls<C: Provider>(
     agent: &mut Agent<C>,
     tool_calls: Vec<crate::llm::ToolCall>,
     tools: &[crate::llm::ToolDefinition],
@@ -1108,7 +1102,7 @@ fn append_round_images(dst: &mut Vec<ImageAttachment>, src: Vec<ImageAttachment>
     }
 }
 
-pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, [Message]> {
+pub(super) fn build_messages_for_llm<C: Provider>(agent: &Agent<C>) -> Cow<'_, [Message]> {
     let needs_plan = agent.execution_mode().is_plan();
     let needs_hydrate = agent.projected_messages().iter().any(Message::has_images);
     let needs_nudge = agent.pending_ephemeral_nudge.is_some();
@@ -1151,7 +1145,7 @@ pub(super) fn build_messages_for_llm<C: LlmClient>(agent: &Agent<C>) -> Cow<'_, 
     Cow::Owned(msgs)
 }
 
-async fn handle_tasks_tool_call<C: LlmClient>(
+async fn handle_tasks_tool_call<C: Provider>(
     agent: &mut Agent<C>,
     call_id: String,
     raw_arguments: &str,
@@ -1296,7 +1290,7 @@ async fn handle_tasks_tool_call<C: LlmClient>(
     push_tool_message(agent, call_id, reply);
 }
 
-pub(super) async fn request_approval<C: LlmClient>(
+pub(super) async fn request_approval<C: Provider>(
     agent: &Agent<C>,
     kind: ToolRoute,
     payload: &str,
@@ -1352,7 +1346,7 @@ fn apply_loop_action(
     }
 }
 
-pub async fn run_turn<C: LlmClient>(
+pub async fn run_turn<C: Provider>(
     agent: &mut Agent<C>,
     user_input: &str,
     events: &mpsc::UnboundedSender<AgentEvent>,
@@ -1360,7 +1354,7 @@ pub async fn run_turn<C: LlmClient>(
     run_turn_with_images(agent, user_input, &[], events).await;
 }
 
-pub async fn run_turn_with_images<C: LlmClient>(
+pub async fn run_turn_with_images<C: Provider>(
     agent: &mut Agent<C>,
     user_input: &str,
     images: &[ImageAttachment],

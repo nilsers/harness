@@ -1,11 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::config::ReasoningEffort;
-use crate::tool::execute_code_tool_definition;
-
-use super::{
-    ChatCompletionRequest, ChatCompletionResponse, LlmClient, Message, ModelsResponse,
-    OpenAiClient, SseAccumulator, StreamChunk,
+use harness_providers::sse::SseAccumulator;
+use harness_providers::{
+    ChatCompletionRequest, ChatCompletionResponse, FunctionDefinition, ImageAttachment,
+    ImageFormat, Message, ModelsResponse, OpenAiClient, Provider, ReasoningEffort, StreamChunk,
+    ToolDefinition,
 };
 
 #[test]
@@ -15,7 +14,14 @@ fn serializes_request_with_single_tool_and_tool_message() {
         Message::user("hi"),
         Message::tool("call_1", "exit_code: 0\nhello\n"),
     ];
-    let tools = vec![execute_code_tool_definition()];
+    let tools = vec![ToolDefinition {
+        kind: "function".to_string(),
+        function: FunctionDefinition {
+            name: "execute_code".to_string(),
+            description: "Execute Python 3 code".to_string(),
+            parameters: serde_json::json!({"type": "object"}),
+        },
+    }];
     let req = ChatCompletionRequest {
         model: "gpt-4o".to_string(),
         messages: &messages,
@@ -254,9 +260,8 @@ fn sse_accumulator_assembles_incremental_tool_calls() {
 
 #[test]
 fn multimodal_message_serializes_parts_without_empty_text_and_redacts_debug_log() {
-    use super::client::redact_request_json_for_debug;
-    use super::types::{ContentPart, ImageUrl, MessageContent, MessageRole};
-    use crate::image::{ImageAttachment, ImageFormat};
+    use harness_providers::openai_compatible::redact_request_json_for_debug;
+    use harness_providers::{ContentPart, ImageUrl, MessageContent, MessageRole};
 
     let att = ImageAttachment {
         id: "abcdef0123456789".to_string(),

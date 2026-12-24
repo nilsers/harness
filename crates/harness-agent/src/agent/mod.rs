@@ -23,7 +23,7 @@ use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
 use crate::domain_log::SessionLog;
 use crate::hooks::HookRegistry;
 use crate::image::AttachmentStore;
-use crate::llm::{LlmClient, Message, MessageRole};
+use crate::llm::{Message, MessageRole};
 use crate::mcp::McpManager;
 use crate::model_limits::{
     parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ModelBudgets,
@@ -36,6 +36,7 @@ use crate::tool::{
     TASKS_TOOL_NAME,
 };
 use compaction::{estimate_tools_tokens, CompactionMode};
+use harness_providers::Provider;
 use ipc_host::{AgentHostHandler, HostHandlerInit, HostTaskSync};
 use progress::ProgressTracker;
 
@@ -45,7 +46,7 @@ pub use goal::{collect_trail_entries, run_goal, run_goal_with_images, GoalInput}
 pub use mode::{ApprovalDecision, ExecutionMode, ModelSwitchOutcome};
 pub use turn::{run_turn, run_turn_with_images};
 
-pub struct Agent<C: LlmClient> {
+pub struct Agent<C: Provider> {
     pub(super) client: Arc<C>,
     pub(super) model: String,
     pub(super) is_mlx: bool,
@@ -101,7 +102,7 @@ pub struct Agent<C: LlmClient> {
     pub(super) attachment_store: Option<AttachmentStore>,
 }
 
-impl<C: LlmClient> Agent<C> {
+impl<C: Provider> Agent<C> {
     pub fn session_cost(&self) -> (f64, bool) {
         (self.session_cost, self.cost_known)
     }

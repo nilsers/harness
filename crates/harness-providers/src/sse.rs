@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-use super::types::{
+use crate::{
     ChatCompletionResponse, Choice, FunctionCall, Message, MessageContent, MessageRole,
     StreamChunk, ToolCall, Usage,
 };

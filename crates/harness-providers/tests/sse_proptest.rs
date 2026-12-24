@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 
-use super::{sse::SseAccumulator, types::StreamChunk};
+use harness_providers::{sse::SseAccumulator, StreamChunk};
 
 fn json_text_delta(text: &str) -> String {
     let payload = serde_json::json!({

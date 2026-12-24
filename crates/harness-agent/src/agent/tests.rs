@@ -15,8 +15,8 @@ use tokio::sync::mpsc;
 use crate::config::Config;
 use crate::goal::GoalOutcome;
 use crate::llm::{
-    ChatCompletionResponse, Choice, CompletionTokensDetails, FunctionCall, LlmClient, Message,
-    MessageContent, MessageRole, ToolCall, ToolDefinition, Usage,
+    ChatCompletionResponse, Choice, CompletionTokensDetails, FunctionCall, Message, MessageContent,
+    MessageRole, ToolCall, ToolDefinition, Usage,
 };
 use crate::model_limits::ContextWindowSource;
 
@@ -25,12 +25,12 @@ use super::compaction::{
 };
 use super::{Agent, AgentEvent, AgentHandle, ExecutionMode};
 
-struct MockLlmClient {
+struct MockProvider {
     responses: Mutex<VecDeque<Result<ChatCompletionResponse>>>,
     seen_requests: Mutex<Vec<Vec<Message>>>,
 }
 
-impl MockLlmClient {
+impl MockProvider {
     fn new(responses: Vec<Result<ChatCompletionResponse>>) -> Self {
         Self {
             responses: Mutex::new(responses.into()),
@@ -44,7 +44,7 @@ impl MockLlmClient {
 }
 
 #[async_trait]
-impl LlmClient for MockLlmClient {
+impl harness_providers::Provider for MockProvider {
     async fn chat_completion(
         &self,
         messages: &[Message],
@@ -55,7 +55,53 @@ impl LlmClient for MockLlmClient {
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or_else(|| Err(anyhow!("MockLlmClient ran out of scripted responses")))
+            .unwrap_or_else(|| Err(anyhow!("MockProvider ran out of scripted responses")))
+    }
+    async fn stream(
+        &self,
+        request: harness_providers::CanonicalRequest,
+        _cancel: harness_providers::CancelToken,
+    ) -> Result<harness_providers::ProviderStream, harness_providers::ProviderError> {
+        self.seen_requests
+            .lock()
+            .unwrap()
+            .push(request.messages.clone());
+        let response = self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err(anyhow!("MockProvider ran out of scripted responses")))
+            .map_err(|e| harness_providers::ProviderError::Request(e.to_string()))?;
+        let mut events: Vec<
+            Result<harness_providers::ProviderEvent, harness_providers::ProviderError>,
+        > = Vec::new();
+        if let Some(choice) = response.choices.first() {
+            let text = choice.message.text_lossy();
+            if !text.is_empty() {
+                events.push(Ok(harness_providers::ProviderEvent::TextDelta(
+                    text.into_owned(),
+                )));
+            }
+            if let Some(calls) = &choice.message.tool_calls {
+                for call in calls {
+                    events.push(Ok(harness_providers::ProviderEvent::ToolCallStart {
+                        id: call.id.clone(),
+                        name: call.function.name.clone(),
+                    }));
+                    events.push(Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(
+                        call.function.arguments.clone(),
+                    )));
+                }
+            }
+        }
+        if let Some(usage) = response.usage {
+            events.push(Ok(harness_providers::ProviderEvent::Usage(usage)));
+        }
+        events.push(Ok(harness_providers::ProviderEvent::Done(
+            harness_providers::StopReason::EndTurn,
+        )));
+        Ok(Box::pin(futures_util::stream::iter(events)))
     }
 }
 
@@ -201,7 +247,7 @@ async fn skill_tool_loads_advertised_skill_in_plan_mode() {
         true,
     );
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         skill_tool_response("call_skill", "docs", 300),
         text_response("Loaded the documentation skill.", 100),
     ]));
@@ -270,7 +316,7 @@ async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
     write_skill(&dir, "Docs", "Documentation", "Read the docs.", false);
     write_skill(&dir, "manual", "Manual only", "Manual body.", true);
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         skill_tool_response("call_disabled", "manual", 300),
         skill_tool_response("call_unknown", "missing", 300),
         skill_tool_response("call_case", "Docs", 300),
@@ -316,7 +362,7 @@ async fn skill_tool_rejects_disabled_unknown_and_non_exact_ids() {
 
 #[tokio::test]
 async fn mid_turn_proactive_compaction_resumes_work() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo step1", 1_200),
         text_response("Completed step 1 (echoed step1). Next: finish task.", 150),
         text_response("All done after compaction!", 300),
@@ -373,7 +419,7 @@ async fn mid_turn_proactive_compaction_resumes_work() {
 
 #[tokio::test]
 async fn stale_usage_after_model_switch_skips_proactive_compaction() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo small", 300),
         text_response("Done on the larger model.", 300),
         text_response("Second task done.", 300),
@@ -383,15 +429,15 @@ async fn stale_usage_after_model_switch_skips_proactive_compaction() {
     cfg.model = Some("llama-3-8b".to_string());
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
-    assert_eq!(agent.budgets().context_window, 8_192);
+    assert_eq!(agent.budgets().context_window, 128_000);
     let (tx, mut rx) = mpsc::unbounded_channel();
 
     run_turn(&mut agent, "Run echo and report", &tx).await;
     assert!(agent.context_tokens >= 300);
 
     // Switch to a model with a much larger window; the recorded usage predates it.
-    let outcome = agent.set_model("gpt-4.1".to_string());
-    assert_eq!(outcome.budgets.context_window, 1_047_576);
+    let outcome = agent.set_model("gpt-4.1-1m".to_string());
+    assert_eq!(outcome.budgets.context_window, 1_048_576);
     assert!(agent.context_tokens_stale);
 
     run_turn(&mut agent, "Second task", &tx).await;
@@ -411,7 +457,7 @@ async fn stale_usage_after_model_switch_skips_proactive_compaction() {
 
 #[tokio::test]
 async fn mid_turn_reactive_overflow_compacts_and_retries() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo hello", 500),
         Err(anyhow!(
             "API error (400 Bad Request): {{\"error\":{{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}}"
@@ -448,7 +494,7 @@ async fn mid_turn_reactive_overflow_compacts_and_retries() {
 
 #[tokio::test]
 async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo one", 200),
         bash_tool_response("call_2", "echo two", 300),
         bash_tool_response("call_3", "echo three", 400),
@@ -504,7 +550,7 @@ async fn reactive_overflow_falls_back_to_trim_when_summarizer_also_overflows() {
 
 #[tokio::test]
 async fn compaction_resets_context_tokens_but_preserves_cumulative_max_tokens_budget() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo a", 1_200),
         text_response("Summary after step 1.", 200),
         bash_tool_response("call_2", "echo b", 400),
@@ -542,7 +588,7 @@ async fn compaction_resets_context_tokens_but_preserves_cumulative_max_tokens_bu
 
 #[tokio::test]
 async fn goal_mode_mid_turn_compaction_preserves_objective_and_completes() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo progress", 1_500),
         text_response("Progress: ran echo progress. Next: mark complete.", 120),
         text_response(
@@ -617,7 +663,7 @@ async fn preflight_tool_output_tokens_trigger_compaction_before_next_llm_call() 
     // Round 0 response uses 800 tokens (below 1_000 compact threshold),
     // but the bash command prints ~1_600 chars (~400 tokens), pushing pre-flight
     // context_tokens above 1_000 so round 1 compacts BEFORE calling the LLM.
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "python3 -c 'print(\"x\" * 1600)'", 800),
         text_response("Summary of big output.", 120),
         text_response("Finished cleanly without overflowing!", 220),
@@ -673,7 +719,7 @@ async fn reasoning_tokens_do_not_trigger_false_compaction() {
         }),
     });
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         reasoning_tool_resp,
         text_response("Completed without false compaction!", 550),
     ]));
@@ -699,7 +745,7 @@ async fn reasoning_tokens_do_not_trigger_false_compaction() {
 
 #[tokio::test]
 async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_budgets() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo hi", 500),
         Err(anyhow!(
             "API error (400): BadRequestError: 'max_model_len' (8192 tokens) exceeded by prompt"
@@ -715,8 +761,8 @@ async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_bud
     };
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
-    // Initially assumes Qwen3 native 131k window
-    assert_eq!(agent.budgets().context_window, 131_072);
+    // No family table: unknown models start from the cloud fallback
+    assert_eq!(agent.budgets().context_window, 128_000);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "Test server KV cap learning", &tx).await;
@@ -734,7 +780,7 @@ async fn runtime_error_learns_smaller_server_context_window_and_recalibrates_bud
 
 #[test]
 fn switching_models_recomputes_budgets_and_flags_oversized_history() {
-    let client = Arc::new(MockLlmClient::new(Vec::new()));
+    let client = Arc::new(MockProvider::new(Vec::new()));
     let cfg = {
         let mut cfg = base_config();
         cfg.model = Some("gpt-4.1".to_string());
@@ -743,7 +789,8 @@ fn switching_models_recomputes_budgets_and_flags_oversized_history() {
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
-    assert_eq!(agent.budgets().context_window, 1_047_576);
+    // Unknown family: cloud fallback (server metadata overrides it when known)
+    assert_eq!(agent.budgets().context_window, 128_000);
     assert_eq!(agent.budgets().max_output_bytes, 32_768);
 
     // Simulate an active conversation with ~10,000 tokens in history
@@ -754,7 +801,7 @@ fn switching_models_recomputes_budgets_and_flags_oversized_history() {
     ]);
 
     // Switch down to an 8k model (compact threshold 6,553)
-    let outcome = agent.set_model("llama-3-8b".to_string());
+    let outcome = agent.set_model("llama-3-8b-8k".to_string());
     assert_eq!(outcome.budgets.context_window, 8_192);
     assert_eq!(outcome.budgets.compact_tokens, 6_553);
     assert_eq!(outcome.budgets.max_output_bytes, 4_915);
@@ -763,7 +810,7 @@ fn switching_models_recomputes_budgets_and_flags_oversized_history() {
 
 #[tokio::test]
 async fn unlimited_max_turns_respects_max_tokens_budget() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo one", 25_000),
         text_response("Still going, round three of many.", 25_000),
         text_response("Still going, round four of many.", 25_000),
@@ -791,7 +838,7 @@ async fn unlimited_max_turns_respects_max_tokens_budget() {
 
 #[tokio::test]
 async fn goal_turns_use_raised_default_limit() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo one", 100),
         text_response("Done!\n<GOAL_COMPLETE>finished goal</GOAL_COMPLETE>", 100),
     ]));
@@ -810,7 +857,7 @@ async fn goal_turns_use_raised_default_limit() {
 
 #[tokio::test]
 async fn goal_stops_after_consecutive_idle_rounds() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         text_response("Thinking about it.", 100),
         text_response("Still thinking.", 100),
         text_response("More thinking.", 100),
@@ -836,7 +883,7 @@ async fn goal_stops_after_consecutive_idle_rounds() {
 
 #[tokio::test]
 async fn unlimited_goal_loops_until_complete() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo work", 150),
         text_response(
             "Done!\n<GOAL_COMPLETE>finished unlimited goal</GOAL_COMPLETE>",
@@ -858,7 +905,7 @@ async fn unlimited_goal_loops_until_complete() {
 
 #[test]
 fn load_messages_drops_orphaned_tool_results() {
-    let client = Arc::new(MockLlmClient::new(vec![]));
+    let client = Arc::new(MockProvider::new(vec![]));
     let mut cfg = test_config();
     cfg.compact_tokens = None;
     let mode = ExecutionMode::Auto;
@@ -903,7 +950,7 @@ fn load_messages_drops_orphaned_tool_results() {
 
 #[test]
 fn load_messages_recovers_last_summary_from_checkpoint() {
-    let client = Arc::new(MockLlmClient::new(vec![]));
+    let client = Arc::new(MockProvider::new(vec![]));
     let cfg = test_config();
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
@@ -924,7 +971,7 @@ fn load_messages_recovers_last_summary_from_checkpoint() {
 
 #[tokio::test]
 async fn aged_tool_output_offload_skips_llm_summarization() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo hello", 200),
         text_response("Completed without summarization!", 300),
     ]));
@@ -1014,7 +1061,7 @@ async fn aged_tool_output_offload_skips_llm_summarization() {
 
 #[tokio::test]
 async fn rolling_summary_survives_repeated_compactions() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         Err(anyhow!(
             "API error (400 Bad Request): {{\"error\":{{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}}"
         )),
@@ -1170,7 +1217,7 @@ for line in sys.stdin:
     let manager = std::sync::Arc::new(McpManager::from_configs(vec![cfg_server]).await);
     assert_eq!(manager.tool_definitions().await.len(), 1);
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         mcp_tool_response("call_mcp_1", "mcp_fake_echo", 300),
         text_response("Echo done.", 200),
     ]));
@@ -1239,7 +1286,7 @@ async fn tool_search_discovers_mcp_schema_without_eager_definitions(
         read_only: false,
     };
     let manager = std::sync::Arc::new(McpManager::from_configs(vec![cfg_server]).await);
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tool_response(
             "search_call",
             "tool_search",
@@ -1354,7 +1401,7 @@ for line in sys.stdin:
 
     // 1. Plan Mode: read_only MCP server succeeds (and truncates output safely on UTF-8 boundary),
     //    non-read_only MCP server is blocked and emits ToolBlockedInPlanMode.
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         mcp_tool_response("call_ro", "mcp_ro_big", 200),
         mcp_tool_response("call_rw", "mcp_rw_big", 220),
         text_response("Plan ready.", 240),
@@ -1386,7 +1433,7 @@ for line in sys.stdin:
 
     // 2. Auto Mode with `requires_approval: true`: still requests explicit user approval.
     agent.set_execution_mode(ExecutionMode::Auto);
-    let client2 = Arc::new(MockLlmClient::new(vec![
+    let client2 = Arc::new(MockProvider::new(vec![
         mcp_tool_response("call_rw_auto", "mcp_rw_big", 200),
         text_response("Declined handled.", 220),
     ]));
@@ -1425,7 +1472,7 @@ async fn yolo_mode_executes_high_risk_command_without_approval() {
     ));
     std::fs::create_dir_all(dir.join("scratch")).unwrap();
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "rm -rf ./scratch", 100),
         text_response("Done.", 120),
     ]));
@@ -1451,7 +1498,7 @@ async fn yolo_mode_executes_high_risk_command_without_approval() {
 
 #[tokio::test]
 async fn auto_mode_prompts_for_outside_workspace_destructive_command() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "rm -rf /tmp/harness_yolo_outside_test", 100),
         text_response("Declined handled.", 120),
     ]));
@@ -1490,7 +1537,7 @@ async fn auto_mode_runs_workspace_destructive_command_without_approval() {
     ));
     std::fs::create_dir_all(dir.join("build")).unwrap();
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "rm -rf ./build", 100),
         text_response("Done.", 120),
     ]));
@@ -1516,7 +1563,7 @@ async fn auto_mode_runs_workspace_destructive_command_without_approval() {
 
 #[tokio::test]
 async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         Err(anyhow!(
             "API error (400 Bad Request): {{\"error\":{{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}}}"
         )),
@@ -1577,7 +1624,7 @@ async fn summary_request_reuses_conversation_prefix_for_prompt_cache() {
 
 #[tokio::test]
 async fn context_breakdown_buckets_system_tools_and_messages() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_1", "echo hi", 300),
         text_response("Done.", 300),
     ]));
@@ -1614,7 +1661,7 @@ async fn context_breakdown_buckets_system_tools_and_messages() {
 fn inject_user_context_appends_user_message_and_refreshes_snapshot() {
     let cfg = base_config();
     let mut agent = Agent::new(
-        Arc::new(MockLlmClient::new(vec![])),
+        Arc::new(MockProvider::new(vec![])),
         &cfg,
         ExecutionMode::Auto,
     );
@@ -1664,7 +1711,7 @@ fn token_estimates_stay_within_calibrated_error_bands() {
 
 #[tokio::test]
 async fn bad_request_400_drops_poisoned_tail_and_recovers() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         Err(anyhow!(
             "API error (400 Bad Request): INVALID_ARGUMENT: Request contains an invalid argument."
         )),
@@ -1723,7 +1770,7 @@ async fn deep_tool_json_in_restored_history_is_reframed_on_next_turn() {
         }
         s
     };
-    let client = Arc::new(MockLlmClient::new(vec![text_response(
+    let client = Arc::new(MockProvider::new(vec![text_response(
         "ok with reframed history",
         100,
     )]));
@@ -1808,7 +1855,7 @@ fn tasks_tool_response(
 async fn tasks_tool_works_in_confirm_and_plan_modes_without_approval_and_persists_to_store() {
     let store_dir = skill_test_dir("tasks_confirm_plan");
     let store = crate::tasks::TaskStore::in_dir(store_dir.clone());
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tasks_tool_response(
             "c1",
             serde_json::json!({ "action": "plan", "steps": ["Inspect", "Verify"] }),
@@ -1848,7 +1895,7 @@ async fn tasks_tool_works_in_confirm_and_plan_modes_without_approval_and_persist
 
     // Now switch to Confirm mode and complete step 2 without triggering RequestApproval.
     // switched to Confirm
-    let confirm_client = Arc::new(MockLlmClient::new(vec![
+    let confirm_client = Arc::new(MockProvider::new(vec![
         tasks_tool_response("c4", serde_json::json!({ "action": "done", "id": 2 }), 120),
         text_response("All done.", 140),
     ]));
@@ -1869,7 +1916,7 @@ async fn tasks_tool_works_in_confirm_and_plan_modes_without_approval_and_persist
 async fn tasks_tool_picks_up_external_disk_edits_between_turns() {
     let store_dir = skill_test_dir("tasks_external_edit");
     let store = crate::tasks::TaskStore::in_dir(store_dir.clone());
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tasks_tool_response(
             "c1",
             serde_json::json!({ "action": "plan", "steps": ["One", "Two"] }),
@@ -1908,7 +1955,7 @@ async fn tasks_tool_picks_up_external_disk_edits_between_turns() {
 
 #[tokio::test]
 async fn tasks_only_turns_still_hit_idle_goal_rounds() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tasks_tool_response(
             "c1",
             serde_json::json!({ "action": "plan", "steps": ["Step 1"] }),
@@ -1943,7 +1990,7 @@ async fn tasks_only_turns_still_hit_idle_goal_rounds() {
 
 #[tokio::test]
 async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pairing() {
-    let client = Arc::new(MockLlmClient::new(vec![text_response(
+    let client = Arc::new(MockProvider::new(vec![text_response(
         "Summary: task 1 done, task 2 active.",
         80,
     )]));
@@ -2038,7 +2085,7 @@ async fn compaction_collapses_superseded_tasks_with_valid_json_and_preserves_pai
 async fn compaction_cooldown_prevents_loop_on_4k_window_and_context_pressure_hint_fires() {
     // Summarizer fails so fallback trim runs, leaving context still above compact_tokens on a 4096 window;
     // cooldown must suppress back-to-back proactive compaction on round 2.
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tasks_tool_response(
             "t1",
             serde_json::json!({ "action": "plan", "steps": ["Finish work"] }),
@@ -2088,7 +2135,7 @@ async fn compaction_cooldown_prevents_loop_on_4k_window_and_context_pressure_hin
 async fn opt_out_disables_tasks_tool_prompts_and_disk_writes_and_preserves_mcp_on_toggle() {
     let store_dir = skill_test_dir("tasks_opt_out");
     let store = crate::tasks::TaskStore::in_dir(store_dir.clone());
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tasks_tool_response(
             "t1",
             serde_json::json!({ "action": "plan", "steps": ["Should fail"] }),
@@ -2145,7 +2192,7 @@ async fn opt_out_disables_tasks_tool_prompts_and_disk_writes_and_preserves_mcp_o
 
 #[tokio::test]
 async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
-    let client = Arc::new(MockLlmClient::new(vec![text_response("Recovered.", 100)]));
+    let client = Arc::new(MockProvider::new(vec![text_response("Recovered.", 100)]));
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
     let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
@@ -2206,7 +2253,7 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
 fn tool_inventory_matches_tool_definitions_and_prompt_when_enabled() {
     let cfg = Config::default();
     let agent = Agent::new(
-        Arc::new(MockLlmClient::new(Vec::new())),
+        Arc::new(MockProvider::new(Vec::new())),
         &cfg,
         ExecutionMode::Auto,
     );
@@ -2249,7 +2296,7 @@ async fn run_turn_with_images_hydrates_attachments_and_compaction_strips_images(
         .ingest_bytes(&make_test_png_bytes(64, 64), "screen.png")
         .unwrap_or_else(|e| panic!("ingest: {e}"));
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         text_response("I see a dark solid square.", 200),
         text_response("Summary: user shared screen.png.", 80),
     ]));
@@ -2310,7 +2357,7 @@ async fn python_attach_image_batches_image_into_trailing_user_message() {
     let store = crate::image::AttachmentStore::in_dir(dir.join("attachments"));
 
     let py_code = format!("print(h.attach_image({:?}))", img_path.to_string_lossy());
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tool_response(
             "call_py_img",
             "execute_code",
@@ -2351,7 +2398,7 @@ async fn vision_unsupported_error_strips_images_and_surfaces_actionable_message(
         .ingest_bytes(&make_test_png_bytes(16, 16), "shot.png")
         .unwrap_or_else(|e| panic!("ingest: {e}"));
 
-    let client = Arc::new(MockLlmClient::new(vec![Err(anyhow!(
+    let client = Arc::new(MockProvider::new(vec![Err(anyhow!(
         "API error (400 Bad Request): This model does not support image inputs"
     ))]));
     let mut cfg = test_config();
@@ -2382,7 +2429,7 @@ async fn usage_anchor_survives_turn_start_repair_and_falls_back_when_usage_omitt
         }],
         usage: None,
     });
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         text_response("First reply.", 9_000),
         no_usage_resp,
     ]));
@@ -2408,7 +2455,7 @@ async fn usage_anchor_survives_turn_start_repair_and_falls_back_when_usage_omitt
 
 #[tokio::test]
 async fn inline_tool_output_offloads_oversized_result_at_return_time() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_big", "python3 -c 'print(\"A\" * 12000)'", 200),
         text_response("Inspected offloaded summary.", 300),
     ]));
@@ -2440,7 +2487,7 @@ async fn inline_tool_output_offloads_oversized_result_at_return_time() {
 
 #[tokio::test]
 async fn boundary_observation_masking_skips_llm_summarization() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         bash_tool_response("call_recent", "echo ok", 200),
         text_response("Completed after boundary masking.", 300),
     ]));
@@ -2499,7 +2546,7 @@ async fn boundary_observation_masking_skips_llm_summarization() {
 
 #[tokio::test]
 async fn ephemeral_progress_nudge_rides_outbound_request_without_mutating_messages() {
-    let client = Arc::new(MockLlmClient::new(vec![text_response("Update sent.", 100)]));
+    let client = Arc::new(MockProvider::new(vec![text_response("Update sent.", 100)]));
     let mut cfg = test_config();
     cfg.compact_tokens = Some(100_000);
     let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
@@ -2537,7 +2584,7 @@ print('CODE_OK=' + str(r.ok))\n\
 ack = h.tasks.plan(['One', 'Two'])\n\
 print('TASK_ACK=' + ack.splitlines()[0])\n";
 
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tool_response(
             "call_ipc_1",
             "execute_code",
@@ -2633,7 +2680,7 @@ hits = h.mcp.search('echo')\n\
 desc = h.mcp.describe('mcp_fake_echo')\n\
 res = h.mcp.call('mcp_fake_echo', text='world')\n\
 print('HITS=' + str(len(hits)) + ' SCHEMA=' + str('properties' in desc.get('input_schema', {})) + ' TEXT=' + res.get('text', ''))\n";
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tool_response(
             "call_mcp_ipc",
             "execute_code",
@@ -2678,7 +2725,7 @@ print('HITS=' + str(len(hits)) + ' SCHEMA=' + str('properties' in desc.get('inpu
 
     cfg.eager_mcp = true;
     let eager_agent = Agent::new(
-        Arc::new(MockLlmClient::new(Vec::new())),
+        Arc::new(MockProvider::new(Vec::new())),
         &cfg,
         ExecutionMode::Auto,
     )
@@ -2695,7 +2742,7 @@ print('HITS=' + str(len(hits)) + ' SCHEMA=' + str('properties' in desc.get('inpu
 
 #[tokio::test]
 async fn plan_mode_keeps_system_prompt_prefix_immutable() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         text_response("Plan ready.", 120),
         text_response("Executed.", 200),
     ]));
@@ -2728,7 +2775,7 @@ async fn consolidate_tools_folds_tasks_and_skill_schemas_from_tools_list() {
     let mut cfg = test_config();
     cfg.consolidate_tools = true;
     let agent = Agent::new(
-        Arc::new(MockLlmClient::new(Vec::new())),
+        Arc::new(MockProvider::new(Vec::new())),
         &cfg,
         ExecutionMode::Auto,
     );
@@ -2739,7 +2786,7 @@ async fn consolidate_tools_folds_tasks_and_skill_schemas_from_tools_list() {
 
 #[tokio::test]
 async fn cooperative_cancellation_closes_in_flight_tool_calls_without_dangling() {
-    let client = Arc::new(MockLlmClient::new(vec![
+    let client = Arc::new(MockProvider::new(vec![
         tool_response(
             "call_cancel_1",
             "bash",
@@ -2798,7 +2845,7 @@ async fn cooperative_cancellation_closes_in_flight_tool_calls_without_dangling()
 
 #[test]
 fn restored_session_projection_matches_legacy_session() {
-    let client = Arc::new(MockLlmClient::new(vec![]));
+    let client = Arc::new(MockProvider::new(vec![]));
     let mut agent = Agent::new(client, &test_config(), ExecutionMode::Auto);
     let messages = vec![
         Message::system("sys"),
@@ -2832,7 +2879,7 @@ fn restored_session_projection_matches_legacy_session() {
 
 #[test]
 fn event_projection_matches_current_history_for_turns_and_compaction() {
-    let client = Arc::new(MockLlmClient::new(vec![]));
+    let client = Arc::new(MockProvider::new(vec![]));
     let mut agent = Agent::new(client, &test_config(), ExecutionMode::Auto);
     let image = crate::image::ImageAttachment {
         id: "0123456789abcdef".to_string(),

@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::debug_log;
-use harness_providers::ReasoningEffort;
+use crate::ReasoningEffort;
 
-use super::sse::SseAccumulator;
-use super::types::{
+use crate::sse::SseAccumulator;
+use crate::Provider;
+use crate::{
     ChatCompletionRequest, ChatCompletionResponse, ContentPart, Message, MessageContent,
     ModelEntry, ModelsResponse, StreamChunk, StreamOptions, ToolDefinition,
 };
-use harness_providers::Provider;
 
 const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_READ_TIMEOUT_SECS: u64 = 120;
@@ -161,43 +161,39 @@ impl OpenAiClient {
 
     pub async fn provider_stream(
         &self,
-        request: harness_providers::CanonicalRequest,
-    ) -> Result<harness_providers::ProviderStream, harness_providers::ProviderError> {
+        request: crate::CanonicalRequest,
+    ) -> Result<crate::ProviderStream, crate::ProviderError> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let messages = request.messages.clone();
         let tools = request.tools.clone();
         let response = self
             .chat_completion_stream(&messages, &tools, tx)
             .await
-            .map_err(|error| harness_providers::ProviderError::Request(error.to_string()))?;
+            .map_err(|error| crate::ProviderError::Request(error.to_string()))?;
         let mut events = Vec::new();
         while let Some(chunk) = rx.recv().await {
             events.push(Ok(match chunk {
-                StreamChunk::TextDelta(text) => harness_providers::ProviderEvent::TextDelta(text),
-                StreamChunk::ReasoningDelta(text) => {
-                    harness_providers::ProviderEvent::ReasoningDelta(text)
-                }
+                StreamChunk::TextDelta(text) => crate::ProviderEvent::TextDelta(text),
+                StreamChunk::ReasoningDelta(text) => crate::ProviderEvent::ReasoningDelta(text),
             }));
         }
         if let Some(choice) = response.choices.first() {
             if let Some(calls) = &choice.message.tool_calls {
                 for call in calls {
-                    events.push(Ok(harness_providers::ProviderEvent::ToolCallStart {
+                    events.push(Ok(crate::ProviderEvent::ToolCallStart {
                         id: call.id.clone(),
                         name: call.function.name.clone(),
                     }));
-                    events.push(Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(
+                    events.push(Ok(crate::ProviderEvent::ToolCallArgsDelta(
                         call.function.arguments.clone(),
                     )));
                 }
             }
         }
         if let Some(usage) = response.usage {
-            events.push(Ok(harness_providers::ProviderEvent::Usage(usage)));
+            events.push(Ok(crate::ProviderEvent::Usage(usage)));
         }
-        events.push(Ok(harness_providers::ProviderEvent::Done(
-            harness_providers::StopReason::EndTurn,
-        )));
+        events.push(Ok(crate::ProviderEvent::Done(crate::StopReason::EndTurn)));
         Ok(Box::pin(futures_util::stream::iter(events)))
     }
 
@@ -214,7 +210,7 @@ impl OpenAiClient {
 }
 
 #[async_trait]
-impl harness_providers::Provider for OpenAiClient {
+impl crate::Provider for OpenAiClient {
     fn model_name(&self) -> Option<String> {
         Some(self.current_model())
     }
@@ -274,7 +270,7 @@ impl harness_providers::Provider for OpenAiClient {
         tools: &[ToolDefinition],
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
-        let prepared = super::sanitize::prepare_outbound_messages(messages);
+        let prepared = crate::sanitize::prepare_outbound_messages(messages);
         let payload = ChatCompletionRequest {
             model: self.current_model(),
             messages: &prepared,
@@ -328,9 +324,9 @@ impl harness_providers::Provider for OpenAiClient {
 
     async fn stream(
         &self,
-        request: harness_providers::CanonicalRequest,
-        _cancel: harness_providers::CancelToken,
-    ) -> Result<harness_providers::ProviderStream, harness_providers::ProviderError> {
+        request: crate::CanonicalRequest,
+        _cancel: crate::CancelToken,
+    ) -> Result<crate::ProviderStream, crate::ProviderError> {
         self.provider_stream(request).await
     }
 
@@ -341,7 +337,7 @@ impl harness_providers::Provider for OpenAiClient {
         chunks: mpsc::UnboundedSender<StreamChunk>,
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
-        let prepared = super::sanitize::prepare_outbound_messages(messages);
+        let prepared = crate::sanitize::prepare_outbound_messages(messages);
         let payload = ChatCompletionRequest {
             model: self.current_model(),
             messages: &prepared,
@@ -470,7 +466,7 @@ impl harness_providers::Provider for OpenAiClient {
     }
 }
 
-pub(crate) fn redact_request_json_for_debug(payload: &ChatCompletionRequest<'_>) -> String {
+pub fn redact_request_json_for_debug(payload: &ChatCompletionRequest<'_>) -> String {
     if !payload.messages.iter().any(Message::has_images) {
         return serde_json::to_string_pretty(payload).unwrap_or_default();
     }

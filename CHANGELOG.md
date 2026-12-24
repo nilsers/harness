@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Remove history repair from Phase 1: delete `agent/pairing.rs` (`repair_tool_pairing`); `load_messages` now drops orphaned tool results instead of synthesizing responses for dangling calls, and `rebuild_system_prompt` no longer rewrites typed history. Deep-JSON reframing stays request-side in `llm/sanitize.rs` [#db30555] (`agent::tests::load_messages_drops_orphaned_tool_results`, `llm::sanitize` tests, `./scripts/check.sh`)
 
+## [Unreleased]
+
+### Changed
+
+- Phase 2: move the OpenAI-compatible client, SSE accumulator, and request sanitizer into `harness-providers`; `harness-agent::llm` is now a re-export shim. The turn loop always drives `Provider::stream()` (no `chat_completion` branch), `LlmClient` is deleted, and both mocks are `MockProvider`. Drop the hand-maintained context-window family table (server metadata and explicit size tags only) and the 180-day table staleness gates; add a `StubProvider` proving a second adapter needs no agent change [#TBD] (`cargo test --workspace`, `cargo clippy --all-targets -- -D warnings`)
+
 ## [3.0.1] – 2026-12-24
 
 ### Fixed

@@ -1,9 +1,6 @@
 use std::fmt;
 
 /// Last date the model context-window table was re-checked against provider
-/// documentation. See `docs/model-tables.md` for the refresh procedure.
-pub const CONTEXT_TABLE_LAST_REVIEWED: &str = "2026-12-21";
-
 pub const DEFAULT_CLOUD_CONTEXT_WINDOW: u64 = 128_000;
 pub const DEFAULT_MLX_CONTEXT_WINDOW: u64 = 32_768;
 pub const MIN_CONTEXT_WINDOW: u64 = 1_024;
@@ -179,7 +176,11 @@ pub fn fallback_msg_max_bytes(context_window: u64) -> usize {
     scaled.clamp(1_024, 16_000) as usize
 }
 
-/// Look up a well-known model's context window by normalized name or explicit suffix tag.
+/// Derive a context window from an explicit size tag in the model id
+/// (e.g. `moonshot-v1-128k`, `qwen2.5-coder:32k`). Family name tables were
+/// removed in Phase 2: server metadata (`/v1/models`) outranks them in
+/// `resolve_model_budgets`, and local servers that report no limits fall
+/// back to the generic MLX/cloud defaults.
 pub fn lookup_known_context_window(raw_model: &str) -> Option<u64> {
     let trimmed = raw_model.trim();
     if trimmed.is_empty() {
@@ -187,151 +188,7 @@ pub fn lookup_known_context_window(raw_model: &str) -> Option<u64> {
     }
     let lower = trimmed.to_ascii_lowercase();
     let base = lower.rsplit('/').next().unwrap_or(&lower);
-    // Strip Ollama-style `:tag` when matching family prefixes, while still checking full string for explicit context tags.
-    let family = base.split(':').next().unwrap_or(base);
-
-    if let Some(explicit_tag) = parse_explicit_size_tag(base) {
-        return Some(explicit_tag);
-    }
-
-    // OpenAI families
-    if family.starts_with("gpt-4.1") {
-        return Some(1_047_576);
-    }
-    if family.starts_with("gpt-5") {
-        return Some(400_000);
-    }
-    if family.starts_with("o1")
-        || family.starts_with("o3")
-        || family.starts_with("o4")
-        || family.starts_with("codex-mini")
-    {
-        return Some(200_000);
-    }
-    if family.starts_with("gpt-4o")
-        || family.starts_with("chatgpt-4o")
-        || family.starts_with("gpt-4-turbo")
-        || family.starts_with("gpt-4-1106")
-        || family.starts_with("gpt-4-0125")
-    {
-        return Some(128_000);
-    }
-    if family.starts_with("gpt-4-32k") {
-        return Some(32_768);
-    }
-    if family == "gpt-4" || family.starts_with("gpt-4-0613") || family.starts_with("gpt-4-0314") {
-        return Some(8_192);
-    }
-    if family.starts_with("gpt-3.5-turbo") {
-        return Some(16_385);
-    }
-
-    // Anthropic Claude families (via OpenAI-compatible proxies / OpenRouter / LiteLLM)
-    if family.starts_with("claude-") {
-        return Some(200_000);
-    }
-
-    // Google Gemini families
-    if family.starts_with("gemini-1.5")
-        || family.starts_with("gemini-2")
-        || family.starts_with("gemini-3")
-        || family.starts_with("gemini-4")
-        || family.starts_with("gemini-exp")
-        || family.starts_with("gemini-pro-1.5")
-    {
-        return Some(1_048_576);
-    }
-
-    // Qwen families
-    if family.starts_with("qwen3-coder") {
-        return Some(262_144);
-    }
-    if family.starts_with("qwen3") || family.starts_with("qwen2.5") || family.starts_with("qwq") {
-        return Some(131_072);
-    }
-    if family.starts_with("qwen2") {
-        return Some(32_768);
-    }
-
-    // DeepSeek families
-    if family.starts_with("deepseek-coder-v2")
-        || family.starts_with("deepseek-v3")
-        || family.starts_with("deepseek-r1")
-        || family.starts_with("deepseek-chat")
-        || family.starts_with("deepseek-reasoner")
-    {
-        return Some(128_000);
-    }
-    if family.starts_with("deepseek-coder") {
-        return Some(16_384);
-    }
-
-    // Meta Llama families
-    if family.starts_with("llama-4") || family.starts_with("llama4") {
-        return Some(1_048_576);
-    }
-    if family.starts_with("llama-3.1")
-        || family.starts_with("llama-3.2")
-        || family.starts_with("llama-3.3")
-        || family.starts_with("llama3.1")
-        || family.starts_with("llama3.2")
-        || family.starts_with("llama3.3")
-    {
-        return Some(131_072);
-    }
-    if family.starts_with("llama-3") || family.starts_with("llama3") {
-        return Some(8_192);
-    }
-    if family.starts_with("codellama") {
-        return Some(16_384);
-    }
-    if family.starts_with("llama-2") || family.starts_with("llama2") {
-        return Some(4_096);
-    }
-
-    // Mistral families
-    if family.starts_with("codestral")
-        || family.starts_with("devstral")
-        || family.starts_with("mistral-large")
-        || family.starts_with("mistral-medium")
-        || family.starts_with("mistral-small")
-        || family.starts_with("ministral")
-        || family.starts_with("pixtral")
-    {
-        return Some(128_000);
-    }
-    if family.starts_with("mixtral-8x22b") {
-        return Some(65_536);
-    }
-    if family.starts_with("mistral-7b") || family.starts_with("mixtral-8x7b") {
-        return Some(32_768);
-    }
-
-    // Gemma / Phi / GLM / Kimi / Grok
-    if family.starts_with("gemma-3") || family.starts_with("gemma3") {
-        return Some(131_072);
-    }
-    if family.starts_with("gemma-2") || family.starts_with("gemma2") {
-        return Some(8_192);
-    }
-    if family.starts_with("phi-4") || family.starts_with("phi4") {
-        return Some(16_384);
-    }
-    if family.starts_with("glm-4") || family.starts_with("glm-5") {
-        return Some(128_000);
-    }
-    if family.starts_with("kimi-k2.5") {
-        return Some(262_144);
-    }
-    if family.starts_with("kimi-k2") {
-        return Some(131_072);
-    }
-    if family.starts_with("grok-2") || family.starts_with("grok-3") || family.starts_with("grok-4")
-    {
-        return Some(131_072);
-    }
-
-    None
+    parse_explicit_size_tag(base)
 }
 
 /// Detect explicit context-window suffixes in model IDs such as
@@ -516,26 +373,8 @@ mod tests {
     }
 
     #[test]
-    fn resolves_known_model_families_and_explicit_tags() {
-        assert_eq!(lookup_known_context_window("gpt-4o"), Some(128_000));
-        assert_eq!(
-            lookup_known_context_window("gpt-4o-mini-2024-07-18"),
-            Some(128_000)
-        );
-        assert_eq!(lookup_known_context_window("gpt-4.1-mini"), Some(1_047_576));
-        assert_eq!(lookup_known_context_window("o3-mini"), Some(200_000));
-        assert_eq!(
-            lookup_known_context_window("anthropic/claude-sonnet-4-20250514"),
-            Some(200_000)
-        );
-        assert_eq!(
-            lookup_known_context_window("gemini-2.5-pro"),
-            Some(1_048_576)
-        );
-        assert_eq!(
-            lookup_known_context_window("mlx-community/Qwen2.5-Coder-32B-Instruct-4bit"),
-            Some(131_072)
-        );
+    fn resolves_explicit_size_tags_only() {
+        assert_eq!(lookup_known_context_window("gpt-4o"), None);
         assert_eq!(
             lookup_known_context_window("qwen2.5-14b-instruct-1m"),
             Some(1_048_576)
@@ -545,14 +384,7 @@ mod tests {
             lookup_known_context_window("qwen2.5-coder:16k"),
             Some(16_384)
         );
-        assert_eq!(
-            lookup_known_context_window("llama-3-8b-instruct"),
-            Some(8_192)
-        );
-        assert_eq!(
-            lookup_known_context_window("custom-local-finetune-7b"),
-            None
-        );
+        assert_eq!(lookup_known_context_window("llama-3-8b-instruct"), None);
     }
 
     #[test]
@@ -570,8 +402,8 @@ mod tests {
         assert_eq!(cloud_unknown.compact_tokens, 102_400);
         assert_eq!(cloud_unknown.max_output_bytes, 32_768);
 
-        // Small 8k model clamps tool output to ~4.9 KiB
-        let small = resolve_default_budgets("llama-3-8b", true);
+        // Explicit size tag wins over the generic MLX fallback
+        let small = resolve_default_budgets("llama-3-8b-8k", true);
         assert_eq!(small.context_window, 8_192);
         assert_eq!(small.compact_tokens, 6_553);
         assert_eq!(small.max_output_bytes, 4_915);
@@ -648,42 +480,6 @@ mod tests {
         assert_eq!(
             parse_context_limit_from_error("API error (400): context_length_exceeded"),
             None
-        );
-    }
-}
-
-#[cfg(test)]
-mod refresh_tests {
-    use super::*;
-
-    fn julian_day(y: i64, m: u32, d: u32) -> i64 {
-        let a = (14 - m as i64) / 12;
-        let y2 = y + 4800 - a;
-        let m2 = m as i64 + 12 * a - 3;
-        d as i64 + (153 * m2 + 2) / 5 + 365 * y2 + y2 / 4 - y2 / 100 + y2 / 400 - 32045
-    }
-
-    #[test]
-    fn context_table_has_recent_review_date() {
-        let (y, m, d): (i64, u32, u32) = CONTEXT_TABLE_LAST_REVIEWED
-            .split_once('-')
-            .and_then(|(yy, rest)| {
-                let (mm, dd) = rest.split_once('-')?;
-                Some((yy.parse().ok()?, mm.parse().ok()?, dd.parse().ok()?))
-            })
-            .unwrap_or_else(|| {
-                panic!(
-                    "CONTEXT_TABLE_LAST_REVIEWED must be YYYY-MM-DD, got {CONTEXT_TABLE_LAST_REVIEWED}"
-                )
-            });
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|dur| dur.as_secs() / 86_400)
-            .unwrap_or(0) as i64;
-        let age = julian_day(1970, 1, 1) + now - julian_day(y, m, d);
-        assert!(
-            age <= 180,
-            "context table is {age} days old (last reviewed {CONTEXT_TABLE_LAST_REVIEWED}); refresh per docs/model-tables.md"
         );
     }
 }

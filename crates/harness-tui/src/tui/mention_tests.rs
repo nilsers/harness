@@ -17,7 +17,7 @@ fn harness() -> (
     tokio::sync::mpsc::UnboundedSender<harness_agent::agent::AgentEvent>,
 ) {
     use harness_agent::agent::{Agent, AgentHandle, ExecutionMode};
-    let client = Arc::new(super::test_support::MockLlmClient);
+    let client = Arc::new(super::test_support::MockProvider);
     let cfg = Config {
         no_stream: true,
         ..Config::default()

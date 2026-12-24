@@ -6,15 +6,14 @@ use tokio::sync::mpsc;
 use crate::debug_log;
 use crate::goal::build_post_compaction_prompt_with_tasks;
 use crate::image::{estimate_image_tokens, parse_attachment_uri_with_dims, ImageAttachment};
-use crate::llm::{
-    ContentPart, ImageDetail, LlmClient, Message, MessageContent, MessageRole, ToolDefinition,
-};
+use crate::llm::{ContentPart, ImageDetail, Message, MessageContent, MessageRole, ToolDefinition};
 use crate::model_limits::{
     fallback_msg_max_bytes, fallback_trim_target_tokens, shrink_tool_max_bytes,
     summary_input_target_tokens,
 };
 use crate::tasks::task_context_budget_bytes;
 use crate::tool::{next_spill_log_path, MAX_SPILL_BYTES, TASKS_TOOL_NAME};
+use harness_providers::Provider;
 
 use super::{Agent, AgentEvent};
 
@@ -728,7 +727,7 @@ fn build_mid_turn_resume_prompt(user_input: &str, summary: &str) -> String {
     )
 }
 
-impl<C: LlmClient> Agent<C> {
+impl<C: Provider> Agent<C> {
     pub(super) fn needs_compaction_with(&self, policy: CompactionPolicy) -> bool {
         if self.context_tokens_stale {
             return false;

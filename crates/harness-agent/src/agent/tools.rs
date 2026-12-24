@@ -8,7 +8,7 @@ use crate::crypto::base64_decode;
 use crate::debug_log;
 use crate::hooks::HookEvent;
 use crate::image::{ImageAttachment, MAX_IMAGES_PER_TURN};
-use crate::llm::{LlmClient, Message};
+use crate::llm::Message;
 use crate::mcp::types::ElicitExchange;
 use crate::tool::{
     execute_bash_with_options, floor_char_boundary, jobs, next_spill_log_path,
@@ -16,10 +16,11 @@ use crate::tool::{
     ToolKind, ToolOutput, ToolRoute, DEFAULT_INLINE_TOOL_OUTPUT_BYTES, MAX_SPILL_BYTES,
     MAX_TIMEOUT_SECS,
 };
+use harness_providers::Provider;
 
 use super::{Agent, AgentEvent};
 
-pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
+pub(super) async fn execute_mcp_tool_call<C: Provider>(
     agent: &mut Agent<C>,
     route: &ToolRoute,
     args_json: &str,
@@ -215,7 +216,7 @@ pub(super) async fn execute_mcp_tool_call<C: LlmClient>(
     }
 }
 
-pub(super) async fn execute_builtin_tool_call<C: LlmClient>(
+pub(super) async fn execute_builtin_tool_call<C: Provider>(
     agent: &mut Agent<C>,
     kind: ToolKind,
     payload: &str,
@@ -545,7 +546,7 @@ fn spawn_elicitation_forwarder(
     });
 }
 
-pub(super) async fn execute_tool_call<C: LlmClient>(
+pub(super) async fn execute_tool_call<C: Provider>(
     agent: &mut Agent<C>,
     route: ToolRoute,
     payload: &str,
@@ -562,7 +563,7 @@ pub(super) async fn execute_tool_call<C: LlmClient>(
     }
 }
 
-pub(super) fn notify_finished_jobs<C: LlmClient>(
+pub(super) fn notify_finished_jobs<C: Provider>(
     agent: &mut Agent<C>,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) {
@@ -641,7 +642,7 @@ pub(super) fn offload_inline_tool_output(
     )
 }
 
-pub(super) fn push_tool_message<C: LlmClient>(
+pub(super) fn push_tool_message<C: Provider>(
     agent: &mut Agent<C>,
     call_id: impl Into<String>,
     content: impl Into<String>,

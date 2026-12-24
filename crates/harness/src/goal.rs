@@ -10,10 +10,10 @@ use harness_agent::agent::{Agent, AgentEvent, AgentHandle, ApprovalDecision};
 use harness_agent::goal::GoalOutcome;
 use harness_agent::herdr::{format_approval_message, HerdrReporter, HerdrSnapshot, HerdrState};
 use harness_agent::image::ImageAttachment;
-use harness_agent::llm::LlmClient;
 use harness_agent::osc::{BlockedKind, Osc7501Reporter, OscStatus};
 use harness_agent::session::{build_session_title_prompt, Session, SessionStore};
 use harness_agent::tasks::TaskStore;
+use harness_providers::Provider;
 
 #[derive(Default)]
 pub struct HeadlessGoalConfig<'a> {
@@ -30,7 +30,7 @@ pub struct HeadlessGoalConfig<'a> {
     pub event_handler: Option<fn(&AgentEvent)>,
 }
 
-pub async fn run_headless_goal<C: LlmClient + 'static>(
+pub async fn run_headless_goal<C: Provider + 'static>(
     mut agent: Agent<C>,
     config: HeadlessGoalConfig<'_>,
 ) -> i32 {

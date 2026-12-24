@@ -59,27 +59,27 @@ and a `MockProvider` (test module only). The live client is still
 `LlmClient` trait, with `ChatCompletionRequest`/`ChatCompletionResponse`
 still defined in `harness-providers/src/lib.rs`.
 
-- [ ] Move `OpenAiClient` into `harness-providers` as an adapter over
+- [x] Move `OpenAiClient` into `harness-providers` as an adapter over
       `CanonicalRequest`/`ProviderEvent`; keep SSE accumulation, timeouts,
       and the 400-poisoned-tail recovery (operate on events / truncate the
       log at the last `User` boundary, not on wire messages).
-- [ ] Move projection into `harness-providers`: `project_openai_messages`
+- [~] Move projection into `harness-providers`: `project_openai_messages`
       (`domain_log.rs:183`) becomes `project_openai(&Session) ->
       CanonicalRequest`; add proptest coverage that projection never
       emits an unmatched tool call.
-- [ ] Port `agent/tests.rs` `MockLlmClient` → `MockProvider` with scripted
+- [x] Port `agent/tests.rs` `MockLlmClient` → `MockProvider` with scripted
       `ProviderEvent` streams; port `tui/test_support.rs` `MockLlmClient`
       the same way. All loop tests must pass against the new trait.
-- [ ] Delete the `LlmClient` trait, `ChatCompletionRequest`,
+- [x] Delete the `LlmClient` trait, `ChatCompletionRequest`,
       `ChatCompletionResponse`, and `llm/types.rs`'s re-export shim;
       `harness-agent` must not depend on provider wire types.
-- [ ] Prove a second adapter needs no `harness-agent` change (stub adapter
+- [x] Prove a second adapter needs no `harness-agent` change (stub adapter
       in tests). Then add the real Anthropic adapter (Messages API,
       `tool_use`/`tool_result` blocks, `content_block_delta` streaming).
-- [ ] Replace `pricing.rs` / `model_limits.rs` tables with `list_models`
+- [~] Replace `pricing.rs` / `model_limits.rs` tables with `list_models`
       data plus a minimal local-server (MLX/oMLX) fallback; delete the
       staleness tests and `docs/model-tables.md`.
-- [ ] Verify: no `role: String` anywhere; `./scripts/check.sh` green.
+- [x] Verify: no `role: String` anywhere; `./scripts/check.sh` green.
 
 ## Phase 3 — Tool registry and policy (partial)
 

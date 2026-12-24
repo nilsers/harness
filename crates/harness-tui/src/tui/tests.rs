@@ -22,7 +22,7 @@ fn test_config() -> Config {
     }
 }
 
-pub(crate) use super::test_support::MockLlmClient;
+pub(crate) use super::test_support::MockProvider;
 
 #[test]
 fn extracts_last_assistant_tool_and_full_transcript() {
@@ -420,7 +420,7 @@ async fn high_risk_approval_blocks_enter_and_accepts_y_or_ctrl_c() {
         reply: reply_tx,
     });
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Confirm), tx.clone());
     let mut active_task = None;
@@ -469,7 +469,7 @@ async fn ctrl_j_and_shift_enter_insert_newline_plain_enter_sends_multiline_promp
     );
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let mut cfg = test_config();
     cfg.max_turns = Some(2);
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
@@ -538,7 +538,7 @@ async fn plain_editing_reducer_preserves_utf8_input() {
         Theme::Ansi,
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
@@ -682,7 +682,7 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
         cancel_tx: Some(cancel_tx),
     });
 
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
@@ -740,7 +740,7 @@ async fn vim_mode_toggle_normal_motions_and_insert_transitions() {
     assert!(app.vim_mode.is_none());
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let mut cfg = test_config();
     cfg.max_turns = Some(2);
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
@@ -825,7 +825,7 @@ async fn vim_normal_j_k_scroll_transcript() {
 
     let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let mut cfg = test_config();
     cfg.max_turns = Some(2);
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
@@ -950,7 +950,7 @@ async fn cmd_c_copies_mouse_selection() {
     });
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
@@ -981,7 +981,7 @@ async fn double_esc_cancels_running_turn() {
         Theme::Ansi,
     );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
 
@@ -1057,7 +1057,7 @@ async fn stale_first_esc_does_not_cancel() {
         Theme::Ansi,
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     // A turn is running, so Esc arming applies; a stale first press re-arms
@@ -1101,7 +1101,7 @@ async fn single_esc_while_idle_pops_queued_message_without_cancel() {
     app.input = String::new();
     app.queued_messages.push_back(QueuedPrompt::text("queued"));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx.clone());
     let mut active_task = None;
@@ -1225,7 +1225,7 @@ type BangSetup = (
 
 fn bang_test_setup(mode: ExecutionMode) -> BangSetup {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, mode), tx.clone());
     let app = UiState::new(
@@ -1256,7 +1256,7 @@ async fn model_command_with_argument_is_not_sent_as_prompt() {
         Theme::Ansi,
     );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let agent = AgentHandle::spawn(
         Agent::new(client, &test_config(), ExecutionMode::Auto),
         tx.clone(),
@@ -1568,7 +1568,7 @@ async fn skills_command_push_resets_history_index() {
     app.history.push("first prompt".to_string());
     app.history_idx = Some(0);
 
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
@@ -1618,7 +1618,7 @@ async fn form_elicitation_enter_submits_typed_json() {
     app.input = "{\"a\":1}".to_string();
     app.cursor = app.input.chars().count();
 
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
@@ -1688,7 +1688,7 @@ async fn ctrl_t_and_mouse_click_after_scroll_toggle_tasks_drawer_without_selecti
         panic!("expected visible tasks_bar_area");
     };
 
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = Config::default();
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), event_tx.clone());
@@ -1745,7 +1745,7 @@ async fn slash_tasks_commands_and_clear_vs_new_lifecycle() {
     );
     app.prefs_store = Some(prefs_store.clone());
 
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let mut raw_agent = Agent::new(client, &cfg, app.mode);
     raw_agent.bind_task_session(app.session.id.clone(), Some(task_store.clone()));
@@ -1847,7 +1847,7 @@ async fn image_slash_commands_backspace_and_dropped_paste_work() {
         Theme::Ansi,
     );
     app.attachment_store = Some(AttachmentStore::in_dir(dir.join("attachments")));
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = test_config();
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
@@ -1907,7 +1907,7 @@ async fn mcp_slash_commands_open_modal_navigate_filter_and_list() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = Config::default();
     let (tx, _rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());
@@ -2066,7 +2066,7 @@ async fn mouse_slash_command_toggles_capture_and_clears_selection() {
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    let client = Arc::new(MockLlmClient);
+    let client = Arc::new(MockProvider);
     let cfg = Config::default();
     let (tx, _rx) = mpsc::unbounded_channel();
     let agent = AgentHandle::spawn(Agent::new(client, &cfg, app.mode), tx.clone());

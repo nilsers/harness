@@ -1,5 +1,13 @@
 #![forbid(unsafe_code)]
 
+pub mod debug_log;
+pub mod sse;
+
+pub use openai_compatible::OpenAiClient;
+pub mod openai_compatible;
+pub mod sanitize;
+pub mod stub;
+
 use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;

@@ -9,10 +9,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::config::ReasoningEffort;
 use crate::domain_log::SessionLog;
 use crate::image::ImageAttachment;
-use crate::llm::{LlmClient, Message};
+use crate::llm::Message;
 use crate::model_limits::ModelBudgets;
 use crate::session::Session;
 use crate::tasks::{TaskList, TaskStore};
+use harness_providers::Provider;
 
 use super::mode::{ExecutionMode, ModelSwitchOutcome};
 use super::{run_goal_with_images, run_turn_with_images, Agent, AgentEvent, GoalInput};
@@ -159,7 +160,7 @@ pub struct AgentHandle {
 }
 
 impl AgentHandle {
-    pub fn spawn<C: LlmClient + 'static>(
+    pub fn spawn<C: Provider + 'static>(
         mut agent: Agent<C>,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> Self {

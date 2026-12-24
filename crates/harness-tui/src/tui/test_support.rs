@@ -1,8 +1,23 @@
 use harness_agent::llm::MessageRole;
-pub(crate) struct MockLlmClient;
+pub(crate) struct MockProvider;
 
 #[async_trait::async_trait]
-impl harness_agent::llm::LlmClient for MockLlmClient {
+impl harness_providers::Provider for MockProvider {
+    async fn stream(
+        &self,
+        _request: harness_providers::CanonicalRequest,
+        _cancel: harness_providers::CancelToken,
+    ) -> Result<harness_providers::ProviderStream, harness_providers::ProviderError> {
+        Ok(Box::pin(futures_util::stream::iter([
+            Ok(harness_providers::ProviderEvent::TextDelta(
+                "ok".to_string(),
+            )),
+            Ok(harness_providers::ProviderEvent::Done(
+                harness_providers::StopReason::EndTurn,
+            )),
+        ])))
+    }
+
     async fn chat_completion(
         &self,
         _messages: &[harness_agent::llm::Message],

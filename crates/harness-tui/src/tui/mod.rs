@@ -42,13 +42,13 @@ use harness_agent::herdr::{
     build_resume_argv, format_approval_message, HerdrReporter, HerdrResumeDefaults,
     HerdrSessionInfo, HerdrSnapshot, HerdrState, ResumeContext,
 };
-use harness_agent::llm::LlmClient;
 use harness_agent::model_limits::ModelBudgets;
 use harness_agent::osc::{BlockedKind, Osc7501Reporter, Osc7577Reporter, OscStatus};
 use harness_agent::prefs::PrefsStore;
 pub use harness_agent::session::TranscriptItem;
 use harness_agent::session::{Session, SessionStore};
 use harness_agent::tasks::TaskStore;
+use harness_providers::Provider;
 
 use events::{
     dispatch_user_prompt, handle_agent_event, handle_key_event, handle_mouse_event,
@@ -139,12 +139,12 @@ fn install_panic_hook() {
     }));
 }
 
-pub async fn run<C: LlmClient + 'static>(agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
+pub async fn run<C: Provider + 'static>(agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
     let exit_code = run_inner(agent, opts).await;
     exit_code
 }
 
-async fn run_inner<C: LlmClient + 'static>(mut agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
+async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions) -> Result<i32> {
     install_panic_hook();
     let mut guard = TerminalGuard::enter(opts.mouse_capture)?;
     let mut app = UiState::new(

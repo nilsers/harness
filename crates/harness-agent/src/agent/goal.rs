@@ -17,7 +17,8 @@ use super::compaction::{CompactionMode, CompactionOutcome, CompactionPolicy};
 use super::turn::{run_turn_inner, TurnOutcome};
 use super::{Agent, AgentEvent};
 use crate::image::ImageAttachment;
-use crate::llm::{LlmClient, Message, MessageRole};
+use crate::llm::{Message, MessageRole};
+use harness_providers::Provider;
 
 pub fn collect_trail_entries(
     messages: &[Message],
@@ -42,7 +43,7 @@ pub struct GoalInput<'a> {
     pub verify_code: Option<&'a str>,
 }
 
-pub async fn run_goal<C: LlmClient>(
+pub async fn run_goal<C: Provider>(
     agent: &mut Agent<C>,
     objective: &str,
     verify_code: Option<&str>,
@@ -66,7 +67,7 @@ pub async fn run_goal<C: LlmClient>(
     .await
 }
 
-pub async fn run_goal_with_images<C: LlmClient>(
+pub async fn run_goal_with_images<C: Provider>(
     agent: &mut Agent<C>,
     input: GoalInput<'_>,
     max_iterations: Option<NonZeroUsize>,

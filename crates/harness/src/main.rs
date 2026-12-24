@@ -11,11 +11,12 @@ use harness_agent::agent::{Agent, ExecutionMode};
 use harness_agent::components::{runner::run_component, ComponentRegistry};
 use harness_agent::config::DEFAULT_OPENAI_MODEL;
 use harness_agent::herdr::HerdrResumeDefaults;
-use harness_agent::llm::{LlmClient, ModelEntry, OpenAiClient};
+use harness_agent::llm::{ModelEntry, OpenAiClient};
 use harness_agent::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
 use harness_agent::prefs::PrefsStore;
 use harness_agent::session::{format_relative_age, SessionStore};
 use harness_agent::tool::jobs::run_job_command;
+use harness_providers::Provider;
 use parser::{Config, SubCommand};
 
 #[allow(clippy::print_stdout, clippy::print_stderr)]
