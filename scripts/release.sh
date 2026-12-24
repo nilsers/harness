@@ -155,9 +155,26 @@ rm CHANGELOG.md.bak
 
 # Bump version in workspace manifests and sync Cargo.lock
 for manifest in crates/harness/Cargo.toml crates/harness-agent/Cargo.toml crates/harness-code/Cargo.toml crates/harness-mcp/Cargo.toml crates/harness-providers/Cargo.toml crates/harness-tui/Cargo.toml; do
-  sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" "$manifest"
-  rm "$manifest.bak"
+  MANIFEST="$manifest" VERSION="$VERSION" python3 - <<'PY'
+import os
+import re
+from pathlib import Path
+
+path = Path(os.environ["MANIFEST"])
+version = os.environ["VERSION"]
+text = path.read_text()
+updated, count = re.subn(
+    r'(?m)^(version = ")[^"]*(")$',
+    lambda match: match.group(1) + version + match.group(2),
+    text,
+    count=1,
+)
+if count != 1:
+    raise SystemExit(f"Expected one package version in {path}")
+path.write_text(updated)
+PY
 done
+
 sed -i.bak "/harness_code =/s/version = \"[^\"]*\"/version = \"$VERSION\"/" crates/harness-agent/Cargo.toml
 rm crates/harness-agent/Cargo.toml.bak
 sed -i.bak "/harness_agent =/s/version = \"[^\"]*\"/version = \"$VERSION\"/" crates/harness-tui/Cargo.toml
