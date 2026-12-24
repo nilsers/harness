@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Phase 3 (partial): promote `registry.rs` to a real module with a corrected `ToolDefinition` shape, `risk()`/`plan_decision()` on `Tool`, builtin `BashTool`/`ExecuteCodeTool` wrappers, and `ToolRegistry::search` for `tool_search`. `Policy` gains `risk_for_tool`/`plan_decision_for_tool` delegating to the trait. `ToolKind`/`ToolRoute` dispatch in `agent/tools.rs` is kept because it backs persisted sessions and MCP routing; deleting it is a separate, larger migration [#TBD] (`registry::tests`, `cargo test --workspace`)
+- Phase 3 (partial): promote `registry.rs` to a real module with a corrected `ToolDefinition` shape, `risk()`/`plan_decision()` on `Tool`, builtin `BashTool`/`ExecuteCodeTool` wrappers, and `ToolRegistry::search` for `tool_search`. `Policy` gains `risk_for_tool`/`plan_decision_for_tool` delegating to the trait. `ToolKind`/`ToolRoute` dispatch in `agent/tools.rs` is kept because it backs persisted sessions and MCP routing; deleting it is a separate, larger migration [#0b7e53e] (`registry::tests`, `cargo test --workspace`)
 
 ## [3.0.1] – 2026-12-24
 
