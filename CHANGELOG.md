@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Phase 4 (partial): MCP resources/prompts are no longer injected into the system prompt (discovery via `h.mcp` / `/mcp` only), and add an `rmcp`-backed stdio client (`client::rmcp_client`) with list/call/resource/prompt support, verified against `rmcp-spike-server`. The legacy hand-rolled `McpServer` transport remains for trust/OAuth/elicitation/HTTP until the manager is switched over [#TBD] (`client::rmcp_client::tests::rmcp_client_lists_and_calls_echo`, `cargo test --workspace`)
+- Phase 4 (partial): MCP resources/prompts are no longer injected into the system prompt (discovery via `h.mcp` / `/mcp` only), and add an `rmcp`-backed stdio client (`client::rmcp_client`) with list/call/resource/prompt support, verified against `rmcp-spike-server`. The legacy hand-rolled `McpServer` transport remains for trust/OAuth/elicitation/HTTP until the manager is switched over [#91cfa3b] (`client::rmcp_client::tests::rmcp_client_lists_and_calls_echo`, `cargo test --workspace`)
 
 ## [3.0.1] – 2026-12-24
 
