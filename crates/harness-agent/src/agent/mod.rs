@@ -6,7 +6,6 @@ mod goal;
 mod ipc_host;
 mod loop_detector;
 mod mode;
-mod pairing;
 pub mod progress;
 #[cfg(test)]
 mod tests;
@@ -261,13 +260,12 @@ impl<C: LlmClient> Agent<C> {
 
     fn rebuild_system_prompt(&mut self) {
         self.system_prompt = self.build_system_prompt();
-        let messages = self.projected_messages();
-        let updated = if messages.len() <= 1 {
-            vec![Message::system(self.system_prompt.clone())]
-        } else {
-            messages
-        };
-        self.replace_history(updated);
+        // Only seed the log with the prompt when it is still empty. Once
+        // typed entries exist, the first System entry stays immutable;
+        // changing tasks/MCP context must not rewrite history.
+        if self.log.is_empty() {
+            self.replace_history(vec![Message::system(self.system_prompt.clone())]);
+        }
     }
 
     pub fn tasks_enabled(&self) -> bool {
@@ -714,6 +712,12 @@ impl<C: LlmClient> Agent<C> {
         self.log.push_snapshot(messages);
     }
 
+    pub(crate) fn recount_context_tokens(&mut self) {
+        self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
+            + compaction::estimate_tools_tokens(&self.current_tool_definitions);
+        self.context_tokens_anchored = false;
+    }
+
     pub fn load_messages(&mut self, messages: Vec<Message>) {
         self.python.reset();
         if messages.is_empty() {
@@ -724,7 +728,7 @@ impl<C: LlmClient> Agent<C> {
         if messages.first().map(|m| m.role.as_str()) != Some("system") {
             messages.insert(0, Message::system(self.system_prompt.clone()));
         }
-        let changed = pairing::repair_tool_pairing(&mut messages);
+        let changed = drop_orphaned_tool_messages(&mut messages);
         self.log = SessionLog::new();
         self.replace_history(messages);
         if changed || self.context_tokens == 0 {
@@ -838,4 +842,26 @@ fn parse_model_compact_overrides(entries: &[String]) -> Vec<(String, u64)> {
         }
     }
     out
+}
+
+fn drop_orphaned_tool_messages(messages: &mut Vec<Message>) -> bool {
+    let mut referenced = std::collections::BTreeSet::new();
+    for msg in messages.iter() {
+        if msg.role == MessageRole::Assistant {
+            if let Some(calls) = msg.tool_calls.as_ref() {
+                for call in calls {
+                    referenced.insert(call.id.clone());
+                }
+            }
+        }
+    }
+    let before = messages.len();
+    messages.retain(|msg| {
+        msg.role != MessageRole::Tool
+            || msg
+                .tool_call_id
+                .as_deref()
+                .is_some_and(|id| referenced.contains(id))
+    });
+    messages.len() != before
 }

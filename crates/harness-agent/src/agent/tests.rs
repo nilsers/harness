@@ -857,29 +857,19 @@ async fn unlimited_goal_loops_until_complete() {
 }
 
 #[test]
-fn repair_dangling_tool_calls_scans_full_history() {
+fn load_messages_drops_orphaned_tool_results() {
     let client = Arc::new(MockLlmClient::new(vec![]));
     let mut cfg = test_config();
     cfg.compact_tokens = None;
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client, &cfg, mode);
 
+    // Orphaned tool results (no matching tool_call) are stale and dropped.
+    // Paired calls are preserved verbatim; load_messages no longer
+    // synthesizes responses for dangling calls.
     agent.load_messages(vec![
         Message::system("sys".to_string()),
-        Message {
-            role: MessageRole::Assistant,
-            content: None,
-            tool_calls: Some(vec![ToolCall {
-                id: "call_1".to_string(),
-                kind: "function".to_string(),
-                function: FunctionCall {
-                    name: "bash".to_string(),
-                    arguments: "{}".to_string(),
-                },
-            }]),
-            tool_call_id: None,
-        },
-        Message::user("follow up"),
+        Message::user("hi".to_string()),
         Message {
             role: MessageRole::Assistant,
             content: None,
@@ -905,31 +895,10 @@ fn repair_dangling_tool_calls_scans_full_history() {
         .collect();
     assert_eq!(
         tool_msgs.len(),
-        2,
-        "missing response inserted for call_1, orphan call_9 removed"
+        1,
+        "orphan call_9 removed, paired call_2 kept"
     );
-    assert!(tool_msgs
-        .iter()
-        .any(|m| m.tool_call_id.as_deref() == Some("call_1")
-            && m.text().unwrap().contains("cancelled")));
-    assert!(tool_msgs
-        .iter()
-        .any(|m| m.tool_call_id.as_deref() == Some("call_2")));
-    assert!(tool_msgs
-        .iter()
-        .all(|m| m.tool_call_id.as_deref() != Some("call_9")));
-
-    // Synthetic response for call_1 precedes the later assistant text.
-    let roles: Vec<_> = agent.messages().into_iter().map(|m| m.role).collect();
-    let call1 = roles
-        .iter()
-        .position(|r| *r == MessageRole::Tool)
-        .expect("tool message present");
-    let final_assistant = roles
-        .iter()
-        .rposition(|r| *r == MessageRole::Assistant)
-        .unwrap();
-    assert!(call1 < final_assistant);
+    assert_eq!(tool_msgs[0].tool_call_id.as_deref(), Some("call_2"));
 }
 
 #[test]
@@ -2427,7 +2396,7 @@ async fn usage_anchor_survives_turn_start_repair_and_falls_back_when_usage_omitt
     assert_eq!(agent.context_tokens(), 9_000);
     assert!(agent.context_tokens_anchored);
 
-    // Start of turn 2 calls repair_dangling_tool_calls(); with valid pairing, anchor must hold.
+    // Start of turn 2 with valid pairing must keep the token anchor.
     run_turn(&mut agent, "turn 2", &tx).await;
     let _ = drain_events(&mut rx);
     assert!(

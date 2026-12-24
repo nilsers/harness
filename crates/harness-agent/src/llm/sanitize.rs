@@ -97,3 +97,79 @@ fn unwrap_reframed_envelope(text: &str) -> Option<String> {
         .and_then(|v| v.as_str())
         .map(String::from)
 }
+
+#[cfg(test)]
+mod sanitize_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    fn nested_json(levels: usize) -> String {
+        let mut inner = "x".to_string();
+        for _ in 0..levels {
+            inner = format!("{{\"level\": {inner}}}");
+        }
+        inner
+    }
+
+    fn envelope_output(text: &str) -> String {
+        let idx = text.find(REFRAME_PREFIX).unwrap();
+        let envelope = text[idx + REFRAME_PREFIX.len()..]
+            .rsplit_once("\nEnvelope to keep provider payloads safe:\n")
+            .unwrap()
+            .1;
+        let value: serde_json::Value =
+            serde_json::from_str(envelope).expect("envelope is not valid JSON");
+        value
+            .get("output")
+            .and_then(|v| v.as_str())
+            .expect("envelope has no output string")
+            .to_string()
+    }
+
+    fn content_of(msg: &Message) -> String {
+        msg.text().expect("message has no text content").to_string()
+    }
+
+    #[test]
+    fn depth_counts_nesting() {
+        assert_eq!(json_depth("plain text"), None);
+        assert_eq!(json_depth("[broken"), Some(1));
+        assert_eq!(json_depth(&nested_json(3)), Some(3));
+        assert_eq!(json_depth(&nested_json(36)), Some(36));
+    }
+
+    #[test]
+    fn reframes_only_deep_json() {
+        let mut msgs = vec![
+            Message::user("hi"),
+            Message::tool("shallow", nested_json(10)),
+            Message::tool("deep", nested_json(36)),
+            Message::tool("text", "just output"),
+        ];
+        reframe_deep_tool_json(msgs.as_mut_slice());
+        assert_eq!(msgs[1].text(), Some(&nested_json(10)[..]));
+        assert_eq!(envelope_output(&content_of(&msgs[2])), nested_json(36));
+        assert_eq!(msgs[3].text(), Some("just output"));
+    }
+
+    #[test]
+    fn reframe_is_idempotent() {
+        let mut msgs = vec![Message::tool("c1", nested_json(40))];
+        reframe_deep_tool_json(msgs.as_mut_slice());
+        let once = content_of(&msgs[0]);
+        reframe_deep_tool_json(msgs.as_mut_slice());
+        assert_eq!(content_of(&msgs[0]), once);
+        assert_eq!(envelope_output(&once), nested_json(40));
+    }
+
+    #[test]
+    fn prepare_outbound_messages_reframes_without_touching_caller_history() {
+        let msgs = vec![Message::tool("c1", nested_json(40))];
+        let prepared = prepare_outbound_messages(&msgs);
+        assert_eq!(
+            envelope_output(prepared[0].text().unwrap()),
+            nested_json(40)
+        );
+        assert_eq!(msgs[0].text(), Some(&nested_json(40)[..]));
+    }
+}
