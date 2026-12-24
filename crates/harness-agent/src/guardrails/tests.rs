@@ -210,38 +210,23 @@ fn blocks_execute_code_in_plan_mode() {
 }
 
 #[test]
-fn allows_readonly_harness_code_commands() {
-    let allowed = [
+fn blocks_removed_harness_code_commands() {
+    // `harness code` was removed in Phase 5; code intelligence is served
+    // by the `harness-code-server` MCP server. No `harness code ...`
+    // invocation is a read-only plan-mode command any more.
+    let blocked = [
         "harness code status",
-        "harness code --json status",
-        "harness code status --json",
-        "harness code map",
         "harness code map src",
-        "harness code map --limit 10",
         "harness code outline src/lib.rs",
-        "harness code outline src/lib.rs --limit 5 | head -n 20",
-        "harness code show src/lib.rs:42",
-        "harness code show src/lib.rs:extract_outline --max-lines 60 | rg -n fn",
-        "harness code search outline",
-        "harness code search outline --limit 5 | rg -n code",
         "harness code def MyStruct",
-        "harness code def src/lib.rs:10:5",
-        "harness code refs MyStruct --limit 5",
-        "harness code impls MyTrait",
-        "harness code impls MyTrait --limit 5",
-        "harness code check src/lib.rs",
-        "harness code check src/lib.rs src/main.rs | rg -n error",
-        "harness code --backend scip status",
-        "harness code --backend=scip refs MyStruct",
-        "harness code --scip-index idx.scip status",
-        "harness code --scip-index=idx.scip refs MyStruct --role def",
-        "harness code refs MyStruct --role write --limit 5",
+        "harness code index",
+        "harness code",
     ];
-    for cmd in allowed {
+    for cmd in blocked {
         let result = classify_plan_mode_command(ToolKind::Bash, cmd);
         assert!(
-            matches!(result, PlanModeDecision::AllowReadOnly),
-            "Expected AllowReadOnly for safe command: {cmd}, got {result:?}"
+            matches!(result, PlanModeDecision::BlockMutation { .. }),
+            "Expected BlockMutation for removed command: {cmd}, got {result:?}"
         );
     }
 }

@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Phase 4 (partial): MCP resources/prompts are no longer injected into the system prompt (discovery via `h.mcp` / `/mcp` only), and add an `rmcp`-backed stdio client (`client::rmcp_client`) with list/call/resource/prompt support, verified against `rmcp-spike-server`. The legacy hand-rolled `McpServer` transport remains for trust/OAuth/elicitation/HTTP until the manager is switched over [#91cfa3b] (`client::rmcp_client::tests::rmcp_client_lists_and_calls_echo`, `cargo test --workspace`)
 
+## [Unreleased]
+
+### Changed
+
+- Phase 5: remove the stale Plan Mode allowlist for the deleted `harness code` CLI (code intelligence is served by the `harness-code-server` MCP server); `harness-code` library and MCP server tests pass unchanged [#TBD] (`guardrails::tests::blocks_removed_harness_code_commands`, `cargo test --workspace`)
+
 ## [3.0.1] – 2026-12-24
 
 ### Fixed

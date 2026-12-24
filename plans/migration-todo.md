@@ -133,7 +133,7 @@ JSON-RPC framing.
 
 - [x] `[[bin]] harness-code-server` exists and exposes the query
       operations via `rmcp`; `.harness/mcp.json` entry documented.
-- [ ] Verify: no `harness code` CLI subcommand, no TUI `/code` command, no
+- [x] Verify: no `harness code` CLI subcommand, no TUI `/code` command, no
       `HARNESS_NO_CODE_INTEL` / `--scip-*` / `HARNESS_SCIP_*` flags, no
       `# Code Navigation` prompt block; library tests untouched and green.
 
