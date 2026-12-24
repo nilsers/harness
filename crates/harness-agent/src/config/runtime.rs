@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use harness_providers::ReasoningEffort;
 
+use crate::rules::expectations::ExpectationPack;
+
 use super::{DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL};
 
 #[derive(Debug, Clone)]
@@ -48,6 +50,7 @@ pub struct Config {
     pub mcp_servers: Option<String>,
     pub eager_mcp: bool,
     pub consolidate_tools: bool,
+    pub expectations: Option<ExpectationPack>,
 }
 
 impl Default for Config {
@@ -94,6 +97,7 @@ impl Default for Config {
             mcp_servers: None,
             eager_mcp: false,
             consolidate_tools: false,
+            expectations: None,
         }
     }
 }

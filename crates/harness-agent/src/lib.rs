@@ -23,6 +23,7 @@ pub mod policy;
 pub mod prefs;
 pub mod pricing;
 pub mod registry;
+pub mod rules;
 pub mod session;
 pub mod skills;
 pub mod snapshots;

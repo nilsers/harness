@@ -74,6 +74,10 @@ impl JobRegistry {
         self.jobs.iter().filter(|j| j.state.is_running())
     }
 
+    pub(crate) fn all(&self) -> impl Iterator<Item = &JobMeta> {
+        self.jobs.iter()
+    }
+
     pub async fn spawn(
         &mut self,
         command: &str,

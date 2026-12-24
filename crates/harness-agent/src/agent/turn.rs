@@ -60,6 +60,36 @@ pub async fn run_turn_inner<C: Provider>(
     mid_turn_mode: CompactionMode<'_>,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> TurnOutcome {
+    let outcome = run_turn_inner_with_expectations(
+        agent,
+        user_input,
+        images,
+        max_turns,
+        compaction_policy,
+        mid_turn_mode,
+        events,
+    )
+    .await;
+    agent.pending_expectation_reminder = None;
+    if let Some(expectations) = &mut agent.expectations {
+        expectations.clear_pending();
+    }
+    outcome
+}
+
+async fn run_turn_inner_with_expectations<C: Provider>(
+    agent: &mut Agent<C>,
+    user_input: &str,
+    images: &[ImageAttachment],
+    max_turns: Option<NonZeroUsize>,
+    compaction_policy: CompactionPolicy,
+    mid_turn_mode: CompactionMode<'_>,
+    events: &mpsc::UnboundedSender<AgentEvent>,
+) -> TurnOutcome {
+    agent.pending_expectation_reminder = None;
+    if let Some(expectations) = &mut agent.expectations {
+        expectations.clear_pending();
+    }
     agent.refresh_snapshot();
     if agent.projected_messages().is_empty() {
         agent
@@ -224,6 +254,21 @@ pub async fn run_turn_inner<C: Provider>(
 
         if tool_calls.is_empty() {
             notify_finished_jobs(agent, events);
+            let reminder = agent
+                .expectations
+                .as_mut()
+                .and_then(|expectations| expectations.on_finish());
+            if let Some(reminder) = reminder {
+                if max_turns.is_some_and(|limit| turn_idx + 1 >= limit.get()) {
+                    return TurnOutcome::Aborted(format!(
+                        "Max turns reached ({}).",
+                        max_turns.map(|limit| limit.get()).unwrap_or_default()
+                    ));
+                }
+                agent.pending_expectation_reminder = Some(reminder);
+                turn_idx += 1;
+                continue;
+            }
             if !last_assistant_text.trim().is_empty() {
                 agent
                     .hooks
@@ -378,6 +423,11 @@ pub(super) async fn run_llm_round<C: Provider>(
 
         match res {
             Ok(resp) => {
+                if let Some(mut reminder) = agent.pending_expectation_reminder.take() {
+                    if let Some(expectations) = &mut agent.expectations {
+                        expectations.commit_reminder(&mut reminder);
+                    }
+                }
                 break (resp, saw_reasoning_flag.load(Ordering::Relaxed));
             }
             Err(err) if !retried_after_overflow && is_context_length_error(&err) => {
@@ -616,12 +666,13 @@ pub(super) async fn run_tool_calls<C: Provider>(
                 if is_read_only {
                     let (mut formatted, failed, images) = execute_tool_call(
                         agent,
-                        route,
+                        route.clone(),
                         &call.function.arguments,
                         mcp_timeout,
                         events,
                     )
                     .await;
+                    agent.observe_tool_expectation(&route, &call.function.arguments, failed);
                     append_round_images(&mut round_images, images);
                     tools_used_this_round = true;
                     apply_loop_action(
@@ -746,8 +797,9 @@ pub(super) async fn run_tool_calls<C: Provider>(
                         "Execution cancelled by user.".to_string(),
                     ));
                 }
-                res = execute_tool_call(agent, route, &call.function.arguments, mcp_timeout, events) => res,
+                res = execute_tool_call(agent, route.clone(), &call.function.arguments, mcp_timeout, events) => res,
             };
+            agent.observe_tool_expectation(&route, &call.function.arguments, failed);
             append_round_images(&mut round_images, images);
             tools_used_this_round = true;
             apply_loop_action(
@@ -940,6 +992,11 @@ pub(super) async fn run_tool_calls<C: Provider>(
                         events,
                     )
                     .await;
+                    agent.observe_tool_expectation(
+                        &ToolRoute::Builtin(kind),
+                        &call.function.arguments,
+                        failed,
+                    );
                     append_round_images(&mut round_images, images);
                     apply_loop_action(
                         loop_detector.record(kind.name(), &payload, failed),
@@ -1050,6 +1107,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
             }
             res = execute_tool_call(agent, ToolRoute::Builtin(kind), &payload, timeout, events) => res,
         };
+        agent.observe_tool_expectation(&ToolRoute::Builtin(kind), &call.function.arguments, failed);
         append_round_images(&mut round_images, images);
         tools_used_this_round = true;
         let record = if kind == ToolKind::Bash {
@@ -1106,7 +1164,8 @@ pub(super) fn build_messages_for_llm<C: Provider>(agent: &Agent<C>) -> Cow<'_, [
     let needs_plan = agent.execution_mode().is_plan();
     let needs_hydrate = agent.projected_messages().iter().any(Message::has_images);
     let needs_nudge = agent.pending_ephemeral_nudge.is_some();
-    if !needs_plan && !needs_hydrate && !needs_nudge {
+    let needs_expectation = agent.pending_expectation_reminder.is_some();
+    if !needs_plan && !needs_hydrate && !needs_nudge && !needs_expectation {
         return Cow::Owned(agent.projected_messages());
     }
     let mut msgs = agent.projected_messages();
@@ -1141,6 +1200,9 @@ pub(super) fn build_messages_for_llm<C: Provider>(agent: &Agent<C>) -> Cow<'_, [
     }
     if let Some(nudge) = agent.pending_ephemeral_nudge {
         msgs.push(Message::user(nudge));
+    }
+    if let Some(reminder) = &agent.pending_expectation_reminder {
+        msgs.push(Message::user(reminder.message()));
     }
     Cow::Owned(msgs)
 }

@@ -567,6 +567,20 @@ pub(super) fn notify_finished_jobs<C: Provider>(
     agent: &mut Agent<C>,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) {
+    let jobs_dir = agent.jobs.jobs_dir();
+    if agent.expectations.is_some() {
+        let mut finished = agent.jobs.all().cloned().collect::<Vec<_>>();
+        finished.sort_by_key(|job| job.id);
+        for job in finished {
+            if agent.observed_finished_jobs.contains(&job.id) {
+                continue;
+            }
+            let current = jobs::meta::load_meta_in(&jobs_dir, job.id).unwrap_or(job);
+            let meta = jobs::refresh_job_meta(&jobs_dir, current);
+            observe_finished_job(agent, meta);
+        }
+    }
+
     for job in agent.jobs.active().cloned().collect::<Vec<_>>() {
         let meta = jobs::refresh_job_meta(&agent.jobs.jobs_dir(), job);
         if meta.state.is_running() {
@@ -585,6 +599,19 @@ pub(super) fn notify_finished_jobs<C: Provider>(
             exit_code,
             command: meta.command,
         });
+    }
+}
+
+pub(super) fn observe_finished_job<C: Provider>(
+    agent: &mut Agent<C>,
+    meta: crate::tool::jobs::meta::JobMeta,
+) {
+    if meta.state.is_running() || agent.observed_finished_jobs.contains(&meta.id) {
+        return;
+    }
+    agent.observed_finished_jobs.insert(meta.id);
+    if let Some(expectations) = &mut agent.expectations {
+        expectations.observe_background_job(&meta.command, &meta.state);
     }
 }
 

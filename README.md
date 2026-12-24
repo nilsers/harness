@@ -138,6 +138,43 @@ tools through the configured MCP manager.
 
 Run `harness --help` for the full list of options.
 
+### Cross-event expectations
+
+Pass `--expectations <path>` to load an explicit JSON v1 expectation pack. Harness reads and validates the file before provider or agent startup. A missing file, malformed JSON, unknown version or field, duplicate ID, empty required value, invalid matcher combination, or `max_reminders: 0` aborts startup with the path and reason. Without the flag, no pack is loaded.
+
+```json
+{
+  "version": 1,
+  "expectations": [
+    {
+      "id": "verify-after-edit",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": ["git apply", "sed -i", "tee "],
+        "result": "succeeded"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": ["cargo test", "./scripts/check.sh"],
+        "result": "succeeded"
+      },
+      "reminder": "Run `cargo test` or `./scripts/check.sh` before finishing.",
+      "max_reminders": 2
+    }
+  ]
+}
+```
+
+Each matcher names a `tool`, exactly one of `argument_contains` or `argument_contains_any`, and a `result` of `succeeded`, `failed`, or `any`. Tool and argument matching uses Unicode lowercase values. Bash matchers inspect the typed `command` field, and `execute_code` matchers inspect `code`; unrelated JSON fields do not match. MCP matchers use the wire tool name and raw arguments only when they are a valid JSON object. Invalid builtin argument JSON cannot match argument substrings.
+
+A successful trigger arms an expectation. A matching requirement disarms it, including when it was dormant or had a reminder pending. Satisfaction is processed before triggers, so one observation can satisfy an older expectation and arm another without re-arming itself. At a finish attempt, the earliest-armed open expectation produces at most one ephemeral trailing user message. The turn continues instead of running the Stop hook or completing. Reminder messages are not saved in history, emitted as agent events, or added to the tool-response stream.
+
+Each armed episode has its own `max_reminders` budget. A budget is consumed only after the reminder continuation receives a successfully collected provider response. Cancellation, provider errors, and other aborted exits clear the undelivered reminder without consuming budget. Exhaustion allows that finish attempt to complete; a later trigger starts a fresh episode and budget. Reminder continuations also count toward the existing `max_turns` limit.
+
+Background Bash jobs record no observation when spawned. Newly finished jobs are observed in ascending job ID order, exactly once. Only exit code zero succeeds; nonzero exits, missing exit codes, timeouts, and kills fail. State is in memory and resets on agent creation, history clearing, and session resume. The goal-mode `--verify` command runs outside the tool-result path and does not satisfy expectations in v1.
+
+See `plans/expectations-harness.json` for a reference pack covering edits, dependency changes, and verification-failure recovery.
+
 ### Hooks
 
 User hooks live in `~/.harness/hooks.json` and are never loaded from the working directory. Each hook is a shell command that receives a JSON event on stdin:

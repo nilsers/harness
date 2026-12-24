@@ -338,3 +338,76 @@ fn headless_goal_without_api_key_exits_before_running() -> Result<(), Box<dyn st
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }
+
+fn run_with_invalid_expectations(
+    goal: bool,
+    pack: Option<&str>,
+) -> Result<std::process::Output, Box<dyn std::error::Error>> {
+    let workdir = unique_dir(if goal {
+        "invalid-pack-goal"
+    } else {
+        "invalid-pack-tui"
+    })?;
+    let home = unique_dir("invalid-pack-home")?;
+    let pack_path = workdir.join("expectations.json");
+    if let Some(contents) = pack {
+        std::fs::write(&pack_path, contents)?;
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_harness"));
+    if goal {
+        command.args(["--goal", "anything", "--json"]);
+    }
+    let output = command
+        .args([
+            "--expectations",
+            pack_path.to_str().ok_or("pack path is not valid UTF-8")?,
+            "--workdir",
+            workdir.to_str().ok_or("workdir is not valid UTF-8")?,
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--model",
+            "mock-model",
+            "--api-key",
+            "mock-key",
+        ])
+        .env("HOME", &home)
+        .current_dir(&workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+    let _ = std::fs::remove_dir_all(&workdir);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(output)
+}
+
+#[test]
+fn invalid_expectations_fail_before_interactive_or_goal_startup(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for goal in [false, true] {
+        for pack in [
+            Some("{not json"),
+            Some(
+                r#"{"version":1,"expectations":[{"id":"duplicate","trigger":{"tool":"bash","argument_contains":"edit","result":"any"},"require":{"tool":"bash","argument_contains":"test","result":"any"},"reminder":"r","max_reminders":1},{"id":"duplicate","trigger":{"tool":"bash","argument_contains":"edit","result":"any"},"require":{"tool":"bash","argument_contains":"test","result":"any"},"reminder":"r","max_reminders":1}]}"#,
+            ),
+            None,
+        ] {
+            let output = run_with_invalid_expectations(goal, pack)?;
+            assert!(!output.status.success(), "goal={goal} pack={pack:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("expectations"),
+                "goal={goal} stderr={stderr}"
+            );
+            assert!(
+                !stderr.contains("provider request failed"),
+                "goal={goal} stderr={stderr}"
+            );
+            assert!(
+                !stderr.contains("Missing API key"),
+                "goal={goal} stderr={stderr}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,251 @@
+{
+  "version": 1,
+  "expectations": [
+    {
+      "id": "verify-after-bash-edit",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "git apply",
+          "sed -i",
+          "perl -i",
+          "tee ",
+          "patch ",
+          "cp ",
+          "mv ",
+          "rm ",
+          ">>"
+        ],
+        "result": "succeeded"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo test",
+          "harness run test",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "You changed files with a shell command but have not verified the change. Run `harness run test`, `cargo test`, or `./scripts/check.sh` before finishing.",
+      "max_reminders": 2
+    },
+    {
+      "id": "format-after-bash-edit",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "git apply",
+          "sed -i",
+          "perl -i",
+          "tee ",
+          "patch ",
+          "cp ",
+          "mv ",
+          "rm ",
+          ">>"
+        ],
+        "result": "succeeded"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo fmt",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "You changed files with a shell command but have not formatted them. Run `cargo fmt` (not `--check`) before finishing.",
+      "max_reminders": 2
+    },
+    {
+      "id": "lint-after-bash-edit",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "git apply",
+          "sed -i",
+          "perl -i",
+          "tee ",
+          "patch ",
+          "cp ",
+          "mv ",
+          "rm ",
+          ">>"
+        ],
+        "result": "succeeded"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo clippy",
+          "harness run lint",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "You changed files with a shell command but have not linted them. Run `harness run check`, `harness run lint`, `cargo clippy --all-targets -- -D warnings`, or `./scripts/check.sh` before finishing.",
+      "max_reminders": 2
+    },
+    {
+      "id": "verify-after-execute-code-write",
+      "trigger": {
+        "tool": "execute_code",
+        "argument_contains_any": [
+          ".write(",
+          "write_text(",
+          "os.remove(",
+          "os.rename(",
+          "shutil.",
+          "subprocess.run",
+          "subprocess.Popen"
+        ],
+        "result": "succeeded"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo test",
+          "harness run test",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "You wrote files from execute_code but have not verified the change. Run `harness run test`, `cargo test`, or `./scripts/check.sh` before finishing.",
+      "max_reminders": 2
+    },
+    {
+      "id": "deps-after-cargo-change",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo add",
+          "cargo remove",
+          "cargo update"
+        ],
+        "result": "succeeded"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "You changed dependencies but have not confirmed the workspace still builds. Run `cargo check` (or `./scripts/check.sh`) before finishing.",
+      "max_reminders": 2
+    },
+    {
+      "id": "test-failure-recovery",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo test",
+          "harness run test",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "failed"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo test",
+          "harness run test",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "A test run failed and has not passed since. Fix the failure and re-run `harness run test`, `cargo test`, or the full verification gate before finishing.",
+      "max_reminders": 3
+    },
+    {
+      "id": "clippy-failure-recovery",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo clippy",
+          "harness run lint",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "failed"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo clippy",
+          "harness run lint",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "A clippy run failed and has not passed since. Fix the lints and re-run `harness run lint`, `cargo clippy`, or the full verification gate before finishing.",
+      "max_reminders": 3
+    },
+    {
+      "id": "check-failure-recovery",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "failed"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "A `cargo check` run failed and has not passed since. Fix the errors and re-run `cargo check` or `./scripts/check.sh` before finishing.",
+      "max_reminders": 3
+    },
+    {
+      "id": "fmt-check-failure",
+      "trigger": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo fmt",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "failed"
+      },
+      "require": {
+        "tool": "bash",
+        "argument_contains_any": [
+          "cargo fmt",
+          "harness run check",
+          "harness run verify",
+          "./scripts/check.sh"
+        ],
+        "result": "succeeded"
+      },
+      "reminder": "A `cargo fmt` run failed (typically `cargo fmt --check`). Run `cargo fmt` in write mode and re-check before finishing.",
+      "max_reminders": 2
+    }
+  ]
+}

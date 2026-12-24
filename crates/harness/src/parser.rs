@@ -482,6 +482,10 @@ pub struct Config {
         help_heading = "Execution & Safety"
     )]
     pub consolidate_tools: bool,
+
+    /// Load an explicit cross-event expectation pack (JSON v1)
+    #[arg(long, value_name = "PATH", help_heading = "Execution & Safety")]
+    pub expectations: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -529,6 +533,7 @@ impl Default for Config {
             mcp_servers: None,
             eager_mcp: false,
             consolidate_tools: false,
+            expectations: None,
         }
     }
 }
@@ -643,6 +648,7 @@ impl From<Config> for harness_agent::config::Config {
             mcp_servers: config.mcp_servers,
             eager_mcp: config.eager_mcp,
             consolidate_tools: config.consolidate_tools,
+            expectations: None,
         }
     }
 }
@@ -663,6 +669,15 @@ mod tests {
             std::env::temp_dir().join(format!("harness_test_{name}_{}_{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn expectations_flag_retains_explicit_path_only_in_cli_config() {
+        let cfg = Config::parse_from(["harness", "--expectations", "pack.json"]);
+        assert_eq!(cfg.expectations, Some(PathBuf::from("pack.json")));
+        let runtime = harness_agent::config::Config::from(cfg);
+        assert!(runtime.expectations.is_none());
+        assert!(Config::parse_from(["harness"]).expectations.is_none());
     }
 
     #[test]
@@ -790,6 +805,7 @@ mod tests {
             debug_log: None,
             no_update_check: false,
             no_mouse: false,
+            expectations: None,
         };
         let prompt = cfg.resolved_system_prompt();
         assert!(!prompt.contains("# Rules"));

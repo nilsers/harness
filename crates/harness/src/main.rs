@@ -3,7 +3,7 @@ mod events;
 mod goal;
 mod jobs;
 mod parser;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use std::sync::Arc;
 
@@ -26,7 +26,19 @@ async fn main() -> Result<()> {
 
     let parsed = Config::parse();
     let command = parsed.command.clone();
-    let config = harness_agent::config::Config::from(parsed);
+    let expectation_path = parsed.expectations.clone();
+    let mut config = harness_agent::config::Config::from(parsed);
+    if let Some(path) = expectation_path {
+        let input = std::fs::read_to_string(&path)
+            .with_context(|| format!("Failed to read expectations pack '{}'", path.display()))?;
+        config.expectations = Some(
+            harness_agent::rules::expectations::ExpectationPack::parse(&input).map_err(
+                |reason| {
+                    anyhow::anyhow!("Invalid expectations pack '{}': {reason}", path.display())
+                },
+            )?,
+        );
+    }
 
     if let Some(log_path) = config.resolved_debug_log_path() {
         let actual_path = harness_agent::debug_log::init(log_path)?;

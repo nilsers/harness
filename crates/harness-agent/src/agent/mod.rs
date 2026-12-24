@@ -29,6 +29,7 @@ use crate::model_limits::{
     parse_context_limit_from_error, resolve_model_budgets, BudgetInputs, ModelBudgets,
     MIN_CONTEXT_WINDOW,
 };
+use crate::rules::expectations::{Expectations, PendingReminder};
 use crate::skills::SkillRegistry;
 use crate::tasks::{FileStamp, TaskList, TaskStore};
 use crate::tool::{
@@ -73,6 +74,9 @@ pub struct Agent<C: Provider> {
     pub(super) context_tokens_stale: bool,
     pub(super) context_tokens_anchored: bool,
     pub(super) pending_ephemeral_nudge: Option<&'static str>,
+    pub(super) expectations: Option<Expectations>,
+    pub(super) pending_expectation_reminder: Option<PendingReminder>,
+    pub(super) observed_finished_jobs: std::collections::BTreeSet<u64>,
     pub(super) cumulative_tokens: u64,
     pub(super) stream: bool,
     pub(super) mode_tx: watch::Sender<ExecutionMode>,
@@ -179,6 +183,9 @@ impl<C: Provider> Agent<C> {
             context_tokens_stale: false,
             context_tokens_anchored: false,
             pending_ephemeral_nudge: None,
+            expectations: config.expectations.clone().map(Expectations::new),
+            pending_expectation_reminder: None,
+            observed_finished_jobs: std::collections::BTreeSet::new(),
             cumulative_tokens: 0,
             stream: config.streaming_enabled(),
             mode_tx,
@@ -587,6 +594,77 @@ impl<C: Provider> Agent<C> {
         let _ = self.mode_tx.send(mode);
     }
 
+    pub(super) fn observe_expectation(
+        &mut self,
+        observation: crate::rules::expectations::Observation<'_>,
+    ) {
+        if let Some(expectations) = &mut self.expectations {
+            expectations.observe(observation);
+        }
+    }
+
+    pub(super) fn observe_tool_expectation(
+        &mut self,
+        route: &ToolRoute,
+        arguments: &str,
+        failed: bool,
+    ) {
+        match route {
+            ToolRoute::Builtin(ToolKind::Bash) => {
+                if let Ok(args) = serde_json::from_str::<crate::tool::BashArgs>(arguments) {
+                    self.observe_expectation(crate::rules::expectations::Observation::Bash {
+                        command: &args.command,
+                        failed,
+                    });
+                } else {
+                    self.observe_expectation(crate::rules::expectations::Observation::Tool {
+                        tool: "bash",
+                        arguments,
+                        failed: true,
+                    });
+                }
+            }
+            ToolRoute::Builtin(ToolKind::ExecuteCode) => {
+                if let Ok(args) = serde_json::from_str::<crate::tool::ExecuteCodeArgs>(arguments) {
+                    self.observe_expectation(
+                        crate::rules::expectations::Observation::ExecuteCode {
+                            code: &args.code,
+                            failed,
+                        },
+                    );
+                } else {
+                    self.observe_expectation(crate::rules::expectations::Observation::Tool {
+                        tool: "execute_code",
+                        arguments,
+                        failed: true,
+                    });
+                }
+            }
+            ToolRoute::Builtin(kind) => {
+                self.observe_expectation(crate::rules::expectations::Observation::Tool {
+                    tool: kind.name(),
+                    arguments,
+                    failed,
+                })
+            }
+            ToolRoute::Mcp { .. } => {
+                let name = route.display_name();
+                self.observe_expectation(crate::rules::expectations::Observation::Mcp {
+                    tool: &name,
+                    arguments,
+                    failed,
+                });
+            }
+        }
+    }
+
+    pub(super) fn reset_expectations(&mut self) {
+        self.pending_expectation_reminder = None;
+        if let Some(expectations) = &mut self.expectations {
+            expectations.reset();
+        }
+    }
+
     pub fn clear_history(&mut self) {
         self.log = SessionLog::new();
         self.replace_history(vec![Message::system(self.system_prompt.clone())]);
@@ -594,6 +672,7 @@ impl<C: Provider> Agent<C> {
         self.context_tokens_stale = false;
         self.context_tokens_anchored = false;
         self.pending_ephemeral_nudge = None;
+        self.reset_expectations();
         self.cumulative_tokens = 0;
         self.last_summary = None;
         self.progress = ProgressTracker::new();
@@ -658,6 +737,7 @@ impl<C: Provider> Agent<C> {
     }
 
     pub fn load_session(&mut self, session: &crate::session::Session) {
+        self.reset_expectations();
         if session.log.is_empty() {
             self.load_messages(session.resolved_messages());
         } else {
@@ -709,6 +789,7 @@ impl<C: Provider> Agent<C> {
 
     pub fn load_messages(&mut self, messages: Vec<Message>) {
         self.python.reset();
+        self.reset_expectations();
         if messages.is_empty() {
             self.clear_history();
             return;

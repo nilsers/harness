@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::goal::run_goal;
+use super::tools::observe_finished_job;
 use super::turn::run_turn;
 use std::collections::VecDeque;
 use std::fs;
@@ -25,9 +26,17 @@ use super::compaction::{
 };
 use super::{Agent, AgentEvent, AgentHandle, ExecutionMode};
 
+type BlockedCall = (
+    usize,
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
+);
+
 struct MockProvider {
     responses: Mutex<VecDeque<Result<ChatCompletionResponse>>>,
     seen_requests: Mutex<Vec<Vec<Message>>>,
+    block_call: Mutex<Option<BlockedCall>>,
+    stream_error_call: Mutex<Option<usize>>,
 }
 
 impl MockProvider {
@@ -35,7 +44,27 @@ impl MockProvider {
         Self {
             responses: Mutex::new(responses.into()),
             seen_requests: Mutex::new(Vec::new()),
+            block_call: Mutex::new(None),
+            stream_error_call: Mutex::new(None),
         }
+    }
+
+    fn fail_stream_at(&self, call: usize) {
+        *self.stream_error_call.lock().unwrap() = Some(call);
+    }
+
+    fn block_call(
+        &self,
+        call: usize,
+    ) -> (Arc<tokio::sync::Notify>, tokio::sync::oneshot::Sender<()>) {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *self.block_call.lock().unwrap() = Some((
+            call,
+            entered.clone(),
+            Arc::new(tokio::sync::Mutex::new(Some(release_rx))),
+        ));
+        (entered, release_tx)
     }
 
     fn seen_requests(&self) -> Vec<Vec<Message>> {
@@ -62,10 +91,30 @@ impl harness_providers::Provider for MockProvider {
         request: harness_providers::CanonicalRequest,
         _cancel: harness_providers::CancelToken,
     ) -> Result<harness_providers::ProviderStream, harness_providers::ProviderError> {
-        self.seen_requests
-            .lock()
-            .unwrap()
-            .push(request.messages.clone());
+        let call = {
+            let mut requests = self.seen_requests.lock().unwrap();
+            requests.push(request.messages.clone());
+            requests.len()
+        };
+        let blocked = self.block_call.lock().unwrap().clone();
+        if let Some((blocked_call, entered, release)) = blocked {
+            if blocked_call == call {
+                entered.notify_one();
+                if let Some(release) = release.lock().await.take() {
+                    let _ = release.await;
+                }
+            }
+        }
+        if *self.stream_error_call.lock().unwrap() == Some(call) {
+            return Ok(Box::pin(futures_util::stream::iter(vec![
+                Ok(harness_providers::ProviderEvent::TextDelta(
+                    "partial".to_string(),
+                )),
+                Err(harness_providers::ProviderError::InvalidEvent(
+                    "scripted stream failure".to_string(),
+                )),
+            ])));
+        }
         let response = self
             .responses
             .lock()
@@ -227,6 +276,508 @@ fn drain_events(rx: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent>
         out.push(ev);
     }
     out
+}
+
+fn expectation_ok<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("expectation test failed: {error:?}"),
+    }
+}
+
+fn expectation_some<T>(option: Option<T>) -> T {
+    match option {
+        Some(value) => value,
+        None => panic!("expectation test option was None"),
+    }
+}
+
+fn expectation_test_pack(max_reminders: usize) -> crate::rules::expectations::ExpectationPack {
+    expectation_ok(crate::rules::expectations::ExpectationPack::parse(
+        &format!(
+            r#"{{"version":1,"expectations":[{{"id":"verify-after-edit","trigger":{{"tool":"bash","argument_contains":">>","result":"succeeded"}},"require":{{"tool":"bash","argument_contains":"test","result":"succeeded"}},"reminder":"Run the tests before finishing.","max_reminders":{max_reminders}}}]}}"#
+        ),
+    ))
+}
+
+fn expectation_test_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "harness_expectations_{label}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    expectation_ok(fs::create_dir_all(&dir));
+    dir
+}
+
+fn expectation_agent(
+    client: Arc<MockProvider>,
+    workdir: &Path,
+    max_reminders: usize,
+) -> Agent<MockProvider> {
+    let mut cfg = test_config();
+    cfg.workdir = Some(workdir.to_path_buf());
+    cfg.expectations = Some(expectation_test_pack(max_reminders));
+    cfg.yolo = true;
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Yolo);
+    agent.jobs = crate::tool::JobRegistry::with_dir(workdir.join("jobs"));
+    agent
+}
+
+fn request_has_reminder(request: &[Message]) -> bool {
+    request.last().is_some_and(|message| {
+        message.role == MessageRole::User && message.text_lossy().contains("Run the tests")
+    })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expectation_edit_reminds_then_successful_test_finishes() {
+    let dir = expectation_test_dir("success");
+    let bin = dir.join(".harness/bin");
+    expectation_ok(fs::create_dir_all(&bin));
+    let mock_harness = bin.join("harness");
+    expectation_ok(fs::write(&mock_harness, "#!/bin/sh\nexit 0\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = expectation_ok(fs::metadata(&mock_harness)).permissions();
+        permissions.set_mode(0o755);
+        expectation_ok(fs::set_permissions(&mock_harness, permissions));
+    }
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("I should verify.", 100),
+        bash_tool_response("test", "harness run test", 100),
+        text_response("Verified.", 100),
+    ]));
+    let mut agent = expectation_agent(client.clone(), &dir, 2);
+    agent.expectations = Some(crate::rules::expectations::Expectations::new(
+        expectation_ok(crate::rules::expectations::ExpectationPack::parse(
+            r#"{"version":1,"expectations":[{"id":"verify-after-edit","trigger":{"tool":"bash","argument_contains":">>","result":"succeeded"},"require":{"tool":"bash","argument_contains":"harness run test","result":"succeeded"},"reminder":"Run the tests before finishing.","max_reminders":2}]}"#,
+        )),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit and verify", &tx).await;
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 4);
+    assert!(request_has_reminder(&requests[2]));
+    assert!(!agent
+        .messages()
+        .iter()
+        .any(|message| message.text_lossy().contains("Run the tests")));
+    let history = agent.messages();
+    for (index, message) in history.iter().enumerate() {
+        if let Some(calls) = &message.tool_calls {
+            for call in calls {
+                assert!(history[index + 1..].iter().any(|candidate| {
+                    candidate.role == MessageRole::Tool
+                        && candidate.tool_call_id.as_deref() == Some(call.id.as_str())
+                }));
+            }
+        }
+    }
+    assert!(!drain_events(&mut rx)
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Error(_))));
+    assert_eq!(
+        expectation_ok(fs::read_to_string(dir.join("expectation.txt"))),
+        "change"
+    );
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_failed_test_repeats_up_to_cap_then_finishes() {
+    let dir = expectation_test_dir("repeat");
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("First finish.", 100),
+        bash_tool_response("test1", "test -f missing.txt", 100),
+        text_response("Second finish.", 100),
+        bash_tool_response("test2", "test -f still-missing.txt", 100),
+        text_response("Third finish.", 100),
+    ]));
+    let mut agent = expectation_agent(client.clone(), &dir, 2);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit and verify", &tx).await;
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 6);
+    assert!(request_has_reminder(&requests[2]));
+    assert!(request_has_reminder(&requests[4]));
+    assert!(!drain_events(&mut rx)
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Error(_))));
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_without_flag_keeps_single_finish_request() {
+    let dir = expectation_test_dir("disabled");
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("Done.", 100),
+    ]));
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    cfg.yolo = true;
+    let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Yolo);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit", &tx).await;
+    assert_eq!(client.seen_requests().len(), 2);
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_reminder_continuation_obeys_max_turns() {
+    let dir = expectation_test_dir("max_turns");
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("Finish at the round limit.", 100),
+    ]));
+    let mut agent = expectation_agent(client.clone(), &dir, 3);
+    agent.max_turns = Some(2);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit", &tx).await;
+    assert_eq!(client.seen_requests().len(), 2);
+    assert!(agent.pending_expectation_reminder.is_none());
+    assert!(drain_events(&mut rx)
+        .iter()
+        .any(|event| matches!(event, AgentEvent::TurnFinished)));
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_provider_failure_does_not_consume_budget_or_leak_reminder() {
+    let dir = expectation_test_dir("provider_error");
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("First finish.", 100),
+        Err(anyhow!("scripted provider failure")),
+        text_response("Retry finish.", 100),
+        bash_tool_response("test", "test -f expectation.txt", 100),
+        text_response("Verified on retry.", 100),
+    ]));
+    let mut agent = expectation_agent(client.clone(), &dir, 1);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit", &tx).await;
+    assert!(agent.pending_expectation_reminder.is_none());
+    assert!(drain_events(&mut rx)
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Error(_))));
+    run_turn(&mut agent, "Retry verification", &tx).await;
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 6);
+    assert!(!request_has_reminder(&requests[3]));
+    assert!(request_has_reminder(&requests[4]));
+    assert!(!request_has_reminder(&requests[5]));
+    assert!(!drain_events(&mut rx)
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Error(_))));
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_background_completion_satisfies_before_finish() {
+    let dir = expectation_test_dir("background");
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        tool_response(
+            "background",
+            "bash",
+            serde_json::json!({
+                "command": "sleep 0.1; test -f expectation.txt",
+                "background": true,
+                "job_timeout_secs": 10
+            }),
+            100,
+        ),
+        text_response("Job finished.", 100),
+    ]));
+    let mut agent = expectation_agent(client.clone(), &dir, 1);
+    agent.max_turns = Some(2);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit and run a background test", &tx).await;
+    let job_id = expectation_some(agent.jobs.all().next()).id;
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let meta = expectation_some(crate::tool::jobs::meta::load_meta_in(
+                &agent.jobs.jobs_dir(),
+                job_id,
+            ));
+            if !meta.state.is_running() {
+                break meta;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let meta = expectation_ok(completed);
+    assert!(matches!(
+        meta.state,
+        crate::tool::jobs::JobState::Done { exit_code: Some(0) }
+    ));
+    run_turn(&mut agent, "Finish after the job", &tx).await;
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests.iter().any(|request| request_has_reminder(request)));
+    assert!(agent.observed_finished_jobs.len() == 1);
+    assert!(expectation_some(agent.expectations.as_mut())
+        .on_finish()
+        .is_none());
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_stream_error_does_not_consume_budget() {
+    let dir = expectation_test_dir("stream_error");
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("First finish.", 100),
+        text_response("Retry finish.", 100),
+        bash_tool_response("test", "test -f expectation.txt", 100),
+        text_response("Verified.", 100),
+    ]));
+    client.fail_stream_at(3);
+    let mut agent = expectation_agent(client.clone(), &dir, 1);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit", &tx).await;
+    assert!(agent.pending_expectation_reminder.is_none());
+    assert!(drain_events(&mut rx)
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Error(_))));
+    run_turn(&mut agent, "Retry", &tx).await;
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 6);
+    assert!(request_has_reminder(&requests[2]));
+    assert!(!request_has_reminder(&requests[3]));
+    assert!(request_has_reminder(&requests[4]));
+    assert!(!request_has_reminder(&requests[5]));
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_cancellation_clears_pending_without_consuming_budget() {
+    let dir = expectation_test_dir("cancel");
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("First finish.", 100),
+        text_response("Next turn must remind again.", 100),
+        bash_tool_response("test", "test -f expectation.txt", 100),
+        text_response("Verified.", 100),
+    ]));
+    let (entered, release) = client.block_call(3);
+    let agent = expectation_agent(client.clone(), &dir, 1);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = AgentHandle::spawn(agent, tx.clone());
+    let cancel = handle.submit_turn("Edit".to_string(), Vec::new());
+    let entered_result =
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await;
+    assert!(entered_result.is_ok());
+    cancel.cancel();
+    let _ = release.send(());
+    let mut finished = false;
+    let cancelled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !finished {
+            finished = drain_events(&mut rx)
+                .iter()
+                .any(|event| matches!(event, AgentEvent::TurnFinished));
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    expectation_ok(cancelled);
+
+    handle.submit_turn("Retry".to_string(), Vec::new());
+    finished = false;
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let events = drain_events(&mut rx);
+            finished |= events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::TurnFinished));
+            if client.seen_requests().len() >= 6 && finished {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let requests = client.seen_requests();
+    assert!(
+        completed.is_ok(),
+        "retry did not finish; requests={} last={:?}",
+        requests.len(),
+        requests
+            .last()
+            .map(|request| request.last().map(Message::text_lossy))
+    );
+    assert_eq!(requests.len(), 6);
+    assert!(request_has_reminder(&requests[2]));
+    assert!(!request_has_reminder(&requests[3]));
+    assert!(request_has_reminder(&requests[4]));
+    assert!(!request_has_reminder(&requests[5]));
+    drop(handle);
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_background_outcomes_are_ordered_and_observed_once() {
+    let dir = expectation_test_dir("job_outcomes");
+    let client = Arc::new(MockProvider::new(Vec::new()));
+    let mut agent = expectation_agent(client.clone(), &dir, 3);
+    for (id, command, state) in [
+        (
+            2,
+            "test -f second",
+            crate::tool::jobs::JobState::Done { exit_code: None },
+        ),
+        (
+            1,
+            "printf first >> expectation.txt",
+            crate::tool::jobs::JobState::Done { exit_code: Some(0) },
+        ),
+        (3, "test -f third", crate::tool::jobs::JobState::TimedOut),
+        (4, "test -f fourth", crate::tool::jobs::JobState::Killed),
+        (
+            5,
+            "test -f fifth",
+            crate::tool::jobs::JobState::Done { exit_code: Some(1) },
+        ),
+    ] {
+        observe_finished_job(
+            &mut agent,
+            crate::tool::jobs::meta::JobMeta {
+                id,
+                pid: 0,
+                state,
+                command: command.to_string(),
+                started_at: 0,
+                finished_at: Some(1),
+                timeout_secs: 1,
+                log_path: String::new(),
+                timeout: false,
+            },
+        );
+    }
+    assert_eq!(
+        agent
+            .observed_finished_jobs
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3, 4, 5]
+    );
+    assert!(expectation_some(agent.expectations.as_mut())
+        .on_finish()
+        .is_some());
+    expectation_some(agent.expectations.as_mut()).clear_pending();
+
+    for id in 1..=5 {
+        observe_finished_job(
+            &mut agent,
+            crate::tool::jobs::meta::JobMeta {
+                id,
+                pid: 0,
+                state: crate::tool::jobs::JobState::Done { exit_code: Some(0) },
+                command: "duplicate".to_string(),
+                started_at: 0,
+                finished_at: Some(1),
+                timeout_secs: 1,
+                log_path: String::new(),
+                timeout: false,
+            },
+        );
+    }
+    assert_eq!(agent.observed_finished_jobs.len(), 5);
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expectation_reference_pack_runs_harness_test_component() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = expectation_test_dir("reference_pack");
+    let bin = dir.join(".harness/bin");
+    expectation_ok(fs::create_dir_all(&bin));
+    let mock_harness = bin.join("harness");
+    expectation_ok(fs::write(
+        &mock_harness,
+        "#!/bin/sh\n[ \"$1\" = run ] && [ \"$2\" = test -o \"$2\" = check -o \"$2\" = verify ]\n",
+    ));
+    let mut permissions = expectation_ok(fs::metadata(&mock_harness)).permissions();
+    permissions.set_mode(0o755);
+    expectation_ok(fs::set_permissions(&mock_harness, permissions));
+
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("edit", "printf change >> expectation.txt", 100),
+        text_response("First finish.", 100),
+        bash_tool_response("test", "harness run test", 100),
+        text_response("Tests remind about remaining checks.", 100),
+        bash_tool_response("check", "harness run check", 100),
+        text_response("All checks passed.", 100),
+    ]));
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    cfg.expectations = Some(expectation_ok(
+        crate::rules::expectations::ExpectationPack::parse(include_str!(
+            "../../../../plans/expectations-harness.json"
+        )),
+    ));
+    cfg.yolo = true;
+    let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Yolo);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Edit and run the reference verification", &tx).await;
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 6);
+    assert!(expectation_some(requests[2].last())
+        .text_lossy()
+        .contains("changed files"));
+    assert!(expectation_some(requests[4].last())
+        .text_lossy()
+        .contains("format"));
+    assert!(!drain_events(&mut rx)
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Error(_))));
+    expectation_ok(fs::remove_dir_all(dir));
+}
+
+#[tokio::test]
+async fn expectation_clear_history_and_session_load_start_fresh() {
+    let dir = expectation_test_dir("reset");
+    let client = Arc::new(MockProvider::new(vec![text_response("Fresh turn.", 100)]));
+    let mut agent = expectation_agent(client.clone(), &dir, 1);
+    agent.observe_expectation(crate::rules::expectations::Observation::Bash {
+        command: "printf change >> expectation.txt",
+        failed: false,
+    });
+    assert!(expectation_some(agent.expectations.as_mut())
+        .on_finish()
+        .is_some());
+    agent.clear_history();
+    assert!(expectation_some(agent.expectations.as_mut())
+        .on_finish()
+        .is_none());
+
+    agent.observe_expectation(crate::rules::expectations::Observation::Bash {
+        command: "printf again >> expectation.txt",
+        failed: false,
+    });
+    let session = crate::session::Session::new("test-model".to_string(), dir.clone());
+    agent.load_session(&session);
+    assert!(expectation_some(agent.expectations.as_mut())
+        .on_finish()
+        .is_none());
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Fresh session", &tx).await;
+    assert_eq!(client.seen_requests().len(), 1);
+    assert!(!request_has_reminder(&client.seen_requests()[0]));
+    expectation_ok(fs::remove_dir_all(dir));
 }
 
 #[tokio::test]
