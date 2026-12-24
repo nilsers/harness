@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Remove history repair from Phase 1: delete `agent/pairing.rs` (`repair_tool_pairing`); `load_messages` now drops orphaned tool results instead of synthesizing responses for dangling calls, and `rebuild_system_prompt` no longer rewrites typed history. Deep-JSON reframing stays request-side in `llm/sanitize.rs` [#TBD] (`agent::tests::load_messages_drops_orphaned_tool_results`, `llm::sanitize` tests, `./scripts/check.sh`)
+- Remove history repair from Phase 1: delete `agent/pairing.rs` (`repair_tool_pairing`); `load_messages` now drops orphaned tool results instead of synthesizing responses for dangling calls, and `rebuild_system_prompt` no longer rewrites typed history. Deep-JSON reframing stays request-side in `llm/sanitize.rs` [#db30555] (`agent::tests::load_messages_drops_orphaned_tool_results`, `llm::sanitize` tests, `./scripts/check.sh`)
 
 ## [3.0.1] – 2026-12-24
 

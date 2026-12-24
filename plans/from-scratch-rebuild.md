@@ -839,3 +839,6 @@ the target architecture silently.)
 
 - 2026-12-24, provider milestones: moved shared message, image, usage, and reasoning types into `harness-providers`; added typed message roles and a shared provider contract. Added canonical HTTP event streams. Agent and provider suites plus the full workspace gate passed. A turn-loop event-collection experiment was reverted because it broke actor `Send` bounds; the existing turn loop remains unchanged.
 - 2026-12-24, session milestones: provider requests now project from `SessionLog`; `Session.messages` was removed in favor of a legacy-only JSON import type. JSONL session files store metadata plus sequenced events, with legacy JSON import and sequence validation. Full workspace verification passed at commits `8752c3a`, `4c9ab88`, and `9d7914d`.
+
+
+- 2026-12-24, Phase 1 (goal-mode run): deleted `agent/pairing.rs`; `load_messages` drops orphaned tool results instead of synthesizing responses; `rebuild_system_prompt` only seeds an empty log. Decision: did NOT rename `domain_log.rs`/`LogEntry` — it is the serde wire format for persisted JSONL sessions. Evidence: commit `db30555`, `cargo test --workspace` (583 passed), clippy clean, pre-commit hook green. Result: green.
