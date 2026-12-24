@@ -88,7 +88,7 @@ still defined in `harness-providers/src/lib.rs`.
 `agent/tools.rs`, and `policy.rs` risk classification still keys off
 `ToolKind`.
 
-- [ ] Port `bash` (with `tool/jobs/`), `execute_code` (persistent Python,
+- [~] Port `bash` (with `tool/jobs/`), `execute_code` (persistent Python,
       IPC host), `skill`, and `tasks` onto `Tool`; add `risk(&self, args)`
       to the trait.
 - [ ] Delete `ToolKind`, `ToolRoute`, `tool_definitions_for`, the match

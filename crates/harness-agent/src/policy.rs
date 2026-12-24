@@ -38,6 +38,18 @@ impl Policy {
         }
     }
 
+    pub fn risk_for_tool(&self, tool: &dyn crate::registry::Tool, args: &Value) -> Risk {
+        tool.risk(args, &self.workdir)
+    }
+
+    pub fn plan_decision_for_tool(
+        &self,
+        tool: &dyn crate::registry::Tool,
+        args: &Value,
+    ) -> PlanModeDecision {
+        tool.plan_decision(args)
+    }
+
     pub fn risk(&self, tool: ToolKind, args: &Value) -> Risk {
         let payload = args.to_string();
         match classify_command_risk(tool, &payload, &self.workdir) {

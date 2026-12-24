@@ -22,6 +22,7 @@ pub mod plan;
 pub mod policy;
 pub mod prefs;
 pub mod pricing;
+pub mod registry;
 pub mod session;
 pub mod skills;
 pub mod snapshots;

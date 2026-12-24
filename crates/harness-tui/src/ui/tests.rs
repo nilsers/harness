@@ -1494,11 +1494,11 @@ fn footer_and_model_picker_reflect_model_specific_context_windows() {
     // Model picker renders context window badges for each model
     small_mlx.model_selection = Some(ModelSelection::new(
         vec![
-            "gpt-4.1".to_string(),
-            "gpt-4o".to_string(),
-            "llama-3-8b".to_string(),
+            "gpt-4.1-1m".to_string(),
+            "gpt-4o-128k".to_string(),
+            "llama-3-8b-8k".to_string(),
         ],
-        "gpt-4o".to_string(),
+        "gpt-4o-128k".to_string(),
     ));
     draw(&mut terminal, &mut small_mlx, &Palette::ansi()).unwrap();
     let modal = buffer_to_string(&terminal);
