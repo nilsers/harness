@@ -61,8 +61,6 @@ pub struct Agent<C: Provider> {
     pub(super) budgets: ModelBudgets,
     pub(super) log: SessionLog,
     pub(super) configured_system_prompt: String,
-    pub(super) mcp_resources_context: String,
-    pub(super) mcp_prompts_context: String,
     pub(super) system_prompt: String,
     pub(super) workdir: PathBuf,
     pub(super) components: ComponentRegistry,
@@ -166,8 +164,6 @@ impl<C: Provider> Agent<C> {
             budgets,
             log: SessionLog::new(),
             configured_system_prompt,
-            mcp_resources_context: String::new(),
-            mcp_prompts_context: String::new(),
             system_prompt: String::new(),
             python: PythonSession::new(workdir.clone()),
             workdir,
@@ -228,13 +224,6 @@ impl<C: Provider> Agent<C> {
     }
 
     pub async fn with_mcp_manager(mut self, mcp: Arc<McpManager>) -> Self {
-        if self.eager_mcp {
-            self.mcp_resources_context = mcp.resources_context().await;
-            self.mcp_prompts_context = mcp.prompts_context().await;
-        } else {
-            self.mcp_resources_context = mcp.lazy_discovery_summary().await;
-            self.mcp_prompts_context.clear();
-        }
         self.mcp = mcp;
         self.refresh_python_host_bridge();
         self.rebuild_system_prompt();
@@ -253,10 +242,9 @@ impl<C: Provider> Agent<C> {
             self.skills.model_prompt()
         );
         let with_progress = append_progress_section(base, self.progress_updates);
-        let with_tasks = append_tasks_section(with_progress, self.tasks_enabled);
-        let with_resources =
-            append_mcp_resources_section(&with_tasks, self.mcp_resources_context.clone());
-        append_mcp_resources_section(&with_resources, self.mcp_prompts_context.clone())
+        // MCP resources/prompts are surfaced via `h.mcp` discovery and the
+        // `/mcp` inventory, never injected into the system prompt.
+        append_tasks_section(with_progress, self.tasks_enabled)
     }
 
     fn rebuild_system_prompt(&mut self) {
@@ -797,14 +785,6 @@ fn append_progress_section(system_prompt: String, enabled: bool) -> String {
         format!("{system_prompt}\n\n{}", progress::PROMPT_SECTION)
     } else {
         system_prompt
-    }
-}
-
-fn append_mcp_resources_section(system_prompt: &str, resources: String) -> String {
-    if resources.is_empty() {
-        system_prompt.to_string()
-    } else {
-        format!("{system_prompt}\n\n{resources}")
     }
 }
 

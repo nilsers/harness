@@ -2173,11 +2173,11 @@ async fn opt_out_disables_tasks_tool_prompts_and_disk_writes_and_preserves_mcp_o
         "disabled tasks must not write .md file"
     );
 
-    // Simulate MCP context + toggle off/on preserving MCP resources context
-    agent.mcp_resources_context = "# MCP Resources\n- res://demo".to_string();
+    // MCP resources/prompts are not injected into the system prompt;
+    // toggling tasks must not add or remove MCP context.
     agent.set_tasks_enabled(true);
     assert!(agent.system_prompt_text().contains("# Task Tracking"));
-    assert!(agent.system_prompt_text().contains("res://demo"));
+    assert!(!agent.system_prompt_text().contains("MCP Resources"));
     assert!(agent
         .all_tool_definitions()
         .await
@@ -2186,7 +2186,7 @@ async fn opt_out_disables_tasks_tool_prompts_and_disk_writes_and_preserves_mcp_o
 
     agent.set_tasks_enabled(false);
     assert!(!agent.system_prompt_text().contains("# Task Tracking"));
-    assert!(agent.system_prompt_text().contains("res://demo"));
+    assert!(!agent.system_prompt_text().contains("MCP Resources"));
     let _ = fs::remove_dir_all(&store_dir);
 }
 

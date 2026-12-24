@@ -7,5 +7,6 @@ pub mod calls;
 pub mod lifecycle;
 pub(crate) mod metadata;
 mod protocol;
+pub mod rmcp_client;
 
 pub use lifecycle::McpServer;

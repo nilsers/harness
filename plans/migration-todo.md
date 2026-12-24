@@ -119,11 +119,11 @@ JSON-RPC framing.
       code, and protocol code in `lib.rs`; replace
       `crates/harness-mcp/src/bin/rmcp-spike-server.rs` with a real
       fixture server used by integration tests.
-- [ ] Delete `mcp_resources_context` / `mcp_prompts_context` assembly
+- [x] Delete `mcp_resources_context` / `mcp_prompts_context` assembly
       (`agent/mod.rs:64-65, 232-259`); resources/prompts are surfaced
       through `tool_search` and `/mcp` inventory only. Keep elicitation,
       routed through `AgentEvent::RequestElicitation`.
-- [ ] Delete `docs/mcp-gaps.md`, `docs/mcp-plan.md`, `docs/mcp-review.md`
+- [ ] Delete `docs/mcp-gaps.md`, `docs/mcp-plan.md`, `docs/mcp-review.md` (deferred with transport switch)
       (SDK-implemented or obsolete).
 - [ ] Verify: fixture-server integration test passes (list, search, call,
       error, timeout); `harness-mcp` non-test LOC under 1,500;
