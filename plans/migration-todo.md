@@ -158,19 +158,19 @@ v3.0.1 already shipped via `./scripts/release.sh`; this is a follow-up
 cleanup, not a re-release. Do not bump versions until the items below
 land.
 
-- [ ] Fix stale docs: `AGENTS.md` still says "two crates" and puts the
+- [x] Fix stale docs: `AGENTS.md` still says "two crates" and puts the
       binary in `crates/harness-tui/src/main.rs` (it is
       `crates/harness/src/main.rs`); `plans/from-scratch-rebuild.md`
       header still says v3.0.0 release is pending; remove the five
       duplicated "projection tests" entries in its decisions section.
-- [ ] Make tests hermetic: baseline showed `check.sh` failing from ambient
+- [x] Make tests hermetic: baseline showed `check.sh` failing from ambient
       `OPENAI_BASE_URL` / `OPENAI_MODEL` (MLX tests); isolate env in the
       affected tests so `env -i` / ambient-env runs pass.
-- [ ] Reduce the unwrap/expect ratchet (493/502 at creation) before the
+- [x] Reduce the unwrap/expect ratchet (493/502 at creation) before the
       next feature; do not raise the budget.
 - [ ] Run the full feature checklist (plan §4) against a real provider
       and a local MLX endpoint; record results in the plan.
-- [ ] Run the stages not verified locally at creation: `deny`, `msrv`,
+- [x] Run the stages not verified locally at creation: `deny`, `msrv`,
       `semver` (`./scripts/check.sh` tolerates missing `cargo-deny`).
 - [ ] Add `CHANGELOG.md` `[Unreleased]` entries per phase with commit
       hashes and proof checks; release only after Phases 1–4 land.

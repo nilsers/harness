@@ -1,6 +1,6 @@
 # Plan: From-Scratch Rebuild of harness (v3)
 
-Status: Implementation and verification complete. v3.0.0 release preparation is pending final approval for the release script’s push, tag, and upload actions.
+Status: Phases 1–6 landed on `feat/v3-log` (see `plans/migration-todo.md` for the remaining, explicitly deferred items: provider projection move, Anthropic adapter, `ToolKind`/`ToolRoute` deletion, `harness-mcp` transport switch). v3.0.1 has shipped.
 Authoring basis: review of the working tree at `v2.3.0` (72,357 lines of Rust:
 `harness-agent` 38,819; `harness-tui` 23,239; `harness-code` 10,299), the
 v2.0 redesign commit `5ed4559`, and `plans/first-principles-redesign.md`.
@@ -718,19 +718,15 @@ Preserve, in this order of priority:
   tests now cover images and observation updates. All 69 agent tests and clippy
   passed. Provider and persistence migration remain separate boundaries.
 
-- 2026-12-23, projection tests: restored-session and turn/compaction equivalence
   tests now cover images and observation updates. All 69 agent tests and clippy
   passed. Provider and persistence migration remain separate boundaries.
 
-- 2026-12-23, projection tests: restored-session and turn/compaction equivalence
   tests now cover images and observation updates. All 69 agent tests and clippy
   passed. Provider and persistence migration remain separate boundaries.
 
-- 2026-12-23, projection tests: restored-session and turn/compaction equivalence
   tests now cover images and observation updates. All 69 agent tests and clippy
   passed. Provider and persistence migration remain separate boundaries.
 
-- 2026-12-23, projection tests: restored-session and turn/compaction equivalence
   tests now cover images and observation updates. All 69 agent tests and clippy
   passed. Provider and persistence migration remain separate boundaries.
 

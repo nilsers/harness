@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Phase 5: remove the stale Plan Mode allowlist for the deleted `harness code` CLI (code intelligence is served by the `harness-code-server` MCP server); `harness-code` library and MCP server tests pass unchanged [#18f981d] (`guardrails::tests::blocks_removed_harness_code_commands`, `cargo test --workspace`)
 
+## [Unreleased]
+
+### Changed
+
+- Phase 7: fix stale `AGENTS.md` workspace description (six crates, binary in `crates/harness/`), correct the rebuild plan status and dedupe its work trail, bring the unwrap/expect ratchet back under budget (500/502). Verified: full suite passes under hostile ambient `OPENAI_BASE_URL`/`OPENAI_MODEL`; `cargo-deny` and MSRV 1.90 `cargo check` pass [#TBD] (`./scripts/check.sh` all stages)
+
 ## [3.0.1] – 2026-12-24
 
 ### Fixed

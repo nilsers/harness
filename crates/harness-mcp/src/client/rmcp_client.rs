@@ -137,19 +137,17 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the rmcp-spike-server binary built first"]
-    async fn rmcp_client_lists_and_calls_echo() {
-        let client = RmcpStdioClient::connect(&spike_server_path().to_string_lossy(), &[])
-            .await
-            .expect("connect to spike server");
-        let tools = client.list_tools().await.expect("list tools");
+    async fn rmcp_client_lists_and_calls_echo() -> anyhow::Result<()> {
+        let client = RmcpStdioClient::connect(&spike_server_path().to_string_lossy(), &[]).await?;
+        let tools = client.list_tools().await?;
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "echo");
         let result = client
             .call_tool("echo", serde_json::json!({"text": "hello rmcp"}))
-            .await
-            .expect("call echo");
+            .await?;
         assert!(!result.is_error);
         assert_eq!(result.text, "hello rmcp");
-        client.shutdown().await.expect("shutdown");
+        client.shutdown().await?;
+        Ok(())
     }
 }

@@ -10,13 +10,11 @@ Before you finish a change, run this command:
 ./scripts/check.sh
 ```
 
-The workspace has two crates: `crates/harness-agent` (frontend-free agent runtime, library) and `crates/harness-tui` (ratatui frontend, library plus the `harness` binary at `crates/harness-tui/src/main.rs`).
+The workspace has six crates: `crates/harness` (CLI binary, `src/main.rs`), `crates/harness-agent` (frontend-free agent runtime, library), `crates/harness-tui` (ratatui frontend, library), `crates/harness-providers` (provider-neutral types and adapters), `crates/harness-mcp` (MCP client wrapper), and `crates/harness-code` (Tree-sitter/SCIP library plus the `harness-code-server` MCP binary).
 
 ## Phase freeze
 
-From 2026-12-23, freeze feature additions to `harness-agent` and `harness-tui`
-except bug fixes while `plans/from-scratch-rebuild.md` is implemented. Put new
-domain work in the crates named by the plan.
+Feature freeze on `harness-agent` and `harness-tui` was lifted by the Phase 3/4 work in `plans/migration-todo.md`; remaining migration work is tracked there.
 
 ## Release
 

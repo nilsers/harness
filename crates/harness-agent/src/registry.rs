@@ -332,9 +332,9 @@ mod tests {
         };
         let result = registry
             .call("echo", serde_json::json!({"text": "ok"}), &ctx)
-            .await
-            .expect("echo should run");
-        assert_eq!(result.text, "ok");
+            .await;
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().text, "ok");
         assert!(registry.call("missing", Value::Null, &ctx).await.is_err());
     }
 
