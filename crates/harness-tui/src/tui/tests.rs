@@ -1245,6 +1245,44 @@ fn type_enter(app: &mut UiState, text: &str) {
 }
 
 #[tokio::test]
+async fn model_command_with_argument_is_not_sent_as_prompt() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = UiState::new(
+        "gpt-4o".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Arc::new(MockLlmClient);
+    let agent = AgentHandle::spawn(
+        Agent::new(client, &test_config(), ExecutionMode::Auto),
+        tx.clone(),
+    );
+    let mut active_task = None;
+
+    type_enter(&mut app, "/model gpt-5");
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+
+    assert_eq!(app.model, "gpt-5");
+    assert!(active_task.is_none());
+    assert!(rx.try_recv().is_err());
+    assert!(!app.transcript.iter().any(|item| matches!(
+        item,
+        TranscriptItem::User(text) if text == "/model gpt-5"
+    )));
+}
+
+#[tokio::test]
 async fn effort_selection_survives_model_switches_and_persists_per_model() {
     let dir = temp_test_dir("effort_models");
     let store = harness_agent::prefs::PrefsStore::at_path(dir.join("prefs.json"));

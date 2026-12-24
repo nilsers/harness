@@ -84,6 +84,12 @@ pub(super) fn reduce_key(app: &UiState, key: KeyEvent, busy: bool) -> KeyEffect 
     if app.vim_mode == Some(VimMode::Normal) && !app.input.starts_with('/') {
         return KeyEffect::Vim;
     }
+    if key.code == KeyCode::Enter
+        && !key.modifiers.contains(KeyModifiers::SHIFT)
+        && super::is_complete_slash_command(&app.input)
+    {
+        return KeyEffect::Completion;
+    }
     if has_completion(app) {
         return KeyEffect::Completion;
     }
