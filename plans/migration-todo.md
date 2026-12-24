@@ -148,7 +148,7 @@ application in the async loop, read-only rendering, and the
 `state -> tui` import budget held at 0.
 
 - [x] `reduce_key` / `KeyEffect` classifier and read-only rendering exist.
-- [ ] Audit: headless `--goal` in `crates/harness/` is a printer over
+- [x] Audit: headless `--goal` in `crates/harness/` is a printer over
       `AgentEvent` and drives the same actor as the TUI; no `App` type
       remains; `./scripts/check.sh` green.
 
