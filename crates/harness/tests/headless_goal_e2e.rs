@@ -65,65 +65,14 @@ impl MockLlm {
             let shutdown = Arc::clone(&shutdown);
             thread::spawn(move || {
                 listener.set_nonblocking(true).ok();
+                // Each connection gets its own thread: the client may open
+                // a second connection while one is still being served.
                 while !shutdown.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            stream
-                                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-                                .ok();
-                            let mut buf = Vec::new();
-                            let mut chunk = [0u8; 8192];
-                            loop {
-                                match stream.read(&mut chunk) {
-                                    Ok(0) | Err(_) => break,
-                                    Ok(n) => {
-                                        buf.extend_from_slice(&chunk[..n]);
-                                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            let body_start = buf
-                                .windows(4)
-                                .position(|w| w == b"\r\n\r\n")
-                                .map(|i| i + 4)
-                                .unwrap_or(0);
-                            let body: Value = serde_json::from_slice(&buf[body_start..])
-                                .unwrap_or_else(|_| json!({}));
-                            if let Ok(mut guard) = requests.lock() {
-                                guard.push(body.clone());
-                            }
-                            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                            // Summarizer calls carry no tools.
-                            let resp = if body.get("tools").is_none() {
-                                text_response("Checkpoint: earlier steps summarized.")
-                            } else {
-                                match n {
-                                    1 => tool_call_response(
-                                        "e2e-1",
-                                        "bash",
-                                        json!({"command": "printf 'hello\\n' > greeting.txt"}),
-                                    ),
-                                    2 => tool_call_response(
-                                        "e2e-2",
-                                        "bash",
-                                        json!({"command": "cat greeting.txt"}),
-                                    ),
-                                    _ => text_response(
-                                        "[!SUMMARY] Wrote greeting.txt and verified its contents.",
-                                    ),
-                                }
-                            };
-                            let Ok(payload) = serde_json::to_string(&resp) else {
-                                continue;
-                            };
-                            let _ = write!(
-                                stream,
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                payload.len(),
-                                payload
-                            );
+                        Ok((stream, _)) => {
+                            let requests = Arc::clone(&requests);
+                            let calls = Arc::clone(&calls);
+                            thread::spawn(move || handle_connection(stream, requests, calls));
                         }
                         Err(_) => thread::sleep(std::time::Duration::from_millis(5)),
                     }
@@ -142,6 +91,95 @@ impl MockLlm {
     fn base_url(&self) -> String {
         format!("http://{}/v1", self.addr)
     }
+}
+
+fn handle_connection(
+    mut stream: std::net::TcpStream,
+    requests: Arc<Mutex<Vec<Value>>>,
+    calls: Arc<AtomicUsize>,
+) {
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .ok();
+    while serve_one(&mut stream, &requests, &calls) {}
+}
+
+fn serve_one(
+    stream: &mut std::net::TcpStream,
+    requests: &Arc<Mutex<Vec<Value>>>,
+    calls: &Arc<AtomicUsize>,
+) -> bool {
+    // Read exactly Content-Length bytes of body. Breaking on the header
+    // separator alone drops a body that arrived in the same segment.
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut content_length = 0usize;
+    while content_length == 0 || buf.len() < body_start(&buf) + content_length {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if content_length == 0 {
+                    if let Some(len) = parse_content_length(&buf) {
+                        content_length = len;
+                    }
+                }
+            }
+        }
+    }
+    if buf.windows(4).all(|w| w != b"\r\n\r\n") {
+        return false;
+    }
+    let start = body_start(&buf);
+    let body: Value = serde_json::from_slice(&buf[start..]).unwrap_or_else(|_| json!({}));
+    if let Ok(mut guard) = requests.lock() {
+        guard.push(body.clone());
+    }
+    let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+    // Summarizer calls carry no tools.
+    let resp = if body.get("tools").is_none() {
+        text_response("Checkpoint: earlier steps summarized.")
+    } else {
+        match n {
+            1 => tool_call_response(
+                "e2e-1",
+                "bash",
+                json!({"command": "printf 'hello\\n' > greeting.txt"}),
+            ),
+            2 => tool_call_response("e2e-2", "bash", json!({"command": "cat greeting.txt"})),
+            _ => text_response("[!SUMMARY] Wrote greeting.txt and verified its contents."),
+        }
+    };
+    let Ok(payload) = serde_json::to_string(&resp) else {
+        return false;
+    };
+    // Keep-alive, not Connection: close: reqwest pools connections, and
+    // racing a pooled-but-closed socket surfaces as an intermittent
+    // "HTTP request failed" on the next call.
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    true
+}
+
+fn body_start(buf: &[u8]) -> usize {
+    buf.windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .unwrap_or(0)
+}
+
+fn parse_content_length(buf: &[u8]) -> Option<usize> {
+    let headers = std::str::from_utf8(&buf[..body_start(buf)]).ok()?;
+    headers.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower
+            .strip_prefix("content-length:")
+            .and_then(|v| v.trim().parse().ok())
+    })
 }
 
 impl Drop for MockLlm {
