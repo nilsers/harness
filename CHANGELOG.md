@@ -11,31 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Remove history repair from Phase 1: delete `agent/pairing.rs` (`repair_tool_pairing`); `load_messages` now drops orphaned tool results instead of synthesizing responses for dangling calls, and `rebuild_system_prompt` no longer rewrites typed history. Deep-JSON reframing stays request-side in `llm/sanitize.rs` [#db30555] (`agent::tests::load_messages_drops_orphaned_tool_results`, `llm::sanitize` tests, `./scripts/check.sh`)
 
-## [Unreleased]
 
 ### Changed
 
 - Phase 2: move the OpenAI-compatible client, SSE accumulator, and request sanitizer into `harness-providers`; `harness-agent::llm` is now a re-export shim. The turn loop always drives `Provider::stream()` (no `chat_completion` branch), `LlmClient` is deleted, and both mocks are `MockProvider`. Drop the hand-maintained context-window family table (server metadata and explicit size tags only) and the 180-day table staleness gates; add a `StubProvider` proving a second adapter needs no agent change [#33db4db] (`cargo test --workspace`, `cargo clippy --all-targets -- -D warnings`)
 
-## [Unreleased]
 
 ### Changed
 
 - Phase 3 (partial): promote `registry.rs` to a real module with a corrected `ToolDefinition` shape, `risk()`/`plan_decision()` on `Tool`, builtin `BashTool`/`ExecuteCodeTool` wrappers, and `ToolRegistry::search` for `tool_search`. `Policy` gains `risk_for_tool`/`plan_decision_for_tool` delegating to the trait. `ToolKind`/`ToolRoute` dispatch in `agent/tools.rs` is kept because it backs persisted sessions and MCP routing; deleting it is a separate, larger migration [#0b7e53e] (`registry::tests`, `cargo test --workspace`)
 
-## [Unreleased]
 
 ### Changed
 
 - Phase 4 (partial): MCP resources/prompts are no longer injected into the system prompt (discovery via `h.mcp` / `/mcp` only), and add an `rmcp`-backed stdio client (`client::rmcp_client`) with list/call/resource/prompt support, verified against `rmcp-spike-server`. The legacy hand-rolled `McpServer` transport remains for trust/OAuth/elicitation/HTTP until the manager is switched over [#91cfa3b] (`client::rmcp_client::tests::rmcp_client_lists_and_calls_echo`, `cargo test --workspace`)
 
-## [Unreleased]
 
 ### Changed
 
 - Phase 5: remove the stale Plan Mode allowlist for the deleted `harness code` CLI (code intelligence is served by the `harness-code-server` MCP server); `harness-code` library and MCP server tests pass unchanged [#18f981d] (`guardrails::tests::blocks_removed_harness_code_commands`, `cargo test --workspace`)
 
-## [Unreleased]
 
 ### Changed
 
