@@ -842,3 +842,5 @@ the target architecture silently.)
 
 
 - 2026-12-24, Phase 1 (goal-mode run): deleted `agent/pairing.rs`; `load_messages` drops orphaned tool results instead of synthesizing responses; `rebuild_system_prompt` only seeds an empty log. Decision: did NOT rename `domain_log.rs`/`LogEntry` — it is the serde wire format for persisted JSONL sessions. Evidence: commit `db30555`, `cargo test --workspace` (583 passed), clippy clean, pre-commit hook green. Result: green.
+
+- 2026-12-24, Phase 2 (goal-mode run): moved OpenAiClient/SseAccumulator/sanitize into `harness-providers` (debug_log moved there too, re-exported by harness-code). Turn loop now always uses `Provider::stream()`; `LlmClient` deleted; mocks renamed `MockProvider`. Dropped the context-window family table and 180-day staleness gates; `StubProvider` proves a second adapter. Decision: `ChatCompletionRequest/Response` stay in harness-providers (wire types, not agent state); projection into providers and full Anthropic adapter deferred — `project_openai_messages` still lives in `domain_log.rs`. Evidence: commit `33db4db`, 581 tests passed, clippy clean. Result: green.

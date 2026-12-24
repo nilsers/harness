@@ -1,6 +1,5 @@
 use std::fmt;
 
-/// Last date the model context-window table was re-checked against provider
 pub const DEFAULT_CLOUD_CONTEXT_WINDOW: u64 = 128_000;
 pub const DEFAULT_MLX_CONTEXT_WINDOW: u64 = 32_768;
 pub const MIN_CONTEXT_WINDOW: u64 = 1_024;
