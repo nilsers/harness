@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Route complete slash commands with arguments through the TUI command dispatcher instead of sending them to the LLM [#9928398] (`model_command_with_argument_is_not_sent_as_prompt`, `./scripts/check.sh` all tests passed)
+
 ## [3.0.0] – 2026-12-24
 
 ### Changed
