@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Phase 5: remove the stale Plan Mode allowlist for the deleted `harness code` CLI (code intelligence is served by the `harness-code-server` MCP server); `harness-code` library and MCP server tests pass unchanged [#TBD] (`guardrails::tests::blocks_removed_harness_code_commands`, `cargo test --workspace`)
+- Phase 5: remove the stale Plan Mode allowlist for the deleted `harness code` CLI (code intelligence is served by the `harness-code-server` MCP server); `harness-code` library and MCP server tests pass unchanged [#18f981d] (`guardrails::tests::blocks_removed_harness_code_commands`, `cargo test --workspace`)
 
 ## [3.0.1] – 2026-12-24
 
