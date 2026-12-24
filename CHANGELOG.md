@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Phase 7: fix stale `AGENTS.md` workspace description (six crates, binary in `crates/harness/`), correct the rebuild plan status and dedupe its work trail, bring the unwrap/expect ratchet back under budget (500/502). Verified: full suite passes under hostile ambient `OPENAI_BASE_URL`/`OPENAI_MODEL`; `cargo-deny` and MSRV 1.90 `cargo check` pass [#TBD] (`./scripts/check.sh` all stages)
+- Phase 7: fix stale `AGENTS.md` workspace description (six crates, binary in `crates/harness/`), correct the rebuild plan status and dedupe its work trail, bring the unwrap/expect ratchet back under budget (500/502). Verified: full suite passes under hostile ambient `OPENAI_BASE_URL`/`OPENAI_MODEL`; `cargo-deny` and MSRV 1.90 `cargo check` pass [#b46c3d3] (`./scripts/check.sh` all stages)
 
 ## [3.0.1] – 2026-12-24
 
