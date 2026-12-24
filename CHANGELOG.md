@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Add opt-in `--expectations <path>` packs with deterministic cross-event triggers, requirements, capped ephemeral reminders, background-job observations, and fail-closed startup validation (`rules::expectations`, agent expectation integration tests, binary startup tests; focused tests, workspace Clippy, and repository rules passed). [#3fb1924] (`./scripts/check.sh test`: 621 passed, 1 ignored; workspace Clippy and repository rules passed).
+
 ### Changed
 
 - Improve e2e tests and evals: `evals/tasks` mock suite now covers all six cases (added `failure_adaptation` with a failing first attempt and `trivial_restraint`); fix session discovery globbing `.jsonl` files; rewrite `evals/scip` to drive `harness-code-server` over MCP (the `harness code` CLI was removed in Phase 5), with `line_span`/`kind_equals`/`name_equals`/`field_equals` matchers and a real `scip, stale` assertion (14/14); add deterministic headless `--goal` e2e tests (`crates/harness/tests/headless_goal_e2e.rs`) against a scripted mock LLM (`headless_goal_runs_bash_tools_and_completes`, `headless_goal_without_api_key_exits_before_running`)
