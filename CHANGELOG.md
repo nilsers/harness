@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Ship `harness-code-server` alongside `harness` in releases: the GitHub Release workflow and the local macOS upload script now build, package, checksum, and upload `harness-code-server-macos-aarch64` (`.tar.gz` and `.sha256`) next to the main binary. ([#release])
+
 - Gate reasoning-effort selection by what the active model supports. `ModelEntry` now parses server-reported reasoning metadata (`supported_reasoning_effort`, `supported_reasoning_levels`, and the models.dev-style `reasoning.effort` capability, tolerating `null` entries), and a static fallback table covers OpenAI `gpt-5.2`+ (`xhigh`), Claude adaptive-thinking families, and `qwen3`. The `/effort` picker lists only supported levels, `/effort <value>` rejects unsupported values, and `--reasoning-effort` / `OPENAI_REASONING_EFFORT` warn and fall back to the server default for unsupported levels. Models with no reported or tabulated metadata keep all levels, preserving behavior for local servers (`model_entry_reports_supported_reasoning_effort_field`, `supported_reasoning_efforts_prefers_server_report_over_static_table`, `client_seeds_reported_reasoning_efforts_and_supports_queries`, `effort_selection_filters_options_by_supported_efforts`, `renders_effort_selection_modal_with_preselected_active_level`; workspace tests 628 passed, 1 ignored; rules, fmt, clippy, deny, semver stages passed). [#df5affe]
 
 ## [3.2.0] – 2026-12-24

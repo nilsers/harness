@@ -19,6 +19,7 @@ TAG="v${VERSION}"
 TARGET="aarch64-apple-darwin"
 BINARY="harness"
 NAME="harness-macos-aarch64"
+CODE_NAME="harness-code-server-macos-aarch64"
 
 if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   echo "ERROR: Version must be semver (e.g. 0.2.0)"
@@ -62,15 +63,19 @@ echo "Building ${BINARY} for ${TARGET}..."
 
 echo "Packaging ${NAME}..."
 cp "${REPO_ROOT}/target/${TARGET}/release/${BINARY}" "${DIST_DIR}/${NAME}"
-chmod +x "${DIST_DIR}/${NAME}"
+cp "${REPO_ROOT}/target/${TARGET}/release/harness-code-server" "${DIST_DIR}/${CODE_NAME}"
+chmod +x "${DIST_DIR}/${NAME}" "${DIST_DIR}/${CODE_NAME}"
 
 (
   cd "$DIST_DIR"
   tar czf "${NAME}.tar.gz" "$NAME"
+  tar czf "${CODE_NAME}.tar.gz" "$CODE_NAME"
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+    sha256sum "${CODE_NAME}.tar.gz" > "${CODE_NAME}.tar.gz.sha256"
   else
     shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+    shasum -a 256 "${CODE_NAME}.tar.gz" > "${CODE_NAME}.tar.gz.sha256"
   fi
 )
 
@@ -78,6 +83,9 @@ ASSETS=(
   "${DIST_DIR}/${NAME}"
   "${DIST_DIR}/${NAME}.tar.gz"
   "${DIST_DIR}/${NAME}.tar.gz.sha256"
+  "${DIST_DIR}/${CODE_NAME}"
+  "${DIST_DIR}/${CODE_NAME}.tar.gz"
+  "${DIST_DIR}/${CODE_NAME}.tar.gz.sha256"
 )
 
 if gh release view "$TAG" >/dev/null 2>&1; then

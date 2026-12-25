@@ -23,6 +23,7 @@ jobs:
             target: aarch64-apple-darwin
             binary: harness
             name: harness-macos-aarch64
+            code_name: harness-code-server-macos-aarch64
 
     steps:
       - uses: actions/checkout@v4
@@ -55,9 +56,12 @@ jobs:
       - name: Package binary
         run: |
           cp target/${{ matrix.target }}/release/${{ matrix.binary }} ${{ matrix.name }}
-          chmod +x ${{ matrix.name }}
+          cp target/${{ matrix.target }}/release/harness-code-server ${{ matrix.code_name }}
+          chmod +x ${{ matrix.name }} ${{ matrix.code_name }}
           tar czf ${{ matrix.name }}.tar.gz ${{ matrix.name }}
+          tar czf ${{ matrix.code_name }}.tar.gz ${{ matrix.code_name }}
           sha256sum ${{ matrix.name }}.tar.gz > ${{ matrix.name }}.tar.gz.sha256
+          sha256sum ${{ matrix.code_name }}.tar.gz > ${{ matrix.code_name }}.tar.gz.sha256
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -67,6 +71,9 @@ jobs:
             ${{ matrix.name }}
             ${{ matrix.name }}.tar.gz
             ${{ matrix.name }}.tar.gz.sha256
+            ${{ matrix.code_name }}
+            ${{ matrix.code_name }}.tar.gz
+            ${{ matrix.code_name }}.tar.gz.sha256
 
   create-release:
     name: Create GitHub Release
