@@ -181,8 +181,12 @@ def find_span(node, name=None):
             yield from find_span(v, name)
 
 
-def check_expect(expect, data):
+def check_expect(expect, data, error_text=""):
     kind = expect.get("kind")
+    if kind == "all_of":
+        return all(check_expect(sub, data, error_text) for sub in expect.get("items", []))
+    if kind == "error_contains":
+        return expect["value"].lower() in (error_text or "").lower()
     if kind == "symbol_contains":
         return any(expect["value"] in s for s in collect_strings(data))
     if kind == "name_equals":
@@ -200,6 +204,13 @@ def check_expect(expect, data):
                    for n in _walk(data))
     if kind == "count_gte":
         return _max_list_len(data) >= int(expect["value"])
+    if kind == "list_len_eq":
+        lst = data.get(expect["field"]) if isinstance(data, dict) else None
+        return isinstance(lst, list) and len(lst) == int(expect["value"])
+    if kind == "first_field_equals":
+        lst = data.get(expect["list"]) if isinstance(data, dict) else None
+        return (isinstance(lst, list) and len(lst) > 0 and isinstance(lst[0], dict)
+                and lst[0].get(expect["field"]) == expect["value"])
     if kind == "field_equals":
         return any(isinstance(n, dict) and n.get(expect["field"]) == expect["value"]
                    for n in _walk(data))
@@ -285,8 +296,10 @@ def main():
             args_map = {"tool": case["tool"], "arguments": case.get("arguments", {})}
             out = client.call(args_map["tool"], args_map["arguments"])
             got_prov = aggregate_provenance(out["data"])
-            ok = (out["exit"] == 0
-                  and check_expect(case["expect"], out["data"])
+            want_error = bool(case.get("expect_error", False))
+            exit_ok = (out["exit"] != 0) if want_error else (out["exit"] == 0)
+            ok = (exit_ok
+                  and check_expect(case["expect"], out["data"], out.get("error", ""))
                   and check_provenance(case["provenance"], got_prov))
             results.append({"id": case["id"], "ok": ok, "provenance": got_prov,
                             "exit": out["exit"], "secs": out.get("secs", 0)})

@@ -16,18 +16,22 @@ agent uses — and scores the JSON payloads.
 - `evals/scip/run.py` — runner. Builds a fixture workspace in a temp dir,
   indexes it, drives the MCP server, scores each case, writes
   `evals/scip/report.json` and a table to stdout.
-- Fixture workspace is copied from `fixture/` (deterministic Rust sample).
+- Fixture workspace is copied from `fixture/` (deterministic multi-module Rust
+  sample covering call chains, ambiguous symbol names across modules, an
+  oversized container module, `&dyn Animal` dynamic dispatch, tests, and a
+  `fixtures/` directory excluded by `.harness/scip.json`).
 
 ## Case schema
 
-| field        | meaning                                        |
-|--------------|------------------------------------------------|
-| `id`         | unique case name                               |
-| `tool`       | MCP tool name: `outline`, `show`, `search`, `def`, `refs`, `impls`, `check` |
-| `arguments`  | JSON arguments for the tool                    |
-| `expect`     | matcher: `symbol_contains`, `name_equals`, `kind_equals`, `line_span`, `line_contains`, `count_gte`, `field_equals` |
-| `provenance` | required provenance: `scip`, `scip, stale`, `syntax-only`, `none` (no provenance field), `any` |
-| `touch_file` | append a comment to this file before the call (staleness) |
+| field          | meaning                                        |
+|----------------|------------------------------------------------|
+| `id`           | unique case name                               |
+| `tool`         | MCP tool name: `outline`, `show`, `search`, `def`, `refs`, `impls`, `callers`, `callees`, `impact`, `explore`, `check` |
+| `arguments`    | JSON arguments for the tool                    |
+| `expect`       | matcher: `symbol_contains`, `name_equals`, `kind_equals`, `line_span`, `line_contains`, `count_gte`, `list_len_eq`, `first_field_equals`, `field_equals`, `error_contains`, `no_stale`, `all_of` |
+| `expect_error` | optional bool; when `true`, requires MCP `isError: true` (e.g. path traversal) |
+| `provenance`   | required provenance: `scip`, `scip, stale`, `syntax-only`, `none` (no provenance field), `any` |
+| `touch_file`   | append a comment to this file before the call (staleness) |
 
 Note: `refs` for a bare trait-method name such as `speak` falls back to
 Tree-sitter (`syntax-only`) because three distinct SCIP symbols share the
