@@ -90,6 +90,27 @@ pub enum SymbolKind {
     Other,
 }
 
+impl SymbolKind {
+    /// True for symbol kinds that typically contain child definitions.
+    pub fn is_container(self) -> bool {
+        matches!(
+            self,
+            Self::Struct
+                | Self::Class
+                | Self::Enum
+                | Self::Interface
+                | Self::Trait
+                | Self::Impl
+                | Self::Module
+        )
+    }
+
+    /// True for callable definitions (functions, methods, macros).
+    pub fn is_callable(self) -> bool {
+        matches!(self, Self::Function | Self::Method | Self::Macro)
+    }
+}
+
 /// 1-based inclusive line span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LineSpan {
@@ -128,7 +149,7 @@ pub enum ShowSelector {
     Symbol(String),
 }
 
-/// Exact AST body slice for a symbol or line.
+/// Exact AST body slice (or container outline when oversized) for a symbol or line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SymbolSlice {
     pub path: String,
@@ -136,10 +157,13 @@ pub struct SymbolSlice {
     pub name: String,
     pub qualified_name: Option<String>,
     pub span: LineSpan,
-    /// Numbered source lines of the slice.
+    /// Numbered source lines of the slice (or member outline when `outlined` is true).
     pub text: String,
-    /// Lines omitted after `max_lines` truncation.
+    /// Lines omitted after `max_lines` truncation (or omitted body lines when outlined).
     pub truncated_lines: usize,
+    /// True when an oversized container was rendered as a member outline instead of raw lines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outlined: bool,
 }
 
 /// A syntax diagnostic from Tree-sitter parsing.
@@ -266,6 +290,26 @@ pub struct DefItem {
 pub struct DefResult {
     pub target: String,
     pub matches: Vec<DefItem>,
+    /// True when the query matched more than one distinct definition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ambiguous: bool,
+}
+
+/// One dynamic-dispatch boundary warning surfaced at query time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DynamicDispatchWarning {
+    /// Stable form identifier, e.g. `getattr`, `computed-call`, `trait-object`.
+    pub form: String,
+    /// Human-readable description of the dynamic-dispatch form.
+    pub label: String,
+    pub path: String,
+    /// 1-based line number of the dispatch site.
+    pub line: usize,
+    /// Source excerpt of the dispatch line (UTF-8 boundary safe).
+    pub excerpt: String,
+    /// Statically visible dispatch key (e.g. string literal), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// One reference occurrence.
@@ -276,6 +320,9 @@ pub struct RefOccurrence {
     pub column: usize,
     /// Source excerpt of the line (UTF-8 boundary safe).
     pub excerpt: String,
+    /// Name of the enclosing function/method/container when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosing_symbol: Option<String>,
 }
 
 /// References grouped by file.
@@ -292,6 +339,108 @@ pub struct RefsResult {
     pub groups: Vec<RefFileGroup>,
     pub truncated_count: usize,
     pub provenance: Provenance,
+    /// Matching SCIP symbol IDs when an unqualified query matched multiple symbols.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_symbols: Vec<String>,
+    /// Dynamic-dispatch sites that may reference this symbol indirectly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<DynamicDispatchWarning>,
+}
+
+/// One direct caller or callee edge in the symbol call graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CallEdge {
+    /// Short symbol name of the caller (in `callers`) or callee (in `callees`).
+    pub symbol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualified_name: Option<String>,
+    pub kind: SymbolKind,
+    pub path: String,
+    pub span: LineSpan,
+    /// 1-based line where the reference/call occurs.
+    pub call_line: usize,
+    pub excerpt: String,
+}
+
+/// Direct callers of a target symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CallersResult {
+    pub target: String,
+    pub callers: Vec<CallEdge>,
+    pub truncated_count: usize,
+    pub provenance: Provenance,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_symbols: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<DynamicDispatchWarning>,
+}
+
+/// Direct callees referenced from inside a target symbol's body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CalleesResult {
+    pub target: String,
+    pub callees: Vec<CallEdge>,
+    pub truncated_count: usize,
+    pub provenance: Provenance,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<DynamicDispatchWarning>,
+}
+
+/// One symbol transitively impacted by changing a target symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImpactEntry {
+    pub symbol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualified_name: Option<String>,
+    pub kind: SymbolKind,
+    pub path: String,
+    pub span: LineSpan,
+    /// Hop distance from the target (1 = direct caller).
+    pub depth: usize,
+    /// Shortest caller chain leading from this symbol to the target.
+    pub via: Vec<String>,
+}
+
+/// Transitive blast-radius lookup for a symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImpactResult {
+    pub target: String,
+    pub max_depth: usize,
+    pub affected: Vec<ImpactEntry>,
+    pub affected_files: Vec<String>,
+    pub truncated_count: usize,
+    pub provenance: Provenance,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<DynamicDispatchWarning>,
+}
+
+/// One directed edge included in an `explore` call-path summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExploreEdge {
+    pub from: String,
+    pub to: String,
+    pub path: String,
+    pub line: usize,
+}
+
+/// Bundled slices for one file in an `explore` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExploreFileGroup {
+    pub path: String,
+    pub slices: Vec<SymbolSlice>,
+}
+
+/// One-shot bundled context query: call paths plus budget-capped source slices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExploreResult {
+    pub query: String,
+    pub extracted_terms: Vec<String>,
+    pub call_edges: Vec<ExploreEdge>,
+    pub files: Vec<ExploreFileGroup>,
+    pub omitted_symbols: usize,
+    pub provenance: Provenance,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<DynamicDispatchWarning>,
 }
 
 /// One structural implementation/inheritance entry.

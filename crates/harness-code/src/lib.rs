@@ -6,7 +6,10 @@
 pub mod browser;
 pub use harness_providers::debug_log;
 
+pub mod corpus;
 pub mod crypto;
+pub mod dynamic_dispatch;
+pub mod explore;
 pub mod process;
 
 pub mod files;
@@ -25,10 +28,12 @@ use std::sync::Mutex;
 use anyhow::Result;
 
 pub use model::{
-    CodeBackend, CodeStatus, CustomIndexerInfo, DefItem, DefResult, DefTarget, DetectedIndexerInfo,
-    FileOutline, ImplEntry, ImplsResult, LineSpan, ManifestSummary, OutlineItem, Provenance,
-    RefFileGroup, RefOccurrence, RefRoleFilter, RefsResult, RepoMap, RepoMapFile, SearchHit,
-    SearchResult, ShowSelector, SymbolKind, SymbolSlice, SyntaxCheckResult, SyntaxDiagnostic,
+    CallEdge, CalleesResult, CallersResult, CodeBackend, CodeStatus, CustomIndexerInfo, DefItem,
+    DefResult, DefTarget, DetectedIndexerInfo, DynamicDispatchWarning, ExploreEdge,
+    ExploreFileGroup, ExploreResult, FileOutline, ImpactEntry, ImpactResult, ImplEntry,
+    ImplsResult, LineSpan, ManifestSummary, OutlineItem, Provenance, RefFileGroup, RefOccurrence,
+    RefRoleFilter, RefsResult, RepoMap, RepoMapFile, SearchHit, SearchResult, ShowSelector,
+    SymbolKind, SymbolSlice, SyntaxCheckResult, SyntaxDiagnostic,
 };
 pub use scip::{ScipLookup, ScipStatusInfo, ScipWorkspace};
 
@@ -185,6 +190,47 @@ impl CodeWorkspace {
             }
         }
         treesitter::impls(&self.workdir, target, limit)
+    }
+
+    /// Direct enclosing callers of a symbol across the workspace.
+    pub fn callers(&self, target: &str, limit: usize) -> Result<CallersResult> {
+        if let Some(scip) = self.scip_for_query()? {
+            if let ScipLookup::Found(result) = scip.callers(target, limit) {
+                if !result.callers.is_empty() || !result.warnings.is_empty() {
+                    return Ok(result);
+                }
+            }
+        }
+        treesitter::callers(&self.workdir, target, limit)
+    }
+
+    /// Direct workspace symbols called/referenced from inside a target symbol's body.
+    pub fn callees(&self, target: &str, limit: usize) -> Result<CalleesResult> {
+        if let Some(scip) = self.scip_for_query()? {
+            if let ScipLookup::Found(result) = scip.callees(target, limit) {
+                if !result.callees.is_empty() || !result.warnings.is_empty() {
+                    return Ok(result);
+                }
+            }
+        }
+        treesitter::callees(&self.workdir, target, limit)
+    }
+
+    /// Transitive blast-radius lookup for a symbol up to `max_depth` caller hops.
+    pub fn impact(&self, target: &str, max_depth: usize, limit: usize) -> Result<ImpactResult> {
+        if let Some(scip) = self.scip_for_query()? {
+            if let ScipLookup::Found(result) = scip.impact(target, max_depth, limit) {
+                if !result.affected.is_empty() || !result.warnings.is_empty() {
+                    return Ok(result);
+                }
+            }
+        }
+        treesitter::impact(&self.workdir, target, max_depth, limit)
+    }
+
+    /// One-shot bundled context exploration: call paths plus budget-capped source slices.
+    pub fn explore(&self, query: &str, max_lines: usize, depth: usize) -> Result<ExploreResult> {
+        explore::explore(self, query, max_lines, depth)
     }
 
     /// Fast stat-only prompt guidance section, or `None` when no index scope.

@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{bail, Result};
 use tree_sitter::Tree;
 
-use super::super::files::extract_numbered_lines;
+use super::super::files::{extract_numbered_lines, slice_utf8_safe};
 use super::super::model::*;
 use super::extract::extract_outline;
 use super::{lang::language_for_path, parse::parse_file, queries, BundledLanguage};
@@ -145,7 +145,34 @@ pub fn outline(workdir: &Path, rel_path: &str, limit: usize) -> Result<FileOutli
     })
 }
 
-/// Show a symbol or line as an exact AST slice.
+/// Find the narrowest definition enclosing a 1-based line, preferring
+/// callables (functions/methods/macros) over surrounding containers.
+pub(crate) fn enclosing_symbol_at_line(
+    outline: &[OutlineItem],
+    line: usize,
+) -> Option<&OutlineItem> {
+    let containing: Vec<&OutlineItem> = outline
+        .iter()
+        .filter(|item| item.span.start_line <= line && line <= item.span.end_line)
+        .collect();
+    if containing.is_empty() {
+        return None;
+    }
+    containing
+        .iter()
+        .copied()
+        .filter(|item| item.kind.is_callable())
+        .min_by_key(|item| item.span.end_line.saturating_sub(item.span.start_line))
+        .or_else(|| {
+            containing
+                .into_iter()
+                .min_by_key(|item| item.span.end_line.saturating_sub(item.span.start_line))
+        })
+}
+
+/// Show a symbol or line as an exact AST slice. Oversized containers
+/// (struct/class/trait/interface/impl/enum/module spanning more than `max_lines`)
+/// render as a compact member outline when child definitions exist.
 pub fn show(
     workdir: &Path,
     rel_path: &str,
@@ -189,12 +216,50 @@ pub fn show(
                 .ok_or_else(|| anyhow::anyhow!("{path}: symbol `{target}` not found"))?
         }
     };
-    let (text, truncated_lines) = extract_numbered_lines(
-        &source,
-        chosen.span.start_line,
-        chosen.span.end_line,
-        max_lines.max(1),
-    );
+    let cap = max_lines.max(1);
+    let span_len = chosen
+        .span
+        .end_line
+        .saturating_sub(chosen.span.start_line)
+        .saturating_add(1);
+    if chosen.kind.is_container() && span_len > cap {
+        let nested: Vec<&OutlineItem> = outline
+            .iter()
+            .filter(|item| {
+                item.span.start_line >= chosen.span.start_line
+                    && item.span.end_line <= chosen.span.end_line
+                    && !(item.span == chosen.span && item.name == chosen.name)
+            })
+            .collect();
+        // Keep direct members only (omit local variables nested inside method bodies).
+        let children: Vec<&OutlineItem> = nested
+            .iter()
+            .copied()
+            .filter(|item| {
+                !nested.iter().any(|other| {
+                    other.span != item.span
+                        && other.span.start_line <= item.span.start_line
+                        && item.span.end_line <= other.span.end_line
+                })
+            })
+            .collect();
+        if !children.is_empty() {
+            let (text, emitted) = format_container_outline(&source, &chosen, &children, cap);
+            let truncated_lines = span_len.saturating_sub(emitted).max(1);
+            return Ok(SymbolSlice {
+                path,
+                kind: chosen.kind,
+                name: chosen.name,
+                qualified_name: chosen.qualified_name,
+                span: chosen.span,
+                text,
+                truncated_lines,
+                outlined: true,
+            });
+        }
+    }
+    let (text, truncated_lines) =
+        extract_numbered_lines(&source, chosen.span.start_line, chosen.span.end_line, cap);
     Ok(SymbolSlice {
         path,
         kind: chosen.kind,
@@ -203,7 +268,57 @@ pub fn show(
         span: chosen.span,
         text,
         truncated_lines,
+        outlined: false,
     })
+}
+
+fn format_container_outline(
+    source: &str,
+    container: &OutlineItem,
+    children: &[&OutlineItem],
+    max_lines: usize,
+) -> (String, usize) {
+    let mut out = String::new();
+    let mut emitted = 0usize;
+    let header_line = source
+        .lines()
+        .nth(container.span.start_line.saturating_sub(1))
+        .unwrap_or_default();
+    out.push_str(&format!(
+        "{:>6} │ {}\n",
+        container.span.start_line,
+        slice_utf8_safe(header_line, 500)
+    ));
+    emitted += 1;
+
+    let member_budget = max_lines.saturating_sub(2);
+    for child in children.iter().take(member_budget) {
+        let label = child.qualified_name.as_deref().unwrap_or(&child.name);
+        let sig = slice_utf8_safe(child.signature.trim(), 120);
+        out.push_str(&format!(
+            "{:>6} │   [{}..{}] {} — {}\n",
+            child.span.start_line,
+            child.span.start_line,
+            child.span.end_line,
+            slice_utf8_safe(label, 80),
+            sig
+        ));
+        emitted += 1;
+    }
+    let hidden_members = children.len().saturating_sub(member_budget);
+    if hidden_members > 0 {
+        out.push_str(&format!(
+            "       │   ... (+{hidden_members} more members; call show on a member or increase max_lines)\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "       │   // container outline ({} members across lines {}..{}); call show on a member or increase max_lines\n",
+            children.len(),
+            container.span.start_line,
+            container.span.end_line
+        ));
+    }
+    (out, emitted)
 }
 
 pub fn parse_source(

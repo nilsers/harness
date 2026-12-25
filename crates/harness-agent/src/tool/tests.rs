@@ -216,6 +216,44 @@ impl super::ipc::HostIpcHandler for CodeHost {
                 let limit = params["limit"].as_u64().unwrap_or(200) as usize;
                 Ok(serde_json::to_value(self.workspace.outline(file, limit)?)?)
             }
+            "callers" => {
+                let target = params["target"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing target"))?;
+                let limit = params["limit"].as_u64().unwrap_or(50) as usize;
+                Ok(serde_json::to_value(
+                    self.workspace.callers(target, limit)?,
+                )?)
+            }
+            "callees" => {
+                let target = params["target"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing target"))?;
+                let limit = params["limit"].as_u64().unwrap_or(50) as usize;
+                Ok(serde_json::to_value(
+                    self.workspace.callees(target, limit)?,
+                )?)
+            }
+            "impact" => {
+                let target = params["target"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing target"))?;
+                let depth = params["depth"].as_u64().unwrap_or(3) as usize;
+                let limit = params["limit"].as_u64().unwrap_or(50) as usize;
+                Ok(serde_json::to_value(
+                    self.workspace.impact(target, depth, limit)?,
+                )?)
+            }
+            "explore" => {
+                let query = params["query"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("missing query"))?;
+                let max_lines = params["max_lines"].as_u64().unwrap_or(240) as usize;
+                let depth = params["depth"].as_u64().unwrap_or(1) as usize;
+                Ok(serde_json::to_value(
+                    self.workspace.explore(query, max_lines, depth)?,
+                )?)
+            }
             _ => Err(anyhow::anyhow!("unsupported code action")),
         }
     }
@@ -300,6 +338,45 @@ async fn h_help_covers_code_topics() {
     assert!(output.stdout.contains("True"), "stdout: {}", output.stdout);
     assert!(
         !output.stdout.contains("False"),
+        "stdout: {}",
+        output.stdout
+    );
+}
+
+#[tokio::test]
+async fn h_code_graph_and_explore_methods_work_over_ipc() {
+    let mut session = code_session();
+    let output = unwrap_tool_result(
+        session
+            .execute(
+                concat!(
+                    "c = h.code.callers('extract_query_terms', limit=5)\n",
+                    "e = h.code.explore('AgentHostHandler handle_code', max_lines=60, depth=1)\n",
+                    "i = h.code.impact('parse_show_target', depth=2, limit=5)\n",
+                    "print(c.ok, e.ok, i.ok)\n",
+                    "print('explore' in h.help('code'))\n",
+                    "print(e.summary(max_items=5).splitlines()[0])\n",
+                ),
+                30,
+                4096,
+            )
+            .await,
+    );
+    let lines: Vec<&str> = output.stdout.lines().collect();
+    assert_eq!(
+        lines.first().copied(),
+        Some("True True True"),
+        "stdout: {}",
+        output.stdout
+    );
+    assert_eq!(
+        lines.get(1).copied(),
+        Some("True"),
+        "stdout: {}",
+        output.stdout
+    );
+    assert!(
+        output.stdout.contains("code explore: OK"),
         "stdout: {}",
         output.stdout
     );

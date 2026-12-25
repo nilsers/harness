@@ -55,8 +55,9 @@ pub fn format_outline(outline: &FileOutline) -> String {
 
 pub fn format_symbol_slice(slice: &SymbolSlice) -> String {
     let mut out = String::new();
+    let mode = if slice.outlined { " [outline]" } else { "" };
     out.push_str(&format!(
-        "{} — {} `{}` (lines {}..{})\n",
+        "{} — {} `{}` (lines {}..{}){mode}\n",
         slice.path,
         kind_label(&slice.kind),
         slice.qualified_name.as_deref().unwrap_or(&slice.name),
@@ -248,8 +249,12 @@ pub fn format_refs(result: &RefsResult) -> String {
     for group in &result.groups {
         out.push_str(&format!("{}\n", group.path));
         for occ in &group.occurrences {
+            let enclosing = match &occ.enclosing_symbol {
+                Some(name) => format!(" in `{name}`"),
+                None => String::new(),
+            };
             out.push_str(&format!(
-                "{}{}:{}\n",
+                "{}{}:{}{enclosing}\n",
                 line_no(width, occ.line),
                 occ.line,
                 occ.column,
@@ -263,10 +268,147 @@ pub fn format_refs(result: &RefsResult) -> String {
             result.truncated_count
         ));
     }
+    append_warnings(&mut out, &result.warnings);
     if out.is_empty() {
         out = "no references found\n".to_string();
     }
     out
+}
+
+pub fn format_callers(result: &CallersResult) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("[{}]\n", result.provenance.label()));
+    for edge in &result.callers {
+        let label = edge.qualified_name.as_deref().unwrap_or(&edge.symbol);
+        out.push_str(&format!(
+            "{}:{} {} `{}` ({}..{}) | {}\n",
+            edge.path,
+            edge.call_line,
+            kind_label(&edge.kind),
+            label,
+            edge.span.start_line,
+            edge.span.end_line,
+            edge.excerpt,
+        ));
+    }
+    if result.truncated_count > 0 {
+        out.push_str(&format!("... (+{} more callers)\n", result.truncated_count));
+    }
+    append_warnings(&mut out, &result.warnings);
+    if result.callers.is_empty() && result.warnings.is_empty() {
+        out.push_str("no callers found\n");
+    }
+    out
+}
+
+pub fn format_callees(result: &CalleesResult) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("[{}]\n", result.provenance.label()));
+    for edge in &result.callees {
+        let label = edge.qualified_name.as_deref().unwrap_or(&edge.symbol);
+        out.push_str(&format!(
+            "line {} -> {}:{}..{} {} `{}` | {}\n",
+            edge.call_line,
+            edge.path,
+            edge.span.start_line,
+            edge.span.end_line,
+            kind_label(&edge.kind),
+            label,
+            edge.excerpt,
+        ));
+    }
+    if result.truncated_count > 0 {
+        out.push_str(&format!("... (+{} more callees)\n", result.truncated_count));
+    }
+    append_warnings(&mut out, &result.warnings);
+    if result.callees.is_empty() && result.warnings.is_empty() {
+        out.push_str("no callees found\n");
+    }
+    out
+}
+
+pub fn format_impact(result: &ImpactResult) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "[{}] impact of `{}` (depth <= {}, {} affected files)\n",
+        result.provenance.label(),
+        result.target,
+        result.max_depth,
+        result.affected_files.len(),
+    ));
+    for entry in &result.affected {
+        let label = entry.qualified_name.as_deref().unwrap_or(&entry.symbol);
+        out.push_str(&format!(
+            "  d={} {}:{}..{} {} `{}` via {}\n",
+            entry.depth,
+            entry.path,
+            entry.span.start_line,
+            entry.span.end_line,
+            kind_label(&entry.kind),
+            label,
+            entry.via.join(" -> "),
+        ));
+    }
+    if result.truncated_count > 0 {
+        out.push_str(&format!(
+            "... (+{} more affected symbols)\n",
+            result.truncated_count
+        ));
+    }
+    append_warnings(&mut out, &result.warnings);
+    if result.affected.is_empty() && result.warnings.is_empty() {
+        out.push_str("no impacted callers found\n");
+    }
+    out
+}
+
+pub fn format_explore(result: &ExploreResult) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "[{}] explore `{}` (terms: {})\n",
+        result.provenance.label(),
+        result.query,
+        result.extracted_terms.join(", "),
+    ));
+    if !result.call_edges.is_empty() {
+        out.push_str("call paths:\n");
+        for edge in &result.call_edges {
+            out.push_str(&format!(
+                "  {} -> {} ({}:{})\n",
+                edge.from, edge.to, edge.path, edge.line
+            ));
+        }
+    }
+    for group in &result.files {
+        for slice in &group.slices {
+            out.push_str(&format_symbol_slice(slice));
+        }
+    }
+    if result.omitted_symbols > 0 {
+        out.push_str(&format!(
+            "... (+{} more symbols omitted by line budget)\n",
+            result.omitted_symbols
+        ));
+    }
+    append_warnings(&mut out, &result.warnings);
+    out
+}
+
+fn append_warnings(out: &mut String, warnings: &[DynamicDispatchWarning]) {
+    if warnings.is_empty() {
+        return;
+    }
+    out.push_str("dynamic-dispatch warnings:\n");
+    for w in warnings {
+        let key_part = match &w.key {
+            Some(key) => format!(" key=`{key}`"),
+            None => String::new(),
+        };
+        out.push_str(&format!(
+            "  {}:{} [{}]{key_part} {} | {}\n",
+            w.path, w.line, w.form, w.label, w.excerpt
+        ));
+    }
 }
 
 pub fn format_impls(result: &ImplsResult) -> String {

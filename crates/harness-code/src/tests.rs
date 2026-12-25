@@ -3357,3 +3357,525 @@ mod manifest_tests {
         assert!(loaded.indexers.is_empty());
     }
 }
+
+#[cfg(test)]
+mod code_graph_enhancements_tests {
+    use super::phase5_tests::write_scip_index;
+    use super::tempfile_stub::TempDir;
+    use crate::corpus::{classify_file, glob_matches, FileTier};
+    use crate::dynamic_dispatch::strip_comments_and_strings;
+    use crate::explore::extract_query_terms;
+    use crate::format::{
+        format_callees, format_callers, format_explore, format_impact, format_refs,
+        format_symbol_slice,
+    };
+    use crate::model::{DefTarget, Provenance, RefRoleFilter, ShowSelector};
+    use crate::scip::model::{
+        PositionEncoding, ScipDocument, ScipIndex, ScipOccurrence, ScipRange, ScipSymbolInfo,
+        ScipSymbolKind, ScipToolInfo, SymbolRoles,
+    };
+    use crate::treesitter::BundledLanguage;
+    use crate::CodeWorkspace;
+
+    fn scip_range(line: u32, col: u32, len: u32) -> ScipRange {
+        ScipRange {
+            start_line: line,
+            start_col: col,
+            end_line: line,
+            end_col: col + len,
+        }
+    }
+
+    #[test]
+    fn callers_callees_and_impact_trace_multi_hop_chain_treesitter() {
+        let dir = TempDir::new("graph-ts-chain");
+        dir.write(
+            "src/leaf.rs",
+            "pub fn leaf_compute(x: i32) -> i32 {\n    x * 2\n}\n",
+        );
+        dir.write(
+            "src/mid.rs",
+            "use crate::leaf::leaf_compute;\n\npub fn middle_step(v: i32) -> i32 {\n    leaf_compute(v) + 1\n}\n",
+        );
+        dir.write(
+            "src/entry.rs",
+            "use crate::mid::middle_step;\n\npub fn entry_point() -> i32 {\n    middle_step(21)\n}\n",
+        );
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+
+        let refs = match ws.refs("leaf_compute", RefRoleFilter::Read, 20) {
+            Ok(v) => v,
+            Err(e) => panic!("refs failed: {e}"),
+        };
+        let mid_group = refs.groups.iter().find(|g| g.path == "src/mid.rs");
+        assert!(mid_group.is_some_and(|g| g
+            .occurrences
+            .iter()
+            .any(|o| o.enclosing_symbol.as_deref() == Some("middle_step"))));
+        assert!(format_refs(&refs).contains("in `middle_step`"));
+
+        let callers = match ws.callers("leaf_compute", 20) {
+            Ok(v) => v,
+            Err(e) => panic!("callers failed: {e}"),
+        };
+        assert_eq!(callers.provenance, Provenance::SyntaxOnly);
+        assert_eq!(callers.callers.len(), 1);
+        assert_eq!(callers.callers[0].symbol, "middle_step");
+        assert_eq!(callers.callers[0].path, "src/mid.rs");
+        assert!(format_callers(&callers).contains("middle_step"));
+
+        let callees = match ws.callees("middle_step", 20) {
+            Ok(v) => v,
+            Err(e) => panic!("callees failed: {e}"),
+        };
+        assert!(
+            callees.callees.iter().any(|c| c.symbol == "leaf_compute"),
+            "callees: {:?}",
+            callees.callees
+        );
+        assert!(format_callees(&callees).contains("leaf_compute"));
+
+        let impact = match ws.impact("leaf_compute", 3, 20) {
+            Ok(v) => v,
+            Err(e) => panic!("impact failed: {e}"),
+        };
+        assert_eq!(impact.affected.len(), 2);
+        assert_eq!(impact.affected[0].symbol, "middle_step");
+        assert_eq!(impact.affected[0].depth, 1);
+        assert_eq!(impact.affected[1].symbol, "entry_point");
+        assert_eq!(impact.affected[1].depth, 2);
+        assert_eq!(
+            impact.affected[1].via,
+            vec!["entry_point", "middle_step", "leaf_compute"]
+        );
+        assert_eq!(impact.affected_files, vec!["src/entry.rs", "src/mid.rs"]);
+        assert!(format_impact(&impact).contains("entry_point -> middle_step -> leaf_compute"));
+    }
+
+    #[test]
+    fn callers_callees_and_impact_use_scip_when_indexed() {
+        let dir = TempDir::new("graph-scip-chain");
+        dir.write(
+            "src/a.rs",
+            "pub fn leaf() -> i32 {\n    1\n}\n\npub fn middle() -> i32 {\n    leaf()\n}\n",
+        );
+        dir.write(
+            "src/b.rs",
+            "pub fn entry() -> i32 {\n    crate::a::middle()\n}\n",
+        );
+
+        let sym_leaf = "scip-test demo 0.1 a/leaf().".to_string();
+        let sym_mid = "scip-test demo 0.1 a/middle().".to_string();
+        let sym_entry = "scip-test demo 0.1 b/entry().".to_string();
+
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.metadata.text_document_encoding = PositionEncoding::Utf8;
+        index.metadata.tool = Some(ScipToolInfo {
+            name: "test-scip".to_string(),
+            version: "1.0".to_string(),
+            arguments: Vec::new(),
+        });
+        index.documents.push(ScipDocument {
+            relative_path: "src/a.rs".to_string(),
+            language: "rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+            occurrences: vec![
+                ScipOccurrence {
+                    range: scip_range(0, 7, 4),
+                    symbol: sym_leaf.clone(),
+                    roles: SymbolRoles(SymbolRoles::DEFINITION),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+                ScipOccurrence {
+                    range: scip_range(4, 7, 6),
+                    symbol: sym_mid.clone(),
+                    roles: SymbolRoles(SymbolRoles::DEFINITION),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+                ScipOccurrence {
+                    range: scip_range(5, 4, 4),
+                    symbol: sym_leaf.clone(),
+                    roles: SymbolRoles(SymbolRoles::READ_ACCESS),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+            ],
+            symbols: vec![
+                ScipSymbolInfo {
+                    symbol: sym_leaf.clone(),
+                    kind: ScipSymbolKind::Function,
+                    display_name: "leaf".to_string(),
+                    ..Default::default()
+                },
+                ScipSymbolInfo {
+                    symbol: sym_mid.clone(),
+                    kind: ScipSymbolKind::Function,
+                    display_name: "middle".to_string(),
+                    ..Default::default()
+                },
+            ],
+        });
+        index.documents.push(ScipDocument {
+            relative_path: "src/b.rs".to_string(),
+            language: "rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+            occurrences: vec![
+                ScipOccurrence {
+                    range: scip_range(0, 7, 5),
+                    symbol: sym_entry.clone(),
+                    roles: SymbolRoles(SymbolRoles::DEFINITION),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+                ScipOccurrence {
+                    range: scip_range(1, 14, 6),
+                    symbol: sym_mid.clone(),
+                    roles: SymbolRoles(SymbolRoles::READ_ACCESS),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+            ],
+            symbols: vec![ScipSymbolInfo {
+                symbol: sym_entry.clone(),
+                kind: ScipSymbolKind::Function,
+                display_name: "entry".to_string(),
+                ..Default::default()
+            }],
+        });
+
+        write_scip_index(&dir, "index.scip", &index);
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+
+        let callers = match ws.callers("leaf", 20) {
+            Ok(v) => v,
+            Err(e) => panic!("scip callers: {e}"),
+        };
+        assert_eq!(callers.provenance, Provenance::Scip);
+        assert_eq!(callers.callers.len(), 1);
+        assert_eq!(callers.callers[0].symbol, "middle");
+
+        let callees = match ws.callees("middle", 20) {
+            Ok(v) => v,
+            Err(e) => panic!("scip callees: {e}"),
+        };
+        assert_eq!(callees.provenance, Provenance::Scip);
+        assert!(callees.callees.iter().any(|c| c.symbol == "leaf"));
+
+        let impact = match ws.impact("leaf", 3, 20) {
+            Ok(v) => v,
+            Err(e) => panic!("scip impact: {e}"),
+        };
+        assert_eq!(impact.provenance, Provenance::Scip);
+        assert_eq!(impact.affected.len(), 2);
+        assert_eq!(impact.affected[0].symbol, "middle");
+        assert_eq!(impact.affected[1].symbol, "entry");
+        assert_eq!(impact.affected[1].depth, 2);
+        assert_eq!(impact.affected_files, vec!["src/a.rs", "src/b.rs"]);
+    }
+
+    #[test]
+    fn ambiguous_scip_symbol_returns_all_definitions_and_references() {
+        let dir = TempDir::new("ambiguous-scip");
+        dir.write(
+            "src/a.rs",
+            "pub fn render() -> i32 { 1 }\npub fn use_a() -> i32 { render() }\n",
+        );
+        dir.write(
+            "src/b.rs",
+            "pub fn render() -> i32 { 2 }\npub fn use_b() -> i32 { render() }\n",
+        );
+
+        let sym_a = "scip-test demo 0.1 a/render().".to_string();
+        let sym_b = "scip-test demo 0.1 b/render().".to_string();
+
+        let mut index = ScipIndex::default();
+        index.metadata.version = 1;
+        index.metadata.text_document_encoding = PositionEncoding::Utf8;
+        index.documents.push(ScipDocument {
+            relative_path: "src/a.rs".to_string(),
+            language: "rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+            occurrences: vec![
+                ScipOccurrence {
+                    range: scip_range(0, 7, 6),
+                    symbol: sym_a.clone(),
+                    roles: SymbolRoles(SymbolRoles::DEFINITION),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+                ScipOccurrence {
+                    range: scip_range(1, 24, 6),
+                    symbol: sym_a.clone(),
+                    roles: SymbolRoles(SymbolRoles::READ_ACCESS),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+            ],
+            symbols: vec![ScipSymbolInfo {
+                symbol: sym_a.clone(),
+                kind: ScipSymbolKind::Function,
+                display_name: "render".to_string(),
+                ..Default::default()
+            }],
+        });
+        index.documents.push(ScipDocument {
+            relative_path: "src/b.rs".to_string(),
+            language: "rust".to_string(),
+            position_encoding: PositionEncoding::Utf8,
+            occurrences: vec![
+                ScipOccurrence {
+                    range: scip_range(0, 7, 6),
+                    symbol: sym_b.clone(),
+                    roles: SymbolRoles(SymbolRoles::DEFINITION),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+                ScipOccurrence {
+                    range: scip_range(1, 24, 6),
+                    symbol: sym_b.clone(),
+                    roles: SymbolRoles(SymbolRoles::READ_ACCESS),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                },
+            ],
+            symbols: vec![ScipSymbolInfo {
+                symbol: sym_b.clone(),
+                kind: ScipSymbolKind::Function,
+                display_name: "render".to_string(),
+                ..Default::default()
+            }],
+        });
+
+        write_scip_index(&dir, "index.scip", &index);
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+
+        let def = match ws.def(&DefTarget::Symbol("render".to_string())) {
+            Ok(v) => v,
+            Err(e) => panic!("def failed: {e}"),
+        };
+        assert!(def.ambiguous, "expected ambiguous=true");
+        assert_eq!(def.matches.len(), 2);
+        let paths: Vec<&str> = def.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/a.rs", "src/b.rs"]);
+
+        let refs = match ws.refs("render", RefRoleFilter::Read, 20) {
+            Ok(v) => v,
+            Err(e) => panic!("refs failed: {e}"),
+        };
+        assert_eq!(refs.matched_symbols.len(), 2);
+        assert_eq!(refs.groups.len(), 2);
+    }
+
+    #[test]
+    fn show_outlines_oversized_container_and_slices_small_container() {
+        let dir = TempDir::new("container-show");
+        dir.write(
+            "svc.ts",
+            "export class BigService {\n  start(): void {\n    const a = 1;\n    const b = 2;\n    console.log(a + b);\n  }\n\n  stop(): void {\n    const c = 3;\n    console.log(c);\n  }\n\n  status(): string {\n    return 'ok';\n  }\n}\n",
+        );
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+
+        let outlined = match ws.show("svc.ts", &ShowSelector::Symbol("BigService".into()), 6) {
+            Ok(v) => v,
+            Err(e) => panic!("outlined show failed: {e}"),
+        };
+        assert!(outlined.outlined, "expected oversized container to outline");
+        assert!(outlined.truncated_lines > 0);
+        assert!(outlined.text.contains("start"));
+        assert!(outlined.text.contains("stop"));
+        assert!(outlined.text.contains("status"));
+        assert!(format_symbol_slice(&outlined).contains("[outline]"));
+
+        let full = match ws.show("svc.ts", &ShowSelector::Symbol("BigService".into()), 50) {
+            Ok(v) => v,
+            Err(e) => panic!("full show failed: {e}"),
+        };
+        assert!(!full.outlined, "small container within cap stays verbatim");
+        assert_eq!(full.truncated_lines, 0);
+        assert!(full.text.contains("return 'ok';"));
+    }
+
+    #[test]
+    fn corpus_downranks_tests_and_fixtures_and_honors_scip_excludes() {
+        assert_eq!(classify_file("src/core.rs", None), FileTier::Source);
+        assert_eq!(classify_file("tests/core_test.rs", None), FileTier::Test);
+        assert_eq!(
+            classify_file("fixtures/sample.rs", None),
+            FileTier::FixtureOrGenerated
+        );
+        assert_eq!(
+            classify_file("src/gen.rs", Some("// @generated DO NOT EDIT\nfn x() {}\n")),
+            FileTier::FixtureOrGenerated
+        );
+
+        assert!(glob_matches("**/__fixtures__/**", "a/b/__fixtures__/c.ts"));
+        assert!(glob_matches("*.generated.rs", "proto.generated.rs"));
+        assert!(glob_matches("fixtures/", "fixtures/a/b.rs"));
+        assert!(glob_matches("testdata", "pkg/testdata/foo.go"));
+        assert!(!glob_matches("fixtures/**", "src/main.rs"));
+
+        let dir = TempDir::new("corpus-rank");
+        dir.write("src/service.rs", "pub fn process() -> i32 { 1 }\n");
+        dir.write("tests/service_test.rs", "fn process() -> i32 { 2 }\n");
+        dir.write("fixtures/sample.rs", "pub fn process() -> i32 { 3 }\n");
+        dir.write(
+            "src/auto.rs",
+            "// Code generated by tool. DO NOT EDIT.\npub fn process() -> i32 { 4 }\n",
+        );
+
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let search = match ws.search("process", 10) {
+            Ok(v) => v,
+            Err(e) => panic!("search failed: {e}"),
+        };
+        assert_eq!(search.hits.len(), 4);
+        assert_eq!(search.hits[0].path, "src/service.rs");
+        assert_eq!(search.hits[1].path, "tests/service_test.rs");
+
+        let map = match ws.map(None, 100) {
+            Ok(v) => v,
+            Err(e) => panic!("map failed: {e}"),
+        };
+        assert!(map.files.iter().any(|f| f.path == "src/service.rs"));
+        assert!(!map.files.iter().any(|f| f.path == "fixtures/sample.rs"));
+        assert!(!map.files.iter().any(|f| f.path == "src/auto.rs"));
+
+        dir.write(
+            ".harness/scip.json",
+            r#"{"exclude": ["fixtures/**", "src/auto.rs"]}"#,
+        );
+        let filtered = match ws.search("process", 10) {
+            Ok(v) => v,
+            Err(e) => panic!("filtered search failed: {e}"),
+        };
+        let paths: Vec<&str> = filtered.hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/service.rs", "tests/service_test.rs"]);
+    }
+
+    #[test]
+    fn explore_extracts_terms_traces_call_edges_and_caps_line_budget() {
+        let terms = extract_query_terms("How does calculate_total reach format_receipt?");
+        assert_eq!(terms, vec!["calculate_total", "format_receipt"]);
+
+        let dir = TempDir::new("explore-bundle");
+        dir.write(
+            "src/receipt.rs",
+            "pub fn format_receipt(total: i32) -> String {\n    format!(\"total={total}\")\n}\n",
+        );
+        dir.write(
+            "src/checkout.rs",
+            "use crate::receipt::format_receipt;\n\npub fn calculate_total(items: &[i32]) -> String {\n    let sum: i32 = items.iter().sum();\n    format_receipt(sum)\n}\n",
+        );
+        dir.write(
+            "src/api.rs",
+            "use crate::checkout::calculate_total;\n\npub fn handle_order() -> String {\n    calculate_total(&[10, 20])\n}\n",
+        );
+
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let res = match ws.explore("How does calculate_total reach format_receipt?", 240, 1) {
+            Ok(v) => v,
+            Err(e) => panic!("explore failed: {e}"),
+        };
+        assert!(!res.files.is_empty());
+        assert!(
+            res.call_edges
+                .iter()
+                .any(|e| e.from == "calculate_total" && e.to == "format_receipt"),
+            "call_edges: {:?}",
+            res.call_edges
+        );
+        let rendered = format_explore(&res);
+        assert!(rendered.contains("call paths:"));
+        assert!(rendered.contains("calculate_total -> format_receipt"));
+
+        let tight = match ws.explore("calculate_total format_receipt handle_order", 20, 1) {
+            Ok(v) => v,
+            Err(e) => panic!("tight explore failed: {e}"),
+        };
+        let total_lines: usize = tight
+            .files
+            .iter()
+            .flat_map(|g| g.slices.iter())
+            .map(|s| s.text.lines().count())
+            .sum();
+        assert!(
+            total_lines <= 25,
+            "expected budgeted lines, got {total_lines}"
+        );
+    }
+
+    #[test]
+    fn dynamic_dispatch_warns_on_low_ref_targets_and_ignores_comments_and_utf8() {
+        let rust_src = "// ünïcödé 🦀 comment with dyn Fake\npub fn keep<'a>(s: &'a str, r: &dyn Renderer) -> &'a str {\n    let _c = '🦀';\n    let _msg = \"dyn FakeString\";\n    r.draw(s)\n}\n";
+        let stripped = strip_comments_and_strings(BundledLanguage::Rust, rust_src);
+        assert_eq!(stripped.len(), rust_src.len());
+        assert!(stripped.contains("&'a str"), "Rust lifetime must survive");
+        assert!(!stripped.contains("Fake"));
+        assert!(!stripped.contains("FakeString"));
+
+        let dir = TempDir::new("dyn-dispatch");
+        dir.write(
+            "hooks.py",
+            "# ünïcödé 🦀\n# getattr(obj, \"commented_hook\")()\ndef secret_hook():\n    return 1\n\ndef commented_hook():\n    return 2\n\ndef dispatch(obj):\n    return getattr(obj, \"secret_hook\")()\n",
+        );
+        dir.write(
+            "tasks.ts",
+            "export function run_task(): number {\n  return 42;\n}\n\nexport function invoke(handlers: Record<string, () => number>): number {\n  return handlers[\"run_task\"]();\n}\n",
+        );
+        dir.write("render.rs", rust_src);
+
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+
+        let py_refs = match ws.refs("secret_hook", RefRoleFilter::Read, 20) {
+            Ok(v) => v,
+            Err(e) => panic!("py refs failed: {e}"),
+        };
+        assert!(
+            py_refs
+                .warnings
+                .iter()
+                .any(|w| w.form == "getattr" && w.key.as_deref() == Some("secret_hook")),
+            "warnings: {:?}",
+            py_refs.warnings
+        );
+
+        let fake_refs = match ws.refs("commented_hook", RefRoleFilter::Read, 20) {
+            Ok(v) => v,
+            Err(e) => panic!("commented refs failed: {e}"),
+        };
+        assert!(
+            fake_refs.warnings.is_empty(),
+            "commented getattr must not warn: {:?}",
+            fake_refs.warnings
+        );
+
+        let ts_refs = match ws.refs("run_task", RefRoleFilter::Read, 20) {
+            Ok(v) => v,
+            Err(e) => panic!("ts refs failed: {e}"),
+        };
+        assert!(
+            ts_refs
+                .warnings
+                .iter()
+                .any(|w| w.form == "computed-call" && w.key.as_deref() == Some("run_task")),
+            "warnings: {:?}",
+            ts_refs.warnings
+        );
+
+        let rust_callees = match ws.callees("keep", 20) {
+            Ok(v) => v,
+            Err(e) => panic!("rust callees failed: {e}"),
+        };
+        assert!(
+            rust_callees
+                .warnings
+                .iter()
+                .any(|w| w.form == "trait-object"),
+            "expected trait-object warning: {:?}",
+            rust_callees.warnings
+        );
+    }
+}

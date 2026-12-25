@@ -200,6 +200,60 @@ impl AgentHostHandler {
                     .context("code.impls join error")??;
                 Ok(serde_json::to_value(res)?)
             }
+            "callers" => {
+                let target = params
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("code.callers requires 'target'"))?
+                    .to_string();
+                let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+                let res = tokio::task::spawn_blocking(move || code.callers(&target, limit))
+                    .await
+                    .context("code.callers join error")??;
+                Ok(serde_json::to_value(res)?)
+            }
+            "callees" => {
+                let target = params
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("code.callees requires 'target'"))?
+                    .to_string();
+                let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+                let res = tokio::task::spawn_blocking(move || code.callees(&target, limit))
+                    .await
+                    .context("code.callees join error")??;
+                Ok(serde_json::to_value(res)?)
+            }
+            "impact" => {
+                let target = params
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("code.impact requires 'target'"))?
+                    .to_string();
+                let depth = params.get("depth").and_then(Value::as_u64).unwrap_or(3) as usize;
+                let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+                let res = tokio::task::spawn_blocking(move || code.impact(&target, depth, limit))
+                    .await
+                    .context("code.impact join error")??;
+                Ok(serde_json::to_value(res)?)
+            }
+            "explore" => {
+                let query = params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| anyhow!("code.explore requires 'query'"))?
+                    .to_string();
+                let max_lines = params
+                    .get("max_lines")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(240) as usize;
+                let depth = params.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
+                let res =
+                    tokio::task::spawn_blocking(move || code.explore(&query, max_lines, depth))
+                        .await
+                        .context("code.explore join error")??;
+                Ok(serde_json::to_value(res)?)
+            }
             "check" => {
                 let files: Vec<String> = params
                     .get("files")

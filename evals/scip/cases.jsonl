@@ -11,4 +11,8 @@
 {"id": "show_greeter_line", "tool": "show", "arguments": {"path": "src/main.rs", "line": 5, "max_lines": 20}, "expect": {"kind": "name_equals", "value": "Greeter"}, "provenance": "none"}
 {"id": "show_symbol_greet", "tool": "show", "arguments": {"path": "src/main.rs", "symbol": "greet", "max_lines": 20}, "expect": {"kind": "name_equals", "value": "greet"}, "provenance": "none"}
 {"id": "check_clean", "tool": "check", "arguments": {"paths": ["src/main.rs", "src/shapes.rs"]}, "expect": {"kind": "field_equals", "field": "total_errors", "value": 0}, "provenance": "none"}
+{"id": "callers_dog_scip", "tool": "callers", "arguments": {"target": "Dog", "limit": 10}, "expect": {"kind": "field_equals", "field": "symbol", "value": "main"}, "provenance": "scip"}
+{"id": "impact_dog_scip", "tool": "impact", "arguments": {"target": "Dog", "depth": 2, "limit": 10}, "expect": {"kind": "field_equals", "field": "symbol", "value": "main"}, "provenance": "scip"}
+{"id": "explore_greeter_scip", "tool": "explore", "arguments": {"query": "How does Greeter work?", "max_lines": 120, "depth": 1}, "expect": {"kind": "name_equals", "value": "Greeter"}, "provenance": "scip"}
+{"id": "show_missing_symbol_guidance", "tool": "show", "arguments": {"path": "src/main.rs", "symbol": "no_such_symbol", "max_lines": 20}, "expect": {"kind": "field_equals", "field": "reason", "value": "symbol_not_found"}, "provenance": "none"}
 {"id": "stale_after_touch", "tool": "def", "arguments": {"target": "src/main.rs:5", "limit": 10}, "expect": {"kind": "name_equals", "value": "Greeter"}, "provenance": "scip, stale", "touch_file": "src/main.rs"}

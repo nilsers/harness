@@ -177,7 +177,10 @@ pub fn list_workspace_files(
         Some(files) => files,
         None => fallback_walk(workdir, scope.as_deref(), max_files)?,
     };
-    files.retain(|path| language_for_path(path).is_some());
+    let excludes = super::corpus::workspace_excludes(workdir);
+    files.retain(|path| {
+        language_for_path(path).is_some() && !super::corpus::is_excluded(path, &excludes)
+    });
     files.dedup();
     files.sort();
     files.truncate(max_files.min(MAX_WORKSPACE_FILES));

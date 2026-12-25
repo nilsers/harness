@@ -35,6 +35,24 @@ struct TargetRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ImpactRequest {
+    target: String,
+    #[serde(default = "default_impact_depth")]
+    depth: usize,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ExploreRequest {
+    query: String,
+    #[serde(default = "default_explore_max_lines")]
+    max_lines: usize,
+    #[serde(default = "default_explore_depth")]
+    depth: usize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct ShowRequest {
     path: String,
     #[serde(default)]
@@ -61,76 +79,230 @@ fn default_limit() -> usize {
 fn default_max_lines() -> usize {
     200
 }
+fn default_impact_depth() -> usize {
+    3
+}
+fn default_explore_max_lines() -> usize {
+    240
+}
+fn default_explore_depth() -> usize {
+    1
+}
+
+/// Convert expected, recoverable lookup misses into success-shaped JSON
+/// guidance (so MCP clients do not abandon the server), while preserving hard
+/// `Err` results for security refusals and genuine I/O failures.
+fn finish_or_guide<T: serde::Serialize>(
+    workspace: &CodeWorkspace,
+    path: Option<&str>,
+    symbol: Option<&str>,
+    result: anyhow::Result<T>,
+) -> Result<String, String> {
+    match result {
+        Ok(value) => serde_json::to_string(&value).map_err(|error| error.to_string()),
+        Err(error) => {
+            if let Some(guidance) = recoverable_guidance(workspace, path, symbol, &error) {
+                Ok(guidance)
+            } else {
+                Err(error.to_string())
+            }
+        }
+    }
+}
+
+fn recoverable_guidance(
+    workspace: &CodeWorkspace,
+    path: Option<&str>,
+    symbol: Option<&str>,
+    error: &anyhow::Error,
+) -> Option<String> {
+    let message = error.to_string();
+    // Security refusals and genuine I/O/encoding errors stay hard MCP errors.
+    if message.contains("path traversal is not allowed")
+        || message.contains("absolute paths are not allowed")
+        || message.contains("empty or invalid path")
+        || message.contains("too large to parse")
+        || message.contains("not valid UTF-8")
+    {
+        return None;
+    }
+
+    let available_symbols = |rel: Option<&str>| -> Vec<String> {
+        let Some(rel) = rel else {
+            return Vec::new();
+        };
+        workspace
+            .outline(rel, 15)
+            .map(|o| {
+                o.items
+                    .into_iter()
+                    .map(|item| item.qualified_name.unwrap_or(item.name))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let payload = if message.contains("symbol `") && message.contains("not found") {
+        let symbols = available_symbols(path);
+        serde_json::json!({
+            "ok": false,
+            "reason": "symbol_not_found",
+            "path": path,
+            "symbol": symbol,
+            "message": message,
+            "available_symbols": symbols,
+            "hint": "Pick one of available_symbols, pass a line number, or call search/explore."
+        })
+    } else if message.contains("no definition contains line")
+        || message.contains("no definitions found")
+        || message.contains("no identifier at cursor")
+    {
+        let symbols = available_symbols(path);
+        serde_json::json!({
+            "ok": false,
+            "reason": "no_symbol_at_location",
+            "path": path,
+            "message": message,
+            "available_symbols": symbols,
+            "hint": "Call outline on the file or target a line inside a definition."
+        })
+    } else if message.contains("no bundled grammar")
+        || message.contains("no bundled Tree-sitter grammar")
+    {
+        serde_json::json!({
+            "ok": false,
+            "reason": "unsupported_language",
+            "path": path,
+            "message": message,
+            "supported_languages": harness_code::treesitter::bundled_language_names(),
+            "hint": "Read the file directly or configure a SCIP index for this language."
+        })
+    } else if message.contains("no SCIP index found") {
+        serde_json::json!({
+            "ok": false,
+            "reason": "not_indexed",
+            "message": message,
+            "hint": "Index the workspace with a SCIP indexer or retry in Auto/TreeSitter mode."
+        })
+    } else if message.contains("cannot read") {
+        let missing = path
+            .and_then(|rel| harness_code::files::normalize_rel_path(rel).ok())
+            .is_some_and(|rel| !workspace.workdir().join(rel).exists());
+        if !missing {
+            return None;
+        }
+        serde_json::json!({
+            "ok": false,
+            "reason": "file_not_found",
+            "path": path,
+            "message": message,
+            "hint": "Verify the workspace-relative path or call search/explore to locate the file."
+        })
+    } else {
+        return None;
+    };
+
+    serde_json::to_string(&payload).ok()
+}
 
 #[tool_router]
 impl CodeServer {
     #[tool(description = "List the structural outline of a source file")]
     fn outline(&self, request: Parameters<PathRequest>) -> Result<String, String> {
-        let result = self
-            .workspace
-            .outline(&request.0.path, request.0.limit)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_string(&result).map_err(|error| error.to_string())
+        let result = self.workspace.outline(&request.0.path, request.0.limit);
+        finish_or_guide(&self.workspace, Some(&request.0.path), None, result)
     }
 
-    #[tool(description = "Read an exact source slice for a symbol or line")]
+    #[tool(
+        description = "Read an exact source slice for a symbol or line (oversized containers return a member outline)"
+    )]
     fn show(&self, request: Parameters<ShowRequest>) -> Result<String, String> {
-        let selector = match (request.0.line, request.0.symbol) {
+        let symbol_ref = request.0.symbol.as_deref();
+        let selector = match (request.0.line, request.0.symbol.clone()) {
             (Some(line), None) => ShowSelector::Line(line),
             (None, Some(symbol)) => ShowSelector::Symbol(symbol),
             _ => return Err("provide exactly one of line or symbol".to_string()),
         };
         let result = self
             .workspace
-            .show(&request.0.path, &selector, request.0.max_lines)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_string(&result).map_err(|error| error.to_string())
+            .show(&request.0.path, &selector, request.0.max_lines);
+        finish_or_guide(&self.workspace, Some(&request.0.path), symbol_ref, result)
     }
 
-    #[tool(description = "Search workspace symbols")]
+    #[tool(
+        description = "Search workspace symbols (ranked with production sources ahead of tests/fixtures)"
+    )]
     fn search(&self, request: Parameters<SearchRequest>) -> Result<String, String> {
-        let result = self
-            .workspace
-            .search(&request.0.query, request.0.limit)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_string(&result).map_err(|error| error.to_string())
+        let result = self.workspace.search(&request.0.query, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.query), result)
     }
 
-    #[tool(description = "Resolve a definition by symbol or file location")]
+    #[tool(
+        description = "Resolve definitions by symbol or file:line[:col] location (preserves all ambiguous matches)"
+    )]
     fn def(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
         let target = parse_target(&request.0.target)?;
-        let result = self
-            .workspace
-            .def(&target)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_string(&result).map_err(|error| error.to_string())
+        let path_hint = match &target {
+            DefTarget::Location { path, .. } => Some(path.as_str()),
+            DefTarget::Symbol(_) => None,
+        };
+        let result = self.workspace.def(&target);
+        finish_or_guide(&self.workspace, path_hint, Some(&request.0.target), result)
     }
 
-    #[tool(description = "Find references to a symbol")]
+    #[tool(
+        description = "Find references to a symbol with enclosing caller names and dynamic-dispatch warnings"
+    )]
     fn refs(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
         let result = self
             .workspace
-            .refs(&request.0.target, RefRoleFilter::Read, request.0.limit)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_string(&result).map_err(|error| error.to_string())
+            .refs(&request.0.target, RefRoleFilter::Read, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
     }
 
     #[tool(description = "Find implementations or inheritance relations")]
     fn impls(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
+        let result = self.workspace.impls(&request.0.target, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
+    }
+
+    #[tool(description = "List enclosing functions or methods that call or reference a symbol")]
+    fn callers(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
+        let result = self.workspace.callers(&request.0.target, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
+    }
+
+    #[tool(description = "List workspace symbols called or referenced from inside a symbol's body")]
+    fn callees(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
+        let result = self.workspace.callees(&request.0.target, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
+    }
+
+    #[tool(
+        description = "List symbols and files transitively affected by changing a symbol (blast radius)"
+    )]
+    fn impact(&self, request: Parameters<ImpactRequest>) -> Result<String, String> {
         let result = self
             .workspace
-            .impls(&request.0.target, request.0.limit)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_string(&result).map_err(|error| error.to_string())
+            .impact(&request.0.target, request.0.depth, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
+    }
+
+    #[tool(
+        description = "One-shot context query: extract terms, trace call paths, and return budgeted source slices grouped by file"
+    )]
+    fn explore(&self, request: Parameters<ExploreRequest>) -> Result<String, String> {
+        let result = self
+            .workspace
+            .explore(&request.0.query, request.0.max_lines, request.0.depth);
+        finish_or_guide(&self.workspace, None, Some(&request.0.query), result)
     }
 
     #[tool(description = "Check source files for syntax errors")]
     fn check(&self, request: Parameters<CheckRequest>) -> Result<String, String> {
-        let result = self
-            .workspace
-            .check(&request.0.paths)
-            .map_err(|error| error.to_string())?;
-        serde_json::to_string(&result).map_err(|error| error.to_string())
+        let path_hint = request.0.paths.first().map(String::as_str);
+        let result = self.workspace.check(&request.0.paths);
+        finish_or_guide(&self.workspace, path_hint, None, result)
     }
 }
 

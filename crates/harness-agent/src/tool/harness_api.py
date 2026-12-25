@@ -756,12 +756,66 @@ class CodeResult:
 
         for key, kind in (
             ("items", "outline"),
-            ("files", "file"),
             ("hits", "search"),
             ("matches", "def"),
             ("entries", "impl"),
         ):
             take_items(key, kind)
+
+        files = data.get("files")
+        if isinstance(files, list):
+            for entry in files[:200]:
+                if not isinstance(entry, dict):
+                    continue
+                fpath = str(entry.get("path") or "")
+                slices = entry.get("slices")
+                if isinstance(slices, list):
+                    for sl in slices[:50]:
+                        if not isinstance(sl, dict):
+                            continue
+                        span = sl.get("span") if isinstance(sl.get("span"), dict) else {}
+                        extra = "[outline]" if sl.get("outlined") else ""
+                        add(
+                            "slice",
+                            str(sl.get("qualified_name") or sl.get("name") or "?"),
+                            str(sl.get("path") or fpath),
+                            span.get("start_line"),
+                            extra,
+                        )
+                else:
+                    add("file", fpath or "?", fpath, None, "")
+
+        for key, kind in (("callers", "caller"), ("callees", "callee")):
+            edges = data.get(key)
+            if isinstance(edges, list):
+                for edge in edges[:200]:
+                    if not isinstance(edge, dict):
+                        continue
+                    add(
+                        kind,
+                        str(edge.get("qualified_name") or edge.get("symbol") or "?"),
+                        str(edge.get("path") or ""),
+                        edge.get("call_line"),
+                        str(edge.get("excerpt") or "").strip()[:80],
+                    )
+
+        affected = data.get("affected")
+        if isinstance(affected, list):
+            for entry in affected[:200]:
+                if not isinstance(entry, dict):
+                    continue
+                span = entry.get("span") if isinstance(entry.get("span"), dict) else {}
+                via = entry.get("via")
+                via_text = " -> ".join(str(v) for v in via[:4]) if isinstance(via, list) else ""
+                depth = entry.get("depth")
+                extra = f"d={depth} {via_text}".strip()
+                add(
+                    "impact",
+                    str(entry.get("qualified_name") or entry.get("symbol") or "?"),
+                    str(entry.get("path") or ""),
+                    span.get("start_line"),
+                    extra[:80],
+                )
 
         groups = data.get("groups")
         if isinstance(groups, list):
@@ -826,6 +880,13 @@ class CodeResult:
         if stale:
             more = f" +{len(stale) - 5} more" if len(stale) > 5 else ""
             lines.append(f"  stale files ({len(stale)}): {', '.join(stale[:5])}{more}")
+        call_edges = self.data.get("call_edges")
+        if isinstance(call_edges, list) and call_edges:
+            for edge in call_edges[:8]:
+                if isinstance(edge, dict):
+                    lines.append(
+                        f"  edge: {edge.get('from')} -> {edge.get('to')} ({edge.get('path')}:{edge.get('line')})"
+                    )
         items = self.items
         if items:
             for item in items[:limit]:
@@ -846,6 +907,14 @@ class CodeResult:
             else:
                 keys = ", ".join(list(self.data)[:8])
                 lines.append(f"  (no items; keys: {keys})")
+        warnings = self.data.get("warnings")
+        if isinstance(warnings, list) and warnings:
+            for w in warnings[:5]:
+                if isinstance(w, dict):
+                    key = f" key={w['key']!r}" if w.get("key") else ""
+                    lines.append(
+                        f"  ! [{w.get('form')}] {w.get('path')}:{w.get('line')}{key} — {w.get('label')}"
+                    )
         return "\n".join(lines)
 
 
@@ -958,6 +1027,40 @@ class _CodeNamespace:
         """Bidirectional structural impl/inheritance lookup."""
         return self._run_ipc(
             "implementations", "code.impls", {"target": target, "limit": max(1, int(limit))}, timeout=timeout
+        )
+
+    def callers(self, target: str, limit: int = 50, timeout: int = 60) -> CodeResult:
+        """Direct enclosing callers of a symbol."""
+        return self._run_ipc(
+            "callers", "code.callers", {"target": target, "limit": max(1, int(limit))}, timeout=timeout
+        )
+
+    def callees(self, target: str, limit: int = 50, timeout: int = 60) -> CodeResult:
+        """Direct workspace symbols called from inside a symbol's body."""
+        return self._run_ipc(
+            "callees", "code.callees", {"target": target, "limit": max(1, int(limit))}, timeout=timeout
+        )
+
+    def impact(
+        self, target: str, depth: int = 3, limit: int = 50, timeout: int = 60
+    ) -> CodeResult:
+        """Transitive blast-radius lookup up to `depth` caller hops."""
+        return self._run_ipc(
+            "impact",
+            "code.impact",
+            {"target": target, "depth": max(1, int(depth)), "limit": max(1, int(limit))},
+            timeout=timeout,
+        )
+
+    def explore(
+        self, query: str, max_lines: int = 240, depth: int = 1, timeout: int = 60
+    ) -> CodeResult:
+        """One-shot bundled context query: call paths plus budgeted source slices."""
+        return self._run_ipc(
+            "explore",
+            "code.explore",
+            {"query": query, "max_lines": max(20, int(max_lines)), "depth": max(0, int(depth))},
+            timeout=timeout,
         )
 
     def check(
@@ -1114,14 +1217,18 @@ _HELP_TOPICS = {
         "  CheckResult: .ok, .issues, .summary(), .grep(), .stdout, .stderr"
     ),
     "code": (
-        "h.code — structured code intelligence over `harness code --json`:\n"
+        "h.code — structured code intelligence over host IPC:\n"
         "  h.code.status()                        -> CodeResult (backends, indexers, staleness)\n"
+        "  h.code.explore(query, max_lines=240, depth=1) -> bundled call paths + budgeted slices\n"
         "  h.code.map(path=None, limit=80)        -> ranked repo map\n"
         "  h.code.outline(file, limit=200)        -> one file's definitions\n"
-        "  h.code.show(target, max_lines=120)     -> exact AST slice (file:symbol|file:line)\n"
+        "  h.code.show(target, max_lines=120)     -> exact AST slice (or outline for large containers)\n"
         "  h.code.search(query, limit=30)         -> ranked definition search\n"
-        "  h.code.definition(target)              -> def for file:line[:col] or symbol\n"
-        "  h.code.references(target, role='read', limit=50) -> cross-file refs\n"
+        "  h.code.definition(target)              -> def for file:line[:col] or symbol (preserves ambiguity)\n"
+        "  h.code.references(target, role='read', limit=50) -> cross-file refs + enclosing caller\n"
+        "  h.code.callers(target, limit=50)       -> direct enclosing callers\n"
+        "  h.code.callees(target, limit=50)       -> direct workspace callees inside target body\n"
+        "  h.code.impact(target, depth=3, limit=50) -> transitive blast radius\n"
         "  h.code.implementations(target, limit=50) -> impl/inheritance lookup\n"
         "  h.code.check(files=None)               -> syntax diagnostics\n"
         "  h.code.index(indexer=None, timeout=120, list_indexers=False, incremental=False) -> run SCIP indexers\n"
@@ -1171,7 +1278,7 @@ def help(topic: Optional[str] = None) -> str:
         "- TestRun: .ok, .passed, .failed, .ignored, .failures, .compile_errors,\n"
         "           .summary(), .grep(pat), .diff(other), .rerun_failed(), .stdout, .stderr\n"
         "- TestFailure: .name, .location, .message, .output, .snippet(max_lines=12)\n"
-        "- h.code.status()/map/outline/show/search/definition/references/implementations/check/index -> CodeResult\n"
+        "- h.code.status()/explore/map/outline/show/search/definition/references/callers/callees/impact/implementations/check/index -> CodeResult\n"
         "- h.mcp.search(query='') / h.mcp.describe(name) / h.mcp.call(name, arguments={}) -> lazy MCP tools\n"
         "- h.skills.list() / h.skills.load(skill_id) | h.tasks.plan(steps)/start(id)/done(id, next_id=None)\n"
         "- CodeResult: .ok, .data, .provenance, .stale_files, .items, .summary(max_items=20)\n"

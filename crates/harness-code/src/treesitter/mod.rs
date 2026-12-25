@@ -16,7 +16,7 @@ pub use lang::{bundled_language_names, language_for_path, BundledLanguage};
 pub use ops::{
     definitions_for, find_identifier_refs, identifier_at, parse_location_target, parse_source,
 };
-pub(crate) use ops::{outline, show};
-pub(crate) use workspace::{def, impls, map, refs, search};
+pub(crate) use ops::{enclosing_symbol_at_line, outline, show};
+pub(crate) use workspace::{callees, callers, def, impact, impls, map, refs, search};
 
 pub(crate) use parse::parse_file;

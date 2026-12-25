@@ -107,6 +107,7 @@ pub(super) struct LoadedDoc {
 #[derive(Debug, Clone)]
 pub(super) struct ScipOccurrenceEntry {
     pub(super) range: ScipRange,
+    pub(super) enclosing_range: Option<ScipRange>,
     pub(super) symbol: String,
     pub(super) roles: SymbolRoles,
     pub(super) span: LineSpan,
