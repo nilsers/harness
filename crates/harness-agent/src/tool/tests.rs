@@ -97,6 +97,14 @@ fn tool_definitions_expose_bash_execute_code_and_skill() {
     assert_eq!(defs[0].function.parameters["required"][0], "command");
     assert_eq!(defs[1].function.name, "execute_code");
     assert_eq!(defs[1].function.parameters["required"][0], "code");
+    assert!(defs[1]
+        .function
+        .description
+        .contains("h.code.explore(query)"));
+    assert!(defs[1]
+        .function
+        .description
+        .contains("h.code.impact(target)"));
     assert_eq!(defs[2].function.name, "skill");
     assert_eq!(defs[2].function.parameters["required"][0], "skill_id");
     assert_eq!(defs[3].function.name, "tool_search");

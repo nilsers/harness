@@ -1029,6 +1029,9 @@ class _CodeNamespace:
             "implementations", "code.impls", {"target": target, "limit": max(1, int(limit))}, timeout=timeout
         )
 
+    refs = references
+    impls = implementations
+
     def callers(self, target: str, limit: int = 50, timeout: int = 60) -> CodeResult:
         """Direct enclosing callers of a symbol."""
         return self._run_ipc(

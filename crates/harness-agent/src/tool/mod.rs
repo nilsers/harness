@@ -442,11 +442,16 @@ pub fn execute_code_tool_definition() -> ToolDefinition {
         function: FunctionDefinition {
             name: PYTHON_TOOL_NAME.to_string(),
             description: "Execute Python 3 code in a persistent stateful session (variables and \
-                          imports persist across calls until reset or timeout). Use for \
-                          computation, data processing, structured transforms, and programmatic logic. \
-                          Call `h.attach_image(path)` to inspect an image file visually. \
+                          imports persist across calls until reset or timeout). Preloaded `h.code` \
+                          provides structural code intelligence (`h.code.explore(query)`, \
+                          `h.code.impact(target)`, `h.code.callers(target)`, \
+                          `h.code.callees(target)`, `h.code.show('path:symbol')`, \
+                          `h.code.references(target)`, `h.code.definition(target)`, \
+                          `h.code.outline(file)`, `h.code.search(query)`; call `.summary()` for \
+                          compact output). Also use for computation, data processing, structured \
+                          transforms, and `h.attach_image(path)` to inspect an image visually. \
                           Guidelines: reuse earlier variables and imports instead of recomputing; \
-                          print intermediate results to verify assumptions before building on them."
+                          print compact summaries to verify assumptions before building on them."
                 .to_string(),
             parameters: json!({
                 "type": "object",
