@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Add `xhigh` reasoning effort: the provider enum, `--reasoning-effort xhigh`, `OPENAI_REASONING_EFFORT=xhigh`, the `/effort` picker, and persisted per-model preferences now accept it, and it is sent as `"reasoning_effort": "xhigh"` in the request payload (`parses_reasoning_effort_flag`, `serializes_reasoning_effort_when_set_and_updates_dynamically`, `renders_effort_selection_modal_with_preselected_active_level`; workspace tests 621 passed, 1 ignored; rules, fmt, clippy, deny, semver stages passed).
+- Add `xhigh` reasoning effort: the provider enum, `--reasoning-effort xhigh`, `OPENAI_REASONING_EFFORT=xhigh`, the `/effort` picker, and persisted per-model preferences now accept it, and it is sent as `"reasoning_effort": "xhigh"` in the request payload (`parses_reasoning_effort_flag`, `serializes_reasoning_effort_when_set_and_updates_dynamically`, `renders_effort_selection_modal_with_preselected_active_level`; workspace tests 621 passed, 1 ignored; rules, fmt, clippy, deny, semver stages passed). [#40fa800]
 
 ## [3.2.0] – 2026-12-24
 
