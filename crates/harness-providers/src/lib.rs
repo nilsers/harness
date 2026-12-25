@@ -506,6 +506,7 @@ pub enum ReasoningEffort {
     Low,
     Medium,
     High,
+    XHigh,
 }
 
 impl ReasoningEffort {
@@ -516,6 +517,7 @@ impl ReasoningEffort {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
         }
     }
 }
@@ -536,8 +538,9 @@ impl FromStr for ReasoningEffort {
             "low" => Ok(Self::Low),
             "medium" => Ok(Self::Medium),
             "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::XHigh),
             other => Err(format!(
-                "Invalid reasoning effort '{other}'. Expected one of: none, minimal, low, medium, high."
+                "Invalid reasoning effort '{other}'. Expected one of: none, minimal, low, medium, high, xhigh."
             )),
         }
     }

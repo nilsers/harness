@@ -51,6 +51,9 @@ fn serializes_reasoning_effort_when_set_and_updates_dynamically() {
     client.set_reasoning_effort(Some(ReasoningEffort::High));
     assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::High));
 
+    client.set_reasoning_effort(Some(ReasoningEffort::XHigh));
+    assert_eq!(client.reasoning_effort(), Some(ReasoningEffort::XHigh));
+
     let messages = vec![Message::user("hi")];
     let req = ChatCompletionRequest {
         model: "qwen".to_string(),
@@ -61,7 +64,7 @@ fn serializes_reasoning_effort_when_set_and_updates_dynamically() {
         reasoning_effort: client.reasoning_effort(),
     };
     let v = serde_json::to_value(&req).unwrap();
-    assert_eq!(v["reasoning_effort"], "high");
+    assert_eq!(v["reasoning_effort"], "xhigh");
 
     client.set_reasoning_effort(None);
     assert_eq!(client.reasoning_effort(), None);

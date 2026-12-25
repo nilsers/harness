@@ -64,9 +64,10 @@ pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
         "medium",
         "Balanced reasoning depth",
     ),
+    (Some(ReasoningEffort::High), "high", "Deep reasoning budget"),
     (
-        Some(ReasoningEffort::High),
-        "high",
+        Some(ReasoningEffort::XHigh),
+        "xhigh",
         "Deepest reasoning budget",
     ),
 ];

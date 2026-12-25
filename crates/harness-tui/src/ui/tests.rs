@@ -1258,6 +1258,7 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Reasoning Effort"), "modal:\n{rendered}");
     assert!(rendered.contains("medium"), "medium:\n{rendered}");
+    assert!(rendered.contains("xhigh"), "xhigh:\n{rendered}");
     assert!(rendered.contains("(active)"), "active:\n{rendered}");
     assert!(rendered.contains("Set Effort"), "footer:\n{rendered}");
 }

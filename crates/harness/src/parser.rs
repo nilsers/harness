@@ -147,6 +147,8 @@ pub enum ReasoningEffortArg {
     Low,
     Medium,
     High,
+    #[value(name = "xhigh")]
+    XHigh,
 }
 
 impl From<ReasoningEffortArg> for harness_agent::config::ReasoningEffort {
@@ -157,6 +159,7 @@ impl From<ReasoningEffortArg> for harness_agent::config::ReasoningEffort {
             ReasoningEffortArg::Low => Self::Low,
             ReasoningEffortArg::Medium => Self::Medium,
             ReasoningEffortArg::High => Self::High,
+            ReasoningEffortArg::XHigh => Self::XHigh,
         }
     }
 }
@@ -852,6 +855,12 @@ mod tests {
 
         let none_cfg = Config::parse_from(["harness", "--reasoning-effort", "none"]);
         assert_eq!(none_cfg.reasoning_effort, Some(ReasoningEffortArg::None));
+        let xhigh_cfg = Config::parse_from(["harness", "--reasoning-effort", "xhigh"]);
+        assert_eq!(xhigh_cfg.reasoning_effort, Some(ReasoningEffortArg::XHigh));
+        assert_eq!(
+            harness_agent::config::ReasoningEffort::from(ReasoningEffortArg::XHigh),
+            harness_agent::config::ReasoningEffort::XHigh
+        );
     }
 
     #[test]
