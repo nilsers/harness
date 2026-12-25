@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Expand `evals/scip` from 18 to 27 cases covering `callees`, multi-hop `impact`, ambiguous SCIP `def`/`refs`, oversized container `show` outlining, corpus ranking, `.harness/scip.json` glob excludes, `&dyn Animal` dynamic-dispatch warnings, and MCP path-traversal `isError` enforcement (`evals/scip/run.py` 27/27 passed). Add `evals/code` A/B eval harness comparing `h.code` (`explore`, `impact`, `callers`, `callees`, `show`) against a `bash`-only baseline with Tier A deterministic mock replay and Tier B live multi-run reporting (`evals/code/run.py --mock-server` 4/4 passed in Tree-sitter and `--index-scip` modes; `evals/tasks/run.py --mock-server` 6/6 passed; `./scripts/check.sh` all stages passed). [#2d0e619]
+
 ## [3.4.0] – 2026-12-25
 
 ### Added
