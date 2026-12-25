@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Add `xhigh` reasoning effort: the provider enum, `--reasoning-effort xhigh`, `OPENAI_REASONING_EFFORT=xhigh`, the `/effort` picker, and persisted per-model preferences now accept it, and it is sent as `"reasoning_effort": "xhigh"` in the request payload (`parses_reasoning_effort_flag`, `serializes_reasoning_effort_when_set_and_updates_dynamically`, `renders_effort_selection_modal_with_preselected_active_level`; workspace tests 621 passed, 1 ignored; rules, fmt, clippy, deny, semver stages passed). [#40fa800]
 
+## [Unreleased]
+
+### Changed
+
+- Gate reasoning-effort selection by what the active model supports. `ModelEntry` now parses server-reported reasoning metadata (`supported_reasoning_effort`, `supported_reasoning_levels`, and the models.dev-style `reasoning.effort` capability, tolerating `null` entries), and a static fallback table covers OpenAI `gpt-5.2`+ (`xhigh`), Claude adaptive-thinking families, and `qwen3`. The `/effort` picker lists only supported levels, `/effort <value>` rejects unsupported values, and `--reasoning-effort` / `OPENAI_REASONING_EFFORT` warn and fall back to the server default for unsupported levels. Models with no reported or tabulated metadata keep all levels, preserving behavior for local servers (`model_entry_reports_supported_reasoning_effort_field`, `supported_reasoning_efforts_prefers_server_report_over_static_table`, `client_seeds_reported_reasoning_efforts_and_supports_queries`, `effort_selection_filters_options_by_supported_efforts`, `renders_effort_selection_modal_with_preselected_active_level`, `./scripts/check.sh`).
+
 ## [3.2.0] – 2026-12-24
 
 ### Added

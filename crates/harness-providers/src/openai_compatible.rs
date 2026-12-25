@@ -8,13 +8,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::debug_log;
-use crate::ReasoningEffort;
 
 use crate::sse::SseAccumulator;
 use crate::Provider;
 use crate::{
     ChatCompletionRequest, ChatCompletionResponse, ContentPart, Message, MessageContent,
-    ModelEntry, ModelsResponse, StreamChunk, StreamOptions, ToolDefinition,
+    ModelEntry, ModelsResponse, ReasoningEffort, StreamChunk, StreamOptions, ToolDefinition,
 };
 
 const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -30,6 +29,7 @@ pub struct OpenAiClient {
     initial_reasoning_effort: Option<ReasoningEffort>,
     reasoning_efforts_by_model: RwLock<BTreeMap<String, Option<ReasoningEffort>>>,
     model_context_windows: RwLock<BTreeMap<String, u64>>,
+    model_reasoning_efforts: RwLock<BTreeMap<String, Vec<ReasoningEffort>>>,
 }
 
 impl OpenAiClient {
@@ -53,6 +53,7 @@ impl OpenAiClient {
             initial_reasoning_effort: reasoning_effort,
             reasoning_efforts_by_model: RwLock::new(BTreeMap::new()),
             model_context_windows: RwLock::new(BTreeMap::new()),
+            model_reasoning_efforts: RwLock::new(BTreeMap::new()),
         }
     }
 
@@ -62,6 +63,18 @@ impl OpenAiClient {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         guard.extend(entries);
+    }
+
+    pub fn seed_reported_reasoning_efforts(&self, entries: &[ModelEntry]) {
+        let mut guard = self
+            .model_reasoning_efforts
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for entry in entries {
+            if let Some(efforts) = entry.reported_reasoning_efforts() {
+                guard.insert(entry.id.clone(), efforts);
+            }
+        }
     }
 
     pub fn seed_reported_context_windows(&self, entries: &[ModelEntry]) {
@@ -245,6 +258,14 @@ impl crate::Provider for OpenAiClient {
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = model;
     }
 
+    fn reported_reasoning_efforts(&self, model: &str) -> Option<Vec<ReasoningEffort>> {
+        self.model_reasoning_efforts
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(model)
+            .cloned()
+    }
+
     fn reported_context_window(&self, model: &str) -> Option<u64> {
         self.model_context_windows
             .read()
@@ -261,6 +282,7 @@ impl crate::Provider for OpenAiClient {
         )
         .await?;
         self.seed_reported_context_windows(&entries);
+        self.seed_reported_reasoning_efforts(&entries);
         Ok(entries.into_iter().map(|e| e.id).collect())
     }
 

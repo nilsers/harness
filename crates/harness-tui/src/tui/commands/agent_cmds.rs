@@ -282,7 +282,10 @@ pub(super) async fn effort_cmd(
 ) {
     let target = rest.trim().to_ascii_lowercase();
     if target.is_empty() {
-        app.effort_selection = Some(EffortSelection::new(app.reasoning_effort));
+        app.effort_selection = Some(EffortSelection::with_supported(
+            app.reasoning_effort,
+            &agent.supported_reasoning_efforts(),
+        ));
         return;
     }
     if active_task.is_some() {
@@ -296,6 +299,15 @@ pub(super) async fn effort_cmd(
     };
     match parsed {
         Ok(effort) => {
+            if effort.is_some() && !agent.supported_reasoning_efforts().contains(&effort) {
+                app.push_transcript(TranscriptItem::Error(format!(
+                    "Reasoning effort '{}' is not supported by model '{}'.",
+                    effort.map(|e| e.as_str()).unwrap_or("default"),
+                    app.model
+                )));
+                app.scroll_to_bottom();
+                return;
+            }
             agent.set_reasoning_effort(effort).await;
             app.reasoning_effort = effort;
             app.persist_effort_pref(&app.model, effort);

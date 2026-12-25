@@ -469,9 +469,71 @@ pub struct ModelEntry {
     pub n_ctx: Option<u64>,
     #[serde(default)]
     pub top_provider: Option<ModelTopProvider>,
+    #[serde(default)]
+    pub reasoning: Option<ServerReasoning>,
+    #[serde(default)]
+    pub supported_reasoning_effort: Option<Vec<String>>,
+    #[serde(default)]
+    pub supported_reasoning_levels: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+pub struct ServerReasoning {
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub toggle: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_string_vec")]
+    pub effort: Option<Vec<String>>,
+    #[serde(default)]
+    pub budget: Option<ServerReasoningBudget>,
+}
+
+fn deserialize_string_vec<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Option::<Vec<Option<String>>>::deserialize(deserializer)?;
+    Ok(values.map(|items| items.into_iter().flatten().collect()))
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+pub struct ServerReasoningBudget {
+    #[serde(default)]
+    pub min: Option<u64>,
+    #[serde(default)]
+    pub max: Option<u64>,
 }
 
 impl ModelEntry {
+    pub fn reported_reasoning_efforts(&self) -> Option<Vec<ReasoningEffort>> {
+        let raw: Vec<Option<&str>> = self
+            .supported_reasoning_effort
+            .as_ref()
+            .map(|values| values.iter().map(|value| Some(value.as_str())).collect())
+            .or_else(|| {
+                self.supported_reasoning_levels
+                    .as_ref()
+                    .map(|levels| levels.iter().map(|level| Some(level.as_str())).collect())
+            })
+            .or_else(|| {
+                self.reasoning
+                    .as_ref()
+                    .and_then(|reasoning| reasoning.effort.as_ref())
+                    .map(|values| values.iter().map(|value| Some(value.as_str())).collect())
+            })?;
+        let efforts: Vec<ReasoningEffort> = raw
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.parse::<ReasoningEffort>().ok())
+            .collect();
+        if efforts.is_empty() {
+            None
+        } else {
+            Some(efforts)
+        }
+    }
+
     pub fn reported_context_window(&self) -> Option<u64> {
         [
             self.max_model_len,
@@ -509,6 +571,15 @@ pub enum ReasoningEffort {
     XHigh,
 }
 
+pub const ALL_REASONING_EFFORTS: &[ReasoningEffort] = &[
+    ReasoningEffort::None,
+    ReasoningEffort::Minimal,
+    ReasoningEffort::Low,
+    ReasoningEffort::Medium,
+    ReasoningEffort::High,
+    ReasoningEffort::XHigh,
+];
+
 impl ReasoningEffort {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -520,6 +591,102 @@ impl ReasoningEffort {
             Self::XHigh => "xhigh",
         }
     }
+}
+
+pub fn effort_supported_by_model_id(model_id: &str) -> Option<&'static [ReasoningEffort]> {
+    let id = model_id.to_ascii_lowercase();
+    let stripped = id.strip_prefix("anthropic/").unwrap_or(&id);
+
+    const GPT_XHIGH: &[ReasoningEffort] = &[
+        ReasoningEffort::None,
+        ReasoningEffort::Minimal,
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+        ReasoningEffort::XHigh,
+    ];
+    if [
+        "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6", "gpt-6",
+    ]
+    .iter()
+    .any(|prefix| id.contains(prefix))
+    {
+        return Some(GPT_XHIGH);
+    }
+
+    const CLAUDE_XHIGH: &[ReasoningEffort] = &[
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+        ReasoningEffort::XHigh,
+    ];
+    if [
+        "opus-4-7", "opus-4.7", "opus-4-8", "opus-4.8", "opus-5", "opus.5", "sonnet-5", "sonnet.5",
+        "haiku-5", "haiku.5", "fable-5", "fable.5",
+    ]
+    .iter()
+    .any(|fragment| stripped.contains(fragment))
+    {
+        return Some(CLAUDE_XHIGH);
+    }
+
+    const CLAUDE_ADAPTIVE: &[ReasoningEffort] = &[
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+    ];
+    if [
+        "opus-4-6",
+        "opus-4.6",
+        "sonnet-4-6",
+        "sonnet-4.6",
+        "opus-4",
+        "opus.4",
+        "sonnet-4",
+        "sonnet.4",
+        "haiku-4",
+        "haiku.4",
+    ]
+    .iter()
+    .any(|fragment| stripped.contains(fragment))
+    {
+        return Some(CLAUDE_ADAPTIVE);
+    }
+
+    const OPENAI_REASONING: &[ReasoningEffort] = &[
+        ReasoningEffort::None,
+        ReasoningEffort::Minimal,
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+    ];
+    if id.contains("o1") || id.contains("o3") || id.contains("o4") || id.contains("gpt-5") {
+        return Some(OPENAI_REASONING);
+    }
+
+    const QWEN_HIGH: &[ReasoningEffort] = &[ReasoningEffort::High];
+    if id.contains("qwen3") || id.contains("qwen-3") {
+        return Some(QWEN_HIGH);
+    }
+
+    None
+}
+
+pub fn supported_reasoning_efforts(
+    model_id: &str,
+    server_reported: Option<&[ReasoningEffort]>,
+) -> Vec<Option<ReasoningEffort>> {
+    let available = server_reported
+        .map(<[ReasoningEffort]>::to_vec)
+        .or_else(|| effort_supported_by_model_id(model_id).map(<[ReasoningEffort]>::to_vec))
+        .unwrap_or_else(|| ALL_REASONING_EFFORTS.to_vec());
+    let mut options = vec![None];
+    for effort in ALL_REASONING_EFFORTS {
+        if available.contains(effort) {
+            options.push(Some(*effort));
+        }
+    }
+    options
 }
 
 impl fmt::Display for ReasoningEffort {
@@ -607,6 +774,12 @@ pub trait Provider: Send + Sync {
     fn set_model(&self, _model: String) {}
     fn reported_context_window(&self, _model: &str) -> Option<u64> {
         None
+    }
+    fn reported_reasoning_efforts(&self, _model: &str) -> Option<Vec<ReasoningEffort>> {
+        None
+    }
+    fn supported_reasoning_efforts(&self, model: &str) -> Vec<Option<ReasoningEffort>> {
+        crate::supported_reasoning_efforts(model, self.reported_reasoning_efforts(model).as_deref())
     }
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(Vec::new())

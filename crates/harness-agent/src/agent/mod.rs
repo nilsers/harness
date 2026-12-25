@@ -414,6 +414,7 @@ impl<C: Provider> Agent<C> {
             context_tokens: self.context_tokens,
             session_cost: self.session_cost,
             reasoning_effort: self.reasoning_effort(),
+            supported_reasoning_efforts: self.supported_reasoning_efforts(),
             system_prompt_text: self.system_prompt.clone(),
             system_prompt_tokens: self.system_prompt_tokens(),
             context_breakdown: self.context_breakdown(),
@@ -692,6 +693,10 @@ impl<C: Provider> Agent<C> {
         self.client.reasoning_effort()
     }
 
+    pub fn supported_reasoning_efforts(&self) -> Vec<Option<ReasoningEffort>> {
+        self.client.supported_reasoning_efforts(&self.model)
+    }
+
     pub fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
         self.client.set_reasoning_effort(effort);
     }
@@ -704,6 +709,7 @@ impl<C: Provider> Agent<C> {
 
     pub async fn list_models(&mut self) -> anyhow::Result<Vec<(String, ModelBudgets)>> {
         let ids = self.client.list_models().await?;
+        self.refresh_snapshot();
         let _ = self.recompute_budgets();
         let out = ids
             .into_iter()

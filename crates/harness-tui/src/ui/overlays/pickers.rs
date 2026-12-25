@@ -8,7 +8,6 @@ use ratatui::Frame;
 
 use crate::state::{
     selection_window, EffortSelection, ModelSelection, SessionSelection, UpgradeSelection,
-    EFFORT_OPTIONS,
 };
 use crate::theme::Palette;
 use harness_agent::session::{format_date, Session};
@@ -23,7 +22,7 @@ pub(in crate::ui) fn render_effort_selection(
     palette: &Palette,
 ) {
     let popup_w = 60u16.min(area.width.saturating_sub(4)).max(24);
-    let popup_h = (EFFORT_OPTIONS.len() as u16 + 4).min(area.height);
+    let popup_h = (sel.options.len() as u16 + 4).min(area.height);
     let popup = Rect {
         x: area.x + area.width.saturating_sub(popup_w) / 2,
         y: area.y + area.height.saturating_sub(popup_h) / 2,
@@ -48,8 +47,8 @@ pub(in crate::ui) fn render_effort_selection(
         .constraints([Constraint::Min(1), Constraint::Length(1)])
         .split(inner);
 
-    let mut lines = Vec::with_capacity(EFFORT_OPTIONS.len());
-    for (idx, (effort, name, desc)) in EFFORT_OPTIONS.iter().enumerate() {
+    let mut lines = Vec::with_capacity(sel.options.len());
+    for (idx, (effort, name, desc)) in sel.options.iter().enumerate() {
         let is_selected = idx == sel.selected_index;
         let is_current = *effort == sel.current_effort;
         let marker = if is_selected {

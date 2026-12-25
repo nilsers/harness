@@ -72,18 +72,40 @@ pub const EFFORT_OPTIONS: &[(Option<ReasoningEffort>, &str, &str)] = &[
     ),
 ];
 
+pub fn effort_options_for(
+    supported: &[Option<ReasoningEffort>],
+) -> Vec<&'static (Option<ReasoningEffort>, &'static str, &'static str)> {
+    if supported.is_empty() {
+        return EFFORT_OPTIONS.iter().collect();
+    }
+    EFFORT_OPTIONS
+        .iter()
+        .filter(|(effort, _, _)| supported.contains(effort))
+        .collect()
+}
+
 pub struct EffortSelection {
+    pub options: Vec<&'static (Option<ReasoningEffort>, &'static str, &'static str)>,
     pub selected_index: usize,
     pub current_effort: Option<ReasoningEffort>,
 }
 
 impl EffortSelection {
     pub fn new(current_effort: Option<ReasoningEffort>) -> Self {
-        let selected_index = EFFORT_OPTIONS
+        Self::with_supported(current_effort, &[])
+    }
+
+    pub fn with_supported(
+        current_effort: Option<ReasoningEffort>,
+        supported: &[Option<ReasoningEffort>],
+    ) -> Self {
+        let options = effort_options_for(supported);
+        let selected_index = options
             .iter()
             .position(|(opt, _, _)| *opt == current_effort)
             .unwrap_or(0);
         Self {
+            options,
             selected_index,
             current_effort,
         }

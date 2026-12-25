@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use harness_providers::sse::SseAccumulator;
+use harness_providers::{effort_supported_by_model_id, supported_reasoning_efforts};
 use harness_providers::{
     ChatCompletionRequest, ChatCompletionResponse, FunctionDefinition, ImageAttachment,
-    ImageFormat, Message, ModelsResponse, OpenAiClient, Provider, ReasoningEffort, StreamChunk,
-    ToolDefinition,
+    ImageFormat, Message, ModelEntry, ModelsResponse, OpenAiClient, Provider, ReasoningEffort,
+    StreamChunk, ToolDefinition,
 };
 
 #[test]
@@ -329,4 +330,177 @@ fn multimodal_message_serializes_parts_without_empty_text_and_redacts_debug_log(
     let logged = redact_request_json_for_debug(&req);
     assert!(logged.contains("<redacted 20 chars>"));
     assert!(!logged.contains("AAAAABBBBBCCCCCDDDDD"));
+}
+
+fn entry_from(json: &str) -> ModelEntry {
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn model_entry_reports_supported_reasoning_effort_field() {
+    let entry =
+        entry_from(r#"{"id":"gpt-5.5","supported_reasoning_effort":["low","high","xhigh"]}"#);
+    assert_eq!(
+        entry.reported_reasoning_efforts(),
+        Some(vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh
+        ])
+    );
+}
+
+#[test]
+fn model_entry_reports_supported_reasoning_levels_field() {
+    let entry = entry_from(
+        r#"{"id":"gpt-5.5","supported_reasoning_levels":["none","minimal","low","medium","high","xhigh"]}"#,
+    );
+    assert_eq!(
+        entry.reported_reasoning_efforts(),
+        Some(vec![
+            ReasoningEffort::None,
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+        ])
+    );
+}
+
+#[test]
+fn model_entry_reports_reasoning_effort_capability() {
+    let entry = entry_from(
+        r#"{"id":"claude-opus-4-8","reasoning":{"supported":true,"effort":["low","medium","high","xhigh","max","default",null]}}"#,
+    );
+    assert_eq!(
+        entry.reported_reasoning_efforts(),
+        Some(vec![
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+        ])
+    );
+}
+
+#[test]
+fn model_entry_without_reasoning_metadata_reports_none() {
+    assert_eq!(
+        entry_from(r#"{"id":"gpt-4o"}"#).reported_reasoning_efforts(),
+        None
+    );
+    assert_eq!(
+        entry_from(r#"{"id":"x","supported_reasoning_effort":[]}"#).reported_reasoning_efforts(),
+        None
+    );
+}
+
+#[test]
+fn static_table_covers_xhigh_families() {
+    assert_eq!(
+        effort_supported_by_model_id("gpt-5.5"),
+        Some(
+            &[
+                ReasoningEffort::None,
+                ReasoningEffort::Minimal,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::XHigh,
+            ][..]
+        )
+    );
+    assert_eq!(
+        effort_supported_by_model_id("claude-opus-4-8"),
+        Some(
+            &[
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::XHigh
+            ][..]
+        )
+    );
+    assert_eq!(
+        effort_supported_by_model_id("anthropic/claude-sonnet-4-6"),
+        Some(
+            &[
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High
+            ][..]
+        )
+    );
+    assert_eq!(
+        effort_supported_by_model_id("gpt-5"),
+        Some(
+            &[
+                ReasoningEffort::None,
+                ReasoningEffort::Minimal,
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ][..]
+        )
+    );
+    assert!(effort_supported_by_model_id("qwen3-coder").is_some());
+    assert_eq!(effort_supported_by_model_id("gpt-4o"), None);
+    assert_eq!(effort_supported_by_model_id("llama-3.2"), None);
+}
+
+#[test]
+fn supported_reasoning_efforts_prefers_server_report_over_static_table() {
+    assert_eq!(
+        supported_reasoning_efforts("gpt-5.5", Some(&[ReasoningEffort::High])),
+        vec![None, Some(ReasoningEffort::High)]
+    );
+    assert_eq!(
+        supported_reasoning_efforts("gpt-5.5", None),
+        vec![
+            None,
+            Some(ReasoningEffort::None),
+            Some(ReasoningEffort::Minimal),
+            Some(ReasoningEffort::Low),
+            Some(ReasoningEffort::Medium),
+            Some(ReasoningEffort::High),
+            Some(ReasoningEffort::XHigh),
+        ]
+    );
+    assert_eq!(
+        supported_reasoning_efforts("gpt-4o", None),
+        vec![
+            None,
+            Some(ReasoningEffort::None),
+            Some(ReasoningEffort::Minimal),
+            Some(ReasoningEffort::Low),
+            Some(ReasoningEffort::Medium),
+            Some(ReasoningEffort::High),
+            Some(ReasoningEffort::XHigh),
+        ]
+    );
+}
+
+#[test]
+fn client_seeds_reported_reasoning_efforts_and_supports_queries() {
+    let client = OpenAiClient::new(
+        "http://localhost:8000/v1".to_string(),
+        None,
+        "gpt-5.5".to_string(),
+        None,
+    );
+    client.seed_reported_reasoning_efforts(&[entry_from(
+        r#"{"id":"gpt-5.5","supported_reasoning_effort":["low","xhigh"]}"#,
+    )]);
+    assert_eq!(
+        client.supported_reasoning_efforts("gpt-5.5"),
+        vec![
+            None,
+            Some(ReasoningEffort::Low),
+            Some(ReasoningEffort::XHigh)
+        ]
+    );
+    assert!(!client
+        .supported_reasoning_efforts("gpt-5.5")
+        .contains(&Some(ReasoningEffort::High)));
 }

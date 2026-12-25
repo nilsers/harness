@@ -335,10 +335,20 @@ async fn main() -> Result<()> {
         client.seed_reasoning_effort_prefs(saved_prefs.reasoning_efforts_by_model.clone());
     }
     if let Some(effort) = config.reasoning_effort {
-        client.set_reasoning_effort(Some(effort));
+        if !client
+            .supported_reasoning_efforts(&model)
+            .contains(&Some(effort))
+        {
+            eprintln!(
+                "Warning: reasoning effort '{effort}' is not supported by model '{model}';                  omitting it and using the server default."
+            );
+        } else {
+            client.set_reasoning_effort(Some(effort));
+        }
     }
     if !discovered_entries.is_empty() {
         client.seed_reported_context_windows(&discovered_entries);
+        client.seed_reported_reasoning_efforts(&discovered_entries);
     }
     let mut startup_warnings: Vec<String> = Vec::new();
     let cred_store = harness_agent::mcp::oauth::CredentialStore::global().ok();

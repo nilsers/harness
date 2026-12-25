@@ -231,7 +231,7 @@ pub(super) fn handle_effort_picker_key(
     key: KeyEvent,
 ) -> Option<Option<harness_agent::config::ReasoningEffort>> {
     let sel = picker.as_mut()?;
-    let total = crate::state::EFFORT_OPTIONS.len();
+    let total = sel.options.len();
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             sel.selected_index = sel.selected_index.saturating_sub(1);
@@ -244,7 +244,8 @@ pub(super) fn handle_effort_picker_key(
             None
         }
         KeyCode::Enter => {
-            let chosen = crate::state::EFFORT_OPTIONS
+            let chosen = sel
+                .options
                 .get(sel.selected_index)
                 .map(|(effort, _, _)| *effort);
             *picker = None;

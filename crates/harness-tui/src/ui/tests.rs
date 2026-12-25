@@ -1240,6 +1240,36 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
 }
 
 #[test]
+fn effort_selection_filters_options_by_supported_efforts() {
+    use harness_agent::config::ReasoningEffort;
+    let sel = crate::state::EffortSelection::with_supported(
+        Some(ReasoningEffort::High),
+        &[
+            None,
+            Some(ReasoningEffort::Low),
+            Some(ReasoningEffort::High),
+        ],
+    );
+    assert_eq!(
+        sel.options
+            .iter()
+            .map(|(effort, _, _)| *effort)
+            .collect::<Vec<_>>(),
+        vec![
+            None,
+            Some(ReasoningEffort::Low),
+            Some(ReasoningEffort::High)
+        ]
+    );
+    assert_eq!(sel.selected_index, 2);
+    let unsupported = crate::state::EffortSelection::with_supported(
+        Some(ReasoningEffort::XHigh),
+        &[None, Some(ReasoningEffort::Low)],
+    );
+    assert_eq!(unsupported.selected_index, 0);
+}
+
+#[test]
 fn renders_effort_selection_modal_with_preselected_active_level() {
     let mut app = UiState::new(
         "gpt-4o".to_string(),
@@ -1249,7 +1279,18 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
         Theme::Ansi,
     );
     app.reasoning_effort = Some(harness_agent::config::ReasoningEffort::Medium);
-    let sel = crate::state::EffortSelection::new(app.reasoning_effort);
+    let sel = crate::state::EffortSelection::with_supported(
+        app.reasoning_effort,
+        &[
+            None,
+            Some(harness_agent::config::ReasoningEffort::None),
+            Some(harness_agent::config::ReasoningEffort::Minimal),
+            Some(harness_agent::config::ReasoningEffort::Low),
+            Some(harness_agent::config::ReasoningEffort::Medium),
+            Some(harness_agent::config::ReasoningEffort::High),
+        ],
+    );
+    assert_eq!(sel.options.len(), 6); // xhigh excluded: unsupported by this model
     assert_eq!(sel.selected_index, 4); // default, none, minimal, low, medium
     app.effort_selection = Some(sel);
 
@@ -1258,7 +1299,10 @@ fn renders_effort_selection_modal_with_preselected_active_level() {
     let rendered = buffer_to_string(&terminal);
     assert!(rendered.contains("Reasoning Effort"), "modal:\n{rendered}");
     assert!(rendered.contains("medium"), "medium:\n{rendered}");
-    assert!(rendered.contains("xhigh"), "xhigh:\n{rendered}");
+    assert!(
+        !rendered.contains("xhigh"),
+        "xhigh must be hidden:\n{rendered}"
+    );
     assert!(rendered.contains("(active)"), "active:\n{rendered}");
     assert!(rendered.contains("Set Effort"), "footer:\n{rendered}");
 }

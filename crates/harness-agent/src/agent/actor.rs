@@ -78,6 +78,7 @@ pub struct AgentSnapshot {
     pub context_tokens: u64,
     pub session_cost: f64,
     pub reasoning_effort: Option<ReasoningEffort>,
+    pub supported_reasoning_efforts: Vec<Option<ReasoningEffort>>,
     pub system_prompt_text: String,
     pub system_prompt_tokens: u64,
     pub context_breakdown: (u64, u64, u64),
@@ -357,6 +358,10 @@ impl AgentHandle {
         let (reply, rx) = oneshot::channel();
         let _ = self.cmd_tx.send(AgentCommand::SwitchModel { model, reply });
         rx.await.ok()
+    }
+
+    pub fn supported_reasoning_efforts(&self) -> Vec<Option<ReasoningEffort>> {
+        self.snapshot().supported_reasoning_efforts.clone()
     }
 
     pub async fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
