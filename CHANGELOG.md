@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Add 14 TLA+ formal specifications (`specs/*.tla`), target TLC model configurations (`specs/*.cfg`), 89 bug- and regression-witness configurations (`specs/witnesses/*_Bug.cfg`), crate-by-crate coverage documentation (`specs/README.md`), and the TLC verification runner (`scripts/check-specs.sh`) covering concurrent and stateful protocols across all six workspace crates (`./scripts/check-specs.sh`: 14/14 targets passed across 23,337,724 generated and 4,626,869 distinct states with 0 deadlocks and 0 zero-hit actions under `-coverage 1`, 89/89 exact `EXPECTED_VIOLATION` matches; `./scripts/check.sh` all stages passed). [#b96dc1c]
+
 ## [3.5.0] – 2026-12-25
 
 ### Added
