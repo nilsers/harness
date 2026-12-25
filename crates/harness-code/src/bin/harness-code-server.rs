@@ -207,14 +207,28 @@ fn recoverable_guidance(
 
 #[tool_router]
 impl CodeServer {
-    #[tool(description = "List the structural outline of a source file")]
-    fn outline(&self, request: Parameters<PathRequest>) -> Result<String, String> {
-        let result = self.workspace.outline(&request.0.path, request.0.limit);
-        finish_or_guide(&self.workspace, Some(&request.0.path), None, result)
+    #[tool(
+        description = "PRIMARY TOOL — call FIRST for architecture, flow, or multi-symbol questions. Returns call paths plus verbatim numbered source slices grouped by file in ONE call. Treat returned slices as already read; do NOT re-open those files with show, outline, or bash."
+    )]
+    fn explore(&self, request: Parameters<ExploreRequest>) -> Result<String, String> {
+        let result = self
+            .workspace
+            .explore(&request.0.query, request.0.max_lines, request.0.depth);
+        finish_or_guide(&self.workspace, None, Some(&request.0.query), result)
     }
 
     #[tool(
-        description = "Read an exact source slice for a symbol or line (oversized containers return a member outline)"
+        description = "PRIMARY TOOL for blast-radius and refactoring checks — call FIRST when asked what breaks or what is affected by changing a symbol. Returns every transitive caller (hop depth + call chain) and affected_files (excluding configured fixtures) in ONE call; do NOT follow up with redundant callers, refs, or bash grep loops."
+    )]
+    fn impact(&self, request: Parameters<ImpactRequest>) -> Result<String, String> {
+        let result = self
+            .workspace
+            .impact(&request.0.target, request.0.depth, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
+    }
+
+    #[tool(
+        description = "Read one exact AST source slice for a known file:symbol or file:line (oversized containers return a member outline). Skip if explore already returned the symbol; treat output as already read."
     )]
     fn show(&self, request: Parameters<ShowRequest>) -> Result<String, String> {
         let symbol_ref = request.0.symbol.as_deref();
@@ -230,7 +244,23 @@ impl CodeServer {
     }
 
     #[tool(
-        description = "Search workspace symbols (ranked with production sources ahead of tests/fixtures)"
+        description = "Direct 1-hop callers of one symbol. Prefer impact for transitive blast radius or explore for full flow."
+    )]
+    fn callers(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
+        let result = self.workspace.callers(&request.0.target, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
+    }
+
+    #[tool(
+        description = "Direct callees and dynamic-dispatch warnings (trait objects, getattr, computed calls) inside one symbol's body. Prefer explore for multi-symbol flow."
+    )]
+    fn callees(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
+        let result = self.workspace.callees(&request.0.target, request.0.limit);
+        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
+    }
+
+    #[tool(
+        description = "Secondary quick symbol name search (locations only, no source). Prefer explore to understand an area in one call."
     )]
     fn search(&self, request: Parameters<SearchRequest>) -> Result<String, String> {
         let result = self.workspace.search(&request.0.query, request.0.limit);
@@ -238,7 +268,7 @@ impl CodeServer {
     }
 
     #[tool(
-        description = "Resolve definitions by symbol or file:line[:col] location (preserves all ambiguous matches)"
+        description = "Secondary lookup for one exact symbol or file:line definition (preserves ambiguous matches). Prefer explore unless you only need file coordinates."
     )]
     fn def(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
         let target = parse_target(&request.0.target)?;
@@ -251,7 +281,7 @@ impl CodeServer {
     }
 
     #[tool(
-        description = "Find references to a symbol with enclosing caller names and dynamic-dispatch warnings"
+        description = "Secondary line-level references for one symbol (with enclosing caller names and dynamic-dispatch warnings). Prefer impact for blast radius or callers for call sites."
     )]
     fn refs(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
         let result = self
@@ -260,45 +290,25 @@ impl CodeServer {
         finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
     }
 
-    #[tool(description = "Find implementations or inheritance relations")]
+    #[tool(
+        description = "Secondary structural outline of one file (names and spans only). Prefer explore or show unless inspecting an unknown file."
+    )]
+    fn outline(&self, request: Parameters<PathRequest>) -> Result<String, String> {
+        let result = self.workspace.outline(&request.0.path, request.0.limit);
+        finish_or_guide(&self.workspace, Some(&request.0.path), None, result)
+    }
+
+    #[tool(
+        description = "Find trait/interface implementations or inheritance relations for one type."
+    )]
     fn impls(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
         let result = self.workspace.impls(&request.0.target, request.0.limit);
         finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
     }
 
-    #[tool(description = "List enclosing functions or methods that call or reference a symbol")]
-    fn callers(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
-        let result = self.workspace.callers(&request.0.target, request.0.limit);
-        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
-    }
-
-    #[tool(description = "List workspace symbols called or referenced from inside a symbol's body")]
-    fn callees(&self, request: Parameters<TargetRequest>) -> Result<String, String> {
-        let result = self.workspace.callees(&request.0.target, request.0.limit);
-        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
-    }
-
     #[tool(
-        description = "List symbols and files transitively affected by changing a symbol (blast radius)"
+        description = "Check specific source files for Tree-sitter syntax errors after editing."
     )]
-    fn impact(&self, request: Parameters<ImpactRequest>) -> Result<String, String> {
-        let result = self
-            .workspace
-            .impact(&request.0.target, request.0.depth, request.0.limit);
-        finish_or_guide(&self.workspace, None, Some(&request.0.target), result)
-    }
-
-    #[tool(
-        description = "One-shot context query: extract terms, trace call paths, and return budgeted source slices grouped by file"
-    )]
-    fn explore(&self, request: Parameters<ExploreRequest>) -> Result<String, String> {
-        let result = self
-            .workspace
-            .explore(&request.0.query, request.0.max_lines, request.0.depth);
-        finish_or_guide(&self.workspace, None, Some(&request.0.query), result)
-    }
-
-    #[tool(description = "Check source files for syntax errors")]
     fn check(&self, request: Parameters<CheckRequest>) -> Result<String, String> {
         let path_hint = request.0.paths.first().map(String::as_str);
         let result = self.workspace.check(&request.0.paths);
@@ -309,7 +319,10 @@ impl CodeServer {
 #[tool_handler]
 impl ServerHandler for CodeServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+            "Start with `explore` (for flows/architecture) or `impact` (for blast radius/refactoring). \
+             Both return complete structured answers in one call; do not re-read returned files or chain redundant search/callers/refs/bash calls.",
+        )
     }
 }
 

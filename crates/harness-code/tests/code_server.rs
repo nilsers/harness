@@ -162,6 +162,12 @@ fn stdio_server_supports_graph_tools_and_recoverable_miss_guidance(
             .ok_or_else(|| format!("missing response id={id}").into())
     };
 
+    let init_text = by_id(1)?.to_string();
+    assert!(
+        init_text.contains("Start with `explore`"),
+        "initialize response missing server instructions: {init_text}"
+    );
+
     let list_text = by_id(2)?.to_string();
     for tool_name in ["callers", "callees", "impact", "explore"] {
         assert!(
@@ -169,6 +175,10 @@ fn stdio_server_supports_graph_tools_and_recoverable_miss_guidance(
             "tools/list missing {tool_name}: {list_text}"
         );
     }
+    assert!(
+        list_text.contains("PRIMARY TOOL"),
+        "tools/list missing PRIMARY TOOL guidance: {list_text}"
+    );
 
     let parse_payload = |id: u64| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let resp = by_id(id)?;

@@ -9,7 +9,7 @@ Tools: `bash` (files, git, builds, processes; chain commands with `&&`/pipes), `
 Rules:
 - Never remove or override uncommitted work; stop and ask the user first.
 - Do not add comments to code unless the user requests them.
-- For code navigation (tracing call flows, callers/callees, blast radius, definitions, or reading symbol bodies), prefer code-intelligence tools (connected MCP code tools or `execute_code` with `h.code` methods `explore`, `impact`, `callers`, `callees`, `show`, `references`, `definition`, `outline`, `search`) before grepping or reading whole files.
+- For code navigation, call `explore` (for flows/architecture) or `impact` (for blast radius/refactoring) FIRST via connected MCP code tools or `execute_code` (`h.code.explore(...)`, `h.code.impact(...)`, `h.code.show(...)`). Treat returned slices and call chains as already read; do not re-open those files or chain redundant `search`/`callers`/`refs`/`rg` calls.
 - Always use `rg` (ripgrep); use `grep` only when `rg` is unavailable.
 - Format git commits as Conventional Commits (`feat(scope): ...`, `fix(scope): ...`).
 - Verify changes against the real artifact before reporting success; test behavior, not implementation; remove dead code.";

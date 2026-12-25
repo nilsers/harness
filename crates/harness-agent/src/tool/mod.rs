@@ -443,15 +443,15 @@ pub fn execute_code_tool_definition() -> ToolDefinition {
             name: PYTHON_TOOL_NAME.to_string(),
             description: "Execute Python 3 code in a persistent stateful session (variables and \
                           imports persist across calls until reset or timeout). Preloaded `h.code` \
-                          provides structural code intelligence (`h.code.explore(query)`, \
-                          `h.code.impact(target)`, `h.code.callers(target)`, \
-                          `h.code.callees(target)`, `h.code.show('path:symbol')`, \
-                          `h.code.references(target)`, `h.code.definition(target)`, \
-                          `h.code.outline(file)`, `h.code.search(query)`; call `.summary()` for \
-                          compact output). Also use for computation, data processing, structured \
-                          transforms, and `h.attach_image(path)` to inspect an image visually. \
-                          Guidelines: reuse earlier variables and imports instead of recomputing; \
-                          print compact summaries to verify assumptions before building on them."
+                          provides one-shot structural code intelligence: call \
+                          `h.code.explore(query)` FIRST for flows/architecture (returns call paths \
+                          + verbatim slices in one call) or `h.code.impact(target)` FIRST for \
+                          blast radius; also `callers`, `callees`, `show('path:symbol')`, \
+                          `references`, `definition`, `outline`, `search` (inspect `.data` or \
+                          `.summary()`, and do not re-read returned files via bash). Also use for \
+                          computation, data processing, structured transforms, and \
+                          `h.attach_image(path)` to inspect an image visually. Guidelines: batch \
+                          related queries in one Python call instead of splitting across turns."
                 .to_string(),
             parameters: json!({
                 "type": "object",

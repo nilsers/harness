@@ -517,7 +517,7 @@ pub fn explore(
         by_file.entry(slice.path.clone()).or_default().push(slice);
     }
 
-    let files = file_order
+    let files: Vec<ExploreFileGroup> = file_order
         .into_iter()
         .filter_map(|path| {
             let mut slices = by_file.remove(&path)?;
@@ -525,6 +525,52 @@ pub fn explore(
             Some(ExploreFileGroup { path, slices })
         })
         .collect();
+
+    // Put production call edges ahead of test/fixture call edges.
+    call_edges.sort_by(|a, b| {
+        classify_workspace_file(workspace.workdir(), &a.path)
+            .cmp(&classify_workspace_file(workspace.workdir(), &b.path))
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+
+    // Surface dynamic-dispatch boundaries present in any returned production slice.
+    if warnings.len() < MAX_WARNINGS {
+        for group in &files {
+            if warnings.len() >= MAX_WARNINGS {
+                break;
+            }
+            if classify_workspace_file(workspace.workdir(), &group.path) != FileTier::Source {
+                continue;
+            }
+            let Some(lang) = language_for_path(&group.path) else {
+                continue;
+            };
+            let Ok(source) =
+                read_workspace_file(workspace.workdir(), &group.path, MAX_PARSE_FILE_BYTES)
+            else {
+                continue;
+            };
+            for slice in &group.slices {
+                if warnings.len() >= MAX_WARNINGS {
+                    break;
+                }
+                for w in scan_body_boundaries(
+                    lang,
+                    &group.path,
+                    &source,
+                    slice.span.start_line,
+                    slice.span.end_line,
+                ) {
+                    if warnings.len() < MAX_WARNINGS
+                        && seen_warnings.insert((w.path.clone(), w.line, w.form.clone()))
+                    {
+                        warnings.push(w);
+                    }
+                }
+            }
+        }
+    }
 
     Ok(ExploreResult {
         query: trimmed.to_string(),
