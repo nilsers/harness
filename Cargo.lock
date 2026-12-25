@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "harness-agent"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "harness-code"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "harness-mcp",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "harness-mcp"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "harness-providers"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "harness-tui"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
