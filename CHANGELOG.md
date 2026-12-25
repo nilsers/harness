@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Add call-graph queries (`callers`, `callees`, `impact`) and bundled one-shot `explore` to `harness-code`, `harness-code-server` MCP, and the `h.code` Python REPL façade. Reference occurrences now include their enclosing symbol name. Ambiguous SCIP symbol lookups preserve all matching definitions and references instead of returning only the first match. Oversized containers in `show` render direct member outlines when their span exceeds `max_lines`. Workspace ranking downranks test, fixture, and generated files and honors glob `exclude` patterns in `.harness/scip.json`. Recoverable lookup misses in `harness-code-server` return structured non-error JSON guidance with candidate symbols while path traversal and I/O failures stay MCP errors. Low-reference lookups emit query-time dynamic-dispatch warnings (`getattr`, computed member calls, reflection, `dlsym`, Rust `dyn` trait objects) (`callers_callees_and_impact_trace_multi_hop_chain_treesitter`, `callers_callees_and_impact_use_scip_when_indexed`, `ambiguous_scip_symbol_returns_all_definitions_and_references`, `show_outlines_oversized_container_and_slices_small_container`, `corpus_downranks_tests_and_fixtures_and_honors_scip_excludes`, `explore_extracts_terms_traces_call_edges_and_caps_line_budget`, `dynamic_dispatch_warns_on_low_ref_targets_and_ignores_comments_and_utf8`, `stdio_server_supports_graph_tools_and_recoverable_miss_guidance`, `h_code_graph_and_explore_methods_work_over_ipc`; workspace tests 637 passed, 1 ignored; `./scripts/check.sh` all stages passed; `evals/scip/run.py` 18/18 passed). [#3b7ba3c]
+
 ## [3.3.0] – 2026-12-25
 
 ### Added
