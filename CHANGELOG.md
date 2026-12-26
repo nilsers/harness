@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Enforce deadlock detection in `scripts/check-specs.sh`: each cfg is rewritten into the isolated workspace with an explicit `CHECK_DEADLOCK TRUE`, target runs are checked for `Error: Deadlock` even when TLC exits zero, and a witness that reaches a deadlock now fails as a distinct error instead of being matched against its expected violation. Fix the stale `specs/README.md` state-count totals (23,337,888 generated / 4,626,859 distinct).
+- Enforce deadlock detection in `scripts/check-specs.sh`: each cfg is rewritten into the isolated workspace with an explicit `CHECK_DEADLOCK TRUE`, target runs are checked for `Error: Deadlock` even when TLC exits zero, and a witness that reaches a deadlock now fails as a distinct error instead of being matched against its expected violation. Fix the stale `specs/README.md` state-count totals (23,337,888 generated / 4,626,859 distinct). [#5aa6a29]
 
 ## [3.5.1] – 2026-12-26
 
