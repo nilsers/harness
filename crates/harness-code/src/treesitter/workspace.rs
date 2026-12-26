@@ -426,7 +426,7 @@ struct ParsedWorkspaceFile {
 fn load_parsed_workspace(workdir: &Path) -> Result<Vec<ParsedWorkspaceFile>> {
     let files = load_workspace_files(workdir, None)?;
     let mut out = Vec::with_capacity(files.entries.len());
-    for (path, (lang, source, tree)) in files.paths.into_iter().zip(files.entries.into_iter()) {
+    for (path, (lang, source, tree)) in files.paths.into_iter().zip(files.entries) {
         let tier = classify_file(&path, Some(&source));
         let outline = extract_outline(lang, &source, &tree);
         out.push(ParsedWorkspaceFile {

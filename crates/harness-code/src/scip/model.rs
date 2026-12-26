@@ -9,18 +9,13 @@ use anyhow::Result;
 use super::proto::{WireReader, WIRE_LEN, WIRE_VARINT};
 
 /// Character encoding of source positions in an index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PositionEncoding {
+    #[default]
     Unspecified,
     Utf8,
     Utf16,
     Utf32,
-}
-
-impl Default for PositionEncoding {
-    fn default() -> Self {
-        Self::Unspecified
-    }
 }
 
 impl PositionEncoding {
@@ -103,8 +98,9 @@ pub struct ScipOccurrence {
 }
 
 /// Kinds from `SymbolInformation.Kind` (partial, rest map to Other).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ScipSymbolKind {
+    #[default]
     Unspecified,
     Array,
     Singleton,
@@ -129,12 +125,6 @@ pub enum ScipSymbolKind {
     TypeParameter,
     Parameter,
     Other(u32),
-}
-
-impl Default for ScipSymbolKind {
-    fn default() -> Self {
-        Self::Unspecified
-    }
 }
 
 /// A relationship between two symbols.

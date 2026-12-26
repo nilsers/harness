@@ -399,13 +399,12 @@ fn check_bash_command(node: Node, state: &mut BashAstState<'_>) {
                         state.flag("Hard git reset discards uncommitted work (`git reset --hard`)");
                     }
                 }
-                "clean" => {
+                "clean"
                     if args
                         .iter()
-                        .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
-                    {
-                        state.flag("Git clean force deletes untracked files (`git clean -f`)");
-                    }
+                        .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('f')) =>
+                {
+                    state.flag("Git clean force deletes untracked files (`git clean -f`)");
                 }
                 _ => {}
             }

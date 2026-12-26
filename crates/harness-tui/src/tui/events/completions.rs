@@ -60,13 +60,11 @@ pub(super) async fn handle_completion_keys(
                     return true;
                 }
             }
-            KeyCode::Esc => {
-                if refresh_mention(app).is_some() {
-                    app.mention_dismissed = true;
-                    app.mention_cache = None;
-                    app.mention_selected = 0;
-                    return true;
-                }
+            KeyCode::Esc if refresh_mention(app).is_some() => {
+                app.mention_dismissed = true;
+                app.mention_cache = None;
+                app.mention_selected = 0;
+                return true;
             }
             _ => {}
         }

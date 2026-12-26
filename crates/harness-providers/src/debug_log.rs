@@ -200,7 +200,7 @@ fn prune_old_logs(dir: &std::path::Path, keep_newest: usize) {
     if logs.len() <= keep_newest {
         return;
     }
-    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    logs.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, path) in logs.into_iter().skip(keep_newest) {
         let _ = fs::remove_file(path);
     }

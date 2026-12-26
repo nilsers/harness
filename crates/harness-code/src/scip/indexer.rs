@@ -832,7 +832,7 @@ pub fn list_cache_indexes(workdir: &Path) -> Vec<CacheIndexInfo> {
             mtime,
         });
     }
-    infos.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+    infos.sort_by_key(|a| std::cmp::Reverse(a.mtime));
     infos
 }
 

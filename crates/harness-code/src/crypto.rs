@@ -114,7 +114,7 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>> {
         anyhow::bail!("invalid base64 length ({})", bytes.len());
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (idx + 1) * 4 == bytes.len();
         let mut vals = [0u8; 4];
         let mut pad = 0usize;
