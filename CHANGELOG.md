@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Raise the default foreground tool timeout from 30s to 300s (`DEFAULT_TIMEOUT_SECS`) and the maximum foreground timeout (`MAX_TIMEOUT_SECS`) from 300s to 900s across CLI/runtime config, `HerdrResumeDefaults`, tool schemas, `harness_api.py` (`h.run_tests`, `h.clippy`, `h.verify`, `h.mcp.call`), and `.harness/components.json`. Propagate `.harness/components.json` `timeout_secs` (including `harness run <name>`, composite `depends` chains, and `match_prefixes`) to `bash` and goal `--verify` when `timeout_secs` is omitted, while keeping explicit `timeout_secs` overrides. Inject actionable timeout and clamp hints into timed-out tool output, display clamped effective timeouts in approval prompts, and allow `LoopDetector` retries with strictly larger timeouts without triggering false doom-loop aborts (`tool_definitions_advertise_default_and_max_timeouts`, `timeout_hints_report_effective_limit_clamp_and_recovery`, `harness_api_uses_300s_default_and_900s_max_timeouts`, `timeout_for_command_resolves_harness_run_depends_prefixes_and_cycles`, `loop_detector_allows_timeout_escalation_but_still_guards_repeats`, `agent_timeout_returns_hint_and_allows_retry_with_higher_timeout`, `agent_bash_inherits_component_timeout_when_omitted_and_respects_explicit_override`, `parses_default_timeout_and_override`; `./scripts/check.sh` passed: 695 passed, 0 failed, 1 ignored, clippy clean, rules passed). [#30c32ae]
+
+### Fixed
+
+- Make `scripts/check-rules.sh` fall back cleanly to `grep` when `rg` is unavailable on CI runners (`./scripts/check-rules.sh` passed). [#e85ae28]
+- Satisfy Clippy 1.100 lints across `harness-agent`, `harness-code`, `harness-providers`, and `harness-tui` (`cargo clippy --all-targets -- -D warnings` clean). [#012fbca]
+
 ## [3.6.0] – 2026-12-26
 
 ### Added
