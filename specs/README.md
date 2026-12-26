@@ -76,18 +76,18 @@ Verified with `tla2tools.jar` (TLC 2026.12.24.201134) on OpenJDK 26 (`-workers a
 
 ### Explicitly Excluded Modules (Not Suitable for TLA+)
 These modules are pure deterministic computations, parsers, UI layout, unused prototypes, or static registries better verified via Rust types, `proptest`, and `ratatui::backend::TestBackend`:
-- **`harness-agent`**: `config/*`, `theme.rs`, `icons.rs`, `pricing.rs`, `model_limits.rs`, `guardrails/*`, `policy.rs`, `plan.rs`, `goal.rs` (prompt builders & signal parser), `skills/*`, `components/{mod,filters,runner}.rs` (immutable registry & sequential DFS runner; note `runner.rs:142` passes `kill_process_group_on_drop: false`, whose teardown semantics are covered in `SubprocessLifecycle`), `hooks.rs` (sequential startup-configured subprocess hooks; cancel boundary noted in `AgentTurnLifecycle` and subprocess pipe/pgroup teardown covered in `SubprocessLifecycle`), `event_log.rs` (unused `EventSession` prototype not wired into production `Agent`; OpenAI tool-call pairing invariant is verified in `AgentTurnLifecycle`), `osc.rs` (synchronous escape deduplicator), `herdr/resume.rs`, `agent/progress.rs` (3-field counter), `agent/mode.rs`, `image.rs` (lock-free content-addressed SHA-256 blob store with unique `pid.seq` temp paths), `prefs.rs`, `registry.rs`.
+- **`harness-agent`**: `config/*`, `theme.rs`, `icons.rs`, `pricing.rs`, `model_limits.rs`, `guardrails/*`, `policy.rs`, `plan.rs`, `goal.rs` (prompt builders & signal parser), `skills/*`, `components/{mod,filters,runner}.rs` (immutable registry & sequential DFS runner; `runner.rs` sets `kill_process_group_on_drop: true`, covered in `SubprocessLifecycle`), `hooks.rs` (sequential startup-configured subprocess hooks; cancel boundary noted in `AgentTurnLifecycle` and subprocess pipe/pgroup teardown covered in `SubprocessLifecycle`), `event_log.rs` (unused `EventSession` prototype not wired into production `Agent`; OpenAI tool-call pairing invariant is verified in `AgentTurnLifecycle`), `osc.rs` (synchronous escape deduplicator), `herdr/resume.rs`, `agent/progress.rs` (3-field counter), `agent/mode.rs`, `image.rs` (lock-free content-addressed SHA-256 blob store with unique `pid.seq` temp paths), `prefs.rs`, `registry.rs`.
 - **`harness-providers`**: `sse.rs` (deterministic SSE fold; covered by `sse_proptest.rs`), `sanitize.rs`, `debug_log.rs`, `stub.rs`.
 - **`harness-mcp`**: `config.rs`, `types.rs`, `inventory.rs`, `client/metadata.rs`, `client/protocol.rs`, `http.rs` (stateless wrapper & deterministic `SseFrameParser`), `oauth/discovery.rs`, `client/rmcp_client.rs` (unwired Phase 4 spike delegating to `rmcp`).
 - **`harness-code`**: `treesitter/*` (stateless AST walks & `OnceLock` query table), `scip/{proto,model,query_helpers,query_workspace}.rs`, `scip/cache.rs` codec field serialization (e.g. `enclosing_range.end_line` round-trip belongs in a Rust codec round-trip test; concurrency TOCTOU/temp staging are modeled in `ScipIndexCache`), `files.rs` pure path-normalization helpers (`run_captured` is modeled in `SubprocessLifecycle`), `explore.rs`, `corpus.rs`, `dynamic_dispatch.rs`, `format.rs`, `model.rs`, `targets.rs`, `crypto.rs`, `browser.rs`.
 - **`harness-tui`**: `ui/*` (pure frame rendering & prefix-sum cache; overlay z-order interaction with key dispatch is modeled in `TuiEventLoop`), `markdown/*`, `state/{reducer,input,gutter,git,url,selection}.rs`, `tui/events/{completions,mouse,vim}.rs`, `mention.rs`, `slash_commands.rs`, `theme.rs`, `tui/clipboard.rs`.
 - **`harness`**: `parser.rs`, `jobs.rs`, `events.rs`, linear CLI argument dispatch in `main.rs` and `cli.rs`.
 
-## Witness Catalog (87 Live-Defect Witnesses + 2 Regression Witnesses)
+## Witness Catalog (89 Regression Witnesses)
 
-Every witness config in `specs/witnesses/` declares an `EXPECTED_VIOLATION` header verified by `scripts/check-specs.sh`.
+Every witness config in `specs/witnesses/` declares an `EXPECTED_VIOLATION` header verified by `scripts/check-specs.sh`. All 87 previously live defects have been fixed in the Rust implementation with accompanying unit/integration tests; all 89 witnesses now act as regression guards protecting the verified Rust behavior and target specifications.
 
-### Live-Defect Witnesses (87)
+### Fixed-Defect Regression Witnesses (87)
 - **`AgentTurnLifecycle` (6):**
   - `BgApproval_Bug` (`turn.rs:905-938`) -> `CancelEventuallyUnwinds`
   - `PlanExecCancel_Bug` (`turn.rs:689-709, 978-1002`) -> `CancelEventuallyUnwinds`
@@ -112,7 +112,7 @@ Every witness config in `specs/witnesses/` declares an `EXPECTED_VIOLATION` head
   - `StdinSigint_Bug` (`crates/harness/src/goal.rs:258-276`) -> `SigintEventuallyInterrupts`
   - `VerifyCancel_Bug` (`agent/goal.rs:171-196`) -> `SigintEventuallyInterrupts`
   - `HeadlessExit_Bug` (`crates/harness/src/goal.rs:475`, `main.rs:356, 395`) -> `HeadlessExitClean`
-- **`HerdrReporter` (1 live defect):**
+- **`HerdrReporter` (1):**
   - `DedupFail_Bug` (`herdr/reporter.rs:105-108`) -> `WorkingEventuallyDeliveredOrSuperseded`
 - **`McpHttpOAuth` (8):**
   - `SignOutResurrection_Bug` (`lifecycle.rs:648-664, 1450-1541`) -> `NoCredentialResurrection`
@@ -190,7 +190,7 @@ Every witness config in `specs/witnesses/` declares an `EXPECTED_VIOLATION` head
   - `DirtyRelaunch_Bug` (`tui/mod.rs:224-231, 552`) -> `CleanRelaunch`
   - `SessionLeak_Bug` (`state/ui_impl.rs:331-356`) -> `NoCrossSessionLeak`
 
-### Regression Witnesses (2)
+### Design-Invariant Regression Witnesses (2)
 These verify properties already enforced by the current Rust implementation (or prevent design regressions in the target spec):
 - **`HerdrReporter_ReleaseNoAbort_Bug`**: verifies `herdr/reporter.rs:116-123` abort-before-release requirement -> `NoReportAfterRelease`.
 - **`HerdrReporter_AbaDedup_Bug`**: verifies delivery-safe dedup prevents ABA state drop (`Working -> Idle(in-flight) -> Working`) -> `WorkingEventuallyDeliveredOrSuperseded`.
