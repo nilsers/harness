@@ -45,6 +45,7 @@ pub const PYTHON_TOOL_NAME: &str = "execute_code";
 pub const SKILL_TOOL_NAME: &str = "skill";
 pub const TASKS_TOOL_NAME: &str = "tasks";
 pub const TOOL_SEARCH_TOOL_NAME: &str = "tool_search";
+pub use crate::config::DEFAULT_TIMEOUT_SECS;
 pub use harness_code::process::MAX_TIMEOUT_SECS;
 pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 pub const DEFAULT_INLINE_TOOL_OUTPUT_BYTES: usize = 4_096;
@@ -316,6 +317,61 @@ impl ToolOutput {
     }
 }
 
+pub fn format_timeout_hint(kind: ToolKind, requested_timeout_secs: u64) -> String {
+    let effective = requested_timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
+    let clamped = requested_timeout_secs > MAX_TIMEOUT_SECS;
+    match kind {
+        ToolKind::Bash => {
+            if clamped {
+                format!(
+                    "[timed out after {effective}s (requested {requested_timeout_secs}s, clamped to max {MAX_TIMEOUT_SECS}s); set background: true for commands exceeding {MAX_TIMEOUT_SECS}s]"
+                )
+            } else if effective >= MAX_TIMEOUT_SECS {
+                format!(
+                    "[timed out after {effective}s (max foreground timeout); set background: true for longer commands]"
+                )
+            } else {
+                format!(
+                    "[timed out after {effective}s; re-run with timeout_secs up to {MAX_TIMEOUT_SECS} or set background: true for longer commands]"
+                )
+            }
+        }
+        ToolKind::ExecuteCode => {
+            if clamped {
+                format!(
+                    "[timed out after {effective}s (requested {requested_timeout_secs}s, clamped to max {MAX_TIMEOUT_SECS}s; Python session reset); use bash with background: true for commands exceeding {MAX_TIMEOUT_SECS}s]"
+                )
+            } else if effective >= MAX_TIMEOUT_SECS {
+                format!(
+                    "[timed out after {effective}s (max timeout; Python session reset); use bash with background: true for longer commands]"
+                )
+            } else {
+                format!(
+                    "[timed out after {effective}s (Python session reset); re-run with timeout_secs up to {MAX_TIMEOUT_SECS}, or use bash with background: true for longer commands]"
+                )
+            }
+        }
+        _ => format!("[timed out after {effective}s]"),
+    }
+}
+
+pub fn inject_timeout_hint(
+    formatted: String,
+    kind: ToolKind,
+    requested_timeout_secs: u64,
+) -> String {
+    let hint = format_timeout_hint(kind, requested_timeout_secs);
+    if let Some(rest) = formatted.strip_prefix("status: timed_out\n") {
+        format!("status: timed_out\n{hint}\n{rest}")
+    } else if formatted == "status: timed_out" {
+        format!("status: timed_out\n{hint}\n")
+    } else if formatted.is_empty() {
+        format!("{hint}\n")
+    } else {
+        format!("{hint}\n{formatted}")
+    }
+}
+
 pub fn tool_definitions() -> Vec<ToolDefinition> {
     tool_definitions_for(true)
 }
@@ -418,7 +474,9 @@ pub fn bash_tool_definition() -> ToolDefinition {
                     },
                     "timeout_secs": {
                         "type": "integer",
-                        "description": "Optional execution timeout in seconds (default 30, max 300)."
+                        "description": format!(
+                            "Optional execution timeout in seconds (default {DEFAULT_TIMEOUT_SECS}, max {MAX_TIMEOUT_SECS})."
+                        )
                     },
                     "background": {
                         "type": "boolean",
@@ -462,7 +520,9 @@ pub fn execute_code_tool_definition() -> ToolDefinition {
                     },
                     "timeout_secs": {
                         "type": "integer",
-                        "description": "Optional execution timeout in seconds (default 30, max 300)."
+                        "description": format!(
+                            "Optional execution timeout in seconds (default {DEFAULT_TIMEOUT_SECS}, max {MAX_TIMEOUT_SECS})."
+                        )
                     }
                 },
                 "required": ["code"]

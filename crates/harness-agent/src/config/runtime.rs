@@ -5,7 +5,7 @@ use harness_providers::ReasoningEffort;
 
 use crate::rules::expectations::ExpectationPack;
 
-use super::{DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL};
+use super::{DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_TIMEOUT_SECS};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -64,7 +64,7 @@ impl Default for Config {
             reasoning_effort: None,
             workdir: None,
             no_tasks: false,
-            timeout: 30,
+            timeout: DEFAULT_TIMEOUT_SECS,
             max_turns: None,
             max_goal_iterations: 30,
             max_output_bytes: None,

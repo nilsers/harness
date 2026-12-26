@@ -266,7 +266,11 @@ pub struct Config {
     pub no_tasks: bool,
 
     /// Default per-tool execution timeout in seconds
-    #[arg(long, default_value_t = 30, help_heading = "Execution & Safety")]
+    #[arg(
+        long,
+        default_value_t = harness_agent::config::DEFAULT_TIMEOUT_SECS,
+        help_heading = "Execution & Safety"
+    )]
     pub timeout: u64,
 
     /// Maximum tool rounds per turn; 0 means unlimited (defaults to 1000)
@@ -503,7 +507,7 @@ impl Default for Config {
             reasoning_effort: None,
             workdir: None,
             no_tasks: false,
-            timeout: 30,
+            timeout: harness_agent::config::DEFAULT_TIMEOUT_SECS,
             max_turns: None,
             max_goal_iterations: 30,
             max_output_bytes: None,
@@ -779,7 +783,7 @@ mod tests {
             reasoning_effort: None,
             workdir: Some(tmpdir.clone()),
             no_tasks: false,
-            timeout: 30,
+            timeout: harness_agent::config::DEFAULT_TIMEOUT_SECS,
             max_turns: None,
             max_output_bytes: None,
             confirm: false,
@@ -966,6 +970,16 @@ mod tests {
             }
             other => panic!("Expected Mcp Logout subcommand, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_default_timeout_and_override() {
+        let default_cfg = Config::parse_from(["harness"]);
+        assert_eq!(default_cfg.timeout, 300);
+        assert_eq!(Config::default().timeout, 300);
+
+        let override_cfg = Config::parse_from(["harness", "--timeout", "600"]);
+        assert_eq!(override_cfg.timeout, 600);
     }
 
     #[test]

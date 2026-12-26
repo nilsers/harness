@@ -179,8 +179,12 @@ pub async fn run_goal_with_images<C: Provider>(
                 Some(GoalSignal::Complete(summary)) => {
                     if let Some(code) = verify_code {
                         let _ = events.send(AgentEvent::GoalVerifying);
+                        let verify_timeout = agent
+                            .components
+                            .timeout_for_command(code, agent.default_timeout)
+                            .map_or(agent.default_timeout, |t| t.max(agent.default_timeout));
                         let verify_opts = crate::tool::BashExecOptions {
-                            timeout_secs: agent.default_timeout,
+                            timeout_secs: verify_timeout,
                             max_output_bytes: agent.budgets.max_output_bytes,
                             extra_path_dirs: agent.components.extra_path_dirs().to_vec(),
                             chunk_tx: None,

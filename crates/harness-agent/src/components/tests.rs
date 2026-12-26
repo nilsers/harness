@@ -765,3 +765,61 @@ async fn harness_run_component_with_default_filter_still_filters_known_test_comm
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn timeout_for_command_resolves_harness_run_depends_prefixes_and_cycles() {
+    let root = unique_tmpdir("timeout-resolve");
+    let proj = root.join(".harness");
+    io_ok(fs::create_dir_all(&proj));
+    io_ok(fs::write(
+        proj.join("components.json"),
+        r#"{
+            "components": {
+                "fmt": {
+                    "command": "cargo fmt --check",
+                    "read_only": true
+                },
+                "test": {
+                    "command": "cargo test",
+                    "match_prefixes": ["cargo test"],
+                    "read_only": true,
+                    "timeout_secs": 420
+                },
+                "verify": {
+                    "command": "./scripts/check.sh",
+                    "read_only": true,
+                    "timeout_secs": 600
+                },
+                "check": {
+                    "depends": ["fmt", "test"],
+                    "read_only": true
+                },
+                "cycle_a": {
+                    "depends": ["cycle_b"]
+                },
+                "cycle_b": {
+                    "depends": ["cycle_a"]
+                }
+            }
+        }"#,
+    ));
+
+    let reg = ComponentRegistry::load_from_paths(None, Some(&proj));
+    assert_eq!(
+        reg.timeout_for_command("harness run verify", 300),
+        Some(600)
+    );
+    assert_eq!(
+        reg.timeout_for_command("harness run --raw verify", 300),
+        Some(600)
+    );
+    assert_eq!(reg.timeout_for_command("harness run check", 300), Some(720));
+    assert_eq!(
+        reg.timeout_for_command("RUST_LOG=debug cargo test --workspace", 300),
+        Some(420)
+    );
+    assert_eq!(reg.timeout_for_command("harness run cycle_a", 300), None);
+    assert_eq!(reg.timeout_for_command("echo hi", 300), None);
+
+    let _ = fs::remove_dir_all(&root);
+}

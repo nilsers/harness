@@ -3,7 +3,7 @@
 use std::process::Stdio;
 use tokio::process::{Child, Command};
 
-pub const MAX_TIMEOUT_SECS: u64 = 300;
+pub const MAX_TIMEOUT_SECS: u64 = 900;
 
 pub fn is_sensitive_env_var(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();

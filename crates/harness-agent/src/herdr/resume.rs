@@ -2,7 +2,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::agent::ExecutionMode;
-use crate::config::{Config, ReasoningEffort, DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL};
+use crate::config::{
+    Config, ReasoningEffort, DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_TIMEOUT_SECS,
+};
 use crate::debug_log;
 use crate::theme::Theme;
 use crate::tool::ToolRoute;
@@ -108,7 +110,7 @@ impl HerdrResumeDefaults {
                 }
             }
         }
-        if config.timeout != 30 {
+        if config.timeout != DEFAULT_TIMEOUT_SECS {
             args.push("--timeout".to_string());
             args.push(config.timeout.to_string());
         }

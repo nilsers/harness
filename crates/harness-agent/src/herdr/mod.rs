@@ -104,8 +104,19 @@ mod tests {
         assert!(argv.contains(&"--confirm".to_string()));
         assert!(argv.windows(2).any(|w| w == ["--theme", "dark"]));
         assert!(argv.contains(&"--no-stream".to_string()));
+        assert!(!argv.contains(&"--timeout".to_string()));
         assert!(!argv.iter().any(|a| a.contains("sk-secret-123")));
         assert!(!argv.contains(&"--api-key".to_string()));
+
+        let custom_timeout_cfg = Config {
+            timeout: 600,
+            ..cfg
+        };
+        let custom_defaults = HerdrResumeDefaults::from_config(&custom_timeout_cfg);
+        assert!(custom_defaults
+            .static_args
+            .windows(2)
+            .any(|w| w == ["--timeout", "600"]));
     }
 
     #[test]

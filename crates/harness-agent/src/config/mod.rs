@@ -9,7 +9,7 @@ pub mod runtime;
 
 pub use cli::{
     is_local_base_url, ReasoningEffort, DEFAULT_MAX_TURNS, DEFAULT_MLX_BASE_URL,
-    DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, GOAL_MAX_TURNS,
+    DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, DEFAULT_TIMEOUT_SECS, GOAL_MAX_TURNS,
 };
 
 pub use runtime::Config;

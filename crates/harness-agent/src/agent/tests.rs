@@ -3812,3 +3812,215 @@ async fn cancelling_execute_code_syncs_committed_tasks_back_to_agent_snapshot() 
     );
     assert_eq!(snap.tasks.items[0].title, "committed before cancel");
 }
+
+#[test]
+fn loop_detector_allows_timeout_escalation_but_still_guards_repeats() {
+    use super::loop_detector::{LoopAction, LoopDetector};
+
+    let mut escalating = LoopDetector::default();
+    assert_eq!(
+        escalating.record_with_timeout("bash", "cargo test", true, Some(300)),
+        LoopAction::Continue
+    );
+    assert_eq!(
+        escalating.record_with_timeout("bash", "cargo test", true, Some(600)),
+        LoopAction::Continue
+    );
+    assert_eq!(
+        escalating.record_with_timeout("bash", "cargo test", true, Some(900)),
+        LoopAction::Continue
+    );
+    assert!(matches!(
+        escalating.record_with_timeout("bash", "cargo test", true, Some(900)),
+        LoopAction::Warn(_)
+    ));
+    assert!(matches!(
+        escalating.record_with_timeout("bash", "cargo test", true, Some(900)),
+        LoopAction::Abort(_)
+    ));
+
+    let mut unbounded = LoopDetector::default();
+    for secs in 1..=3 {
+        assert_eq!(
+            unbounded.record_with_timeout("bash", "cargo test", true, Some(secs)),
+            LoopAction::Continue
+        );
+    }
+    assert!(matches!(
+        unbounded.record_with_timeout("bash", "cargo test", true, Some(4)),
+        LoopAction::Warn(_)
+    ));
+    assert!(matches!(
+        unbounded.record_with_timeout("bash", "cargo test", true, Some(5)),
+        LoopAction::Abort(_)
+    ));
+
+    let mut unchanged = LoopDetector::default();
+    assert_eq!(
+        unchanged.record_with_timeout("bash", "cargo test", true, Some(300)),
+        LoopAction::Continue
+    );
+    assert!(matches!(
+        unchanged.record_with_timeout("bash", "cargo test", true, Some(300)),
+        LoopAction::Warn(_)
+    ));
+    assert!(matches!(
+        unchanged.record_with_timeout("bash", "cargo test", true, Some(300)),
+        LoopAction::Abort(_)
+    ));
+
+    let mut recovered_then_failed = LoopDetector::default();
+    assert_eq!(
+        recovered_then_failed.record_with_timeout("bash", "cargo test", true, Some(300)),
+        LoopAction::Continue
+    );
+    assert_eq!(
+        recovered_then_failed.record_with_timeout("bash", "cargo test", true, None),
+        LoopAction::Continue
+    );
+    assert!(matches!(
+        recovered_then_failed.record_with_timeout("bash", "cargo test", true, None),
+        LoopAction::Warn(_)
+    ));
+}
+
+#[tokio::test]
+async fn agent_timeout_returns_hint_and_allows_retry_with_higher_timeout() {
+    let client = Arc::new(MockProvider::new(vec![
+        tool_response(
+            "call_slow_1",
+            "bash",
+            serde_json::json!({ "command": "sleep 2 && echo ok", "timeout_secs": 1 }),
+            100,
+        ),
+        tool_response(
+            "call_slow_2",
+            "bash",
+            serde_json::json!({ "command": "sleep 2 && echo ok", "timeout_secs": 5 }),
+            150,
+        ),
+        text_response("Tests passed after raising timeout.", 200),
+    ]));
+
+    let cfg = test_config();
+    let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Run slow test", &tx).await;
+    let final_reply = agent
+        .messages()
+        .last()
+        .map(|m| m.text_lossy().into_owned())
+        .unwrap_or_default();
+    assert_eq!(final_reply, "Tests passed after raising timeout.");
+
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 3);
+    let first_tool_msg = requests[1]
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("call_slow_1"))
+        .map(|m| m.text_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        first_tool_msg.starts_with("status: timed_out\n"),
+        "expected timed_out status: {first_tool_msg}"
+    );
+    assert!(
+        first_tool_msg.contains("after 1s") && first_tool_msg.contains("timeout_secs up to 900"),
+        "expected actionable timeout hint: {first_tool_msg}"
+    );
+
+    let second_tool_msg = requests[2]
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("call_slow_2"))
+        .map(|m| m.text_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        second_tool_msg.contains("exit_code: 0") && second_tool_msg.contains("ok"),
+        "expected retry with raised timeout to succeed: {second_tool_msg}"
+    );
+    assert!(
+        !second_tool_msg.contains("[guardrail]"),
+        "timeout escalation must not trigger doom-loop warning: {second_tool_msg}"
+    );
+}
+
+#[tokio::test]
+async fn agent_bash_inherits_component_timeout_when_omitted_and_respects_explicit_override() {
+    let dir = std::env::temp_dir().join(format!(
+        "harness-component-timeout-{}-{}",
+        std::process::id(),
+        crate::session::unix_now()
+    ));
+    let proj = dir.join(".harness");
+    if let Err(err) = fs::create_dir_all(&proj) {
+        panic!("failed to create test dir: {err}");
+    }
+    if let Err(err) = fs::write(
+        proj.join("components.json"),
+        r#"{
+            "components": {
+                "slow": {
+                    "command": "sleep 2 && echo slow_done",
+                    "match_prefixes": ["sleep 2"],
+                    "timeout_secs": 5,
+                    "read_only": true
+                }
+            }
+        }"#,
+    ) {
+        panic!("failed to write components.json: {err}");
+    }
+
+    let client = Arc::new(MockProvider::new(vec![
+        tool_response(
+            "call_inherited",
+            "bash",
+            serde_json::json!({ "command": "sleep 2 && echo slow_done" }),
+            100,
+        ),
+        tool_response(
+            "call_explicit_short",
+            "bash",
+            serde_json::json!({ "command": "sleep 2 && echo slow_done", "timeout_secs": 1 }),
+            150,
+        ),
+        text_response("Done.", 200),
+    ]));
+
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    cfg.timeout = 1;
+    let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Run component", &tx).await;
+    let final_reply = agent
+        .messages()
+        .last()
+        .map(|m| m.text_lossy().into_owned())
+        .unwrap_or_default();
+    assert_eq!(final_reply, "Done.");
+
+    let requests = client.seen_requests();
+    assert_eq!(requests.len(), 3);
+    let inherited_msg = requests[1]
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("call_inherited"))
+        .map(|m| m.text_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        inherited_msg.contains("exit_code: 0") && inherited_msg.contains("slow_done"),
+        "expected bash to inherit component 5s timeout: {inherited_msg}"
+    );
+
+    let explicit_msg = requests[2]
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("call_explicit_short"))
+        .map(|m| m.text_lossy().into_owned())
+        .unwrap_or_default();
+    assert!(
+        explicit_msg.starts_with("status: timed_out\n") && explicit_msg.contains("after 1s"),
+        "expected explicit timeout_secs=1 to override component timeout: {explicit_msg}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -11,7 +11,7 @@ use crate::image::{ImageAttachment, MAX_IMAGES_PER_TURN};
 use crate::llm::Message;
 use crate::mcp::types::ElicitExchange;
 use crate::tool::{
-    execute_bash_with_options, floor_char_boundary, jobs, next_spill_log_path,
+    execute_bash_with_options, floor_char_boundary, inject_timeout_hint, jobs, next_spill_log_path,
     sanitize_terminal_output, truncate_output, truncate_output_with_spill, BashExecOptions,
     ToolKind, ToolOutput, ToolRoute, DEFAULT_INLINE_TOOL_OUTPUT_BYTES, MAX_SPILL_BYTES,
     MAX_TIMEOUT_SECS,
@@ -20,19 +20,27 @@ use harness_providers::Provider;
 
 use super::{Agent, AgentEvent};
 
+pub(super) struct ToolExecResult {
+    pub text: String,
+    pub failed: bool,
+    pub timed_out_secs: Option<u64>,
+    pub images: Vec<ImageAttachment>,
+}
+
 pub(super) async fn execute_mcp_tool_call<C: Provider>(
     agent: &mut Agent<C>,
     route: &ToolRoute,
     args_json: &str,
     timeout: u64,
     events: &mpsc::UnboundedSender<AgentEvent>,
-) -> (String, bool, Vec<ImageAttachment>) {
+) -> ToolExecResult {
     let ToolRoute::Mcp { server, tool, .. } = route else {
-        return (
-            "Error: internal routing error for MCP tool call.".to_string(),
-            true,
-            Vec::new(),
-        );
+        return ToolExecResult {
+            text: "Error: internal routing error for MCP tool call.".to_string(),
+            failed: true,
+            timed_out_secs: None,
+            images: Vec::new(),
+        };
     };
     let wire_name = route.display_name();
     let max_output_bytes = agent.budgets.max_output_bytes;
@@ -65,7 +73,12 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
                 summary: None,
                 images: Vec::new(),
             });
-            return (err_text, true, Vec::new());
+            return ToolExecResult {
+                text: err_text,
+                failed: true,
+                timed_out_secs: None,
+                images: Vec::new(),
+            };
         }
     };
     let (elicit_tx, elicit_rx) = mpsc::channel::<ElicitExchange>(1);
@@ -169,7 +182,12 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
                 summary: None,
                 images: attached_images.clone(),
             });
-            (formatted, failed, attached_images)
+            ToolExecResult {
+                text: formatted,
+                failed,
+                timed_out_secs: None,
+                images: attached_images,
+            }
         }
         Ok(Err(err)) => {
             let err_text = format!("Error: {err:#}");
@@ -192,7 +210,12 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
                 summary: None,
                 images: Vec::new(),
             });
-            (err_text, true, Vec::new())
+            ToolExecResult {
+                text: err_text,
+                failed: true,
+                timed_out_secs: None,
+                images: Vec::new(),
+            }
         }
         Err(_) => {
             agent.mcp.kill_server_for(&wire_name).await;
@@ -211,7 +234,12 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
                 summary: None,
                 images: Vec::new(),
             });
-            (err_text, true, Vec::new())
+            ToolExecResult {
+                text: err_text,
+                failed: true,
+                timed_out_secs: Some(clamped_timeout),
+                images: Vec::new(),
+            }
         }
     }
 }
@@ -222,8 +250,9 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
     payload: &str,
     timeout: u64,
     events: &mpsc::UnboundedSender<AgentEvent>,
-) -> (String, bool, Vec<ImageAttachment>) {
+) -> ToolExecResult {
     let route = ToolRoute::Builtin(kind);
+    let effective_timeout = timeout.clamp(1, MAX_TIMEOUT_SECS);
     let _ = events.send(AgentEvent::Executing {
         kind: route.clone(),
         command: payload.to_string(),
@@ -239,8 +268,9 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
     debug_log::log_block(
         "tool.exec",
         &format!(
-            "kind={} timeout={}s has_filter={has_filter} capture_limit={capture_limit}",
+            "kind={} timeout={}s requested_timeout={}s has_filter={has_filter} capture_limit={capture_limit}",
             kind.name(),
+            effective_timeout,
             timeout
         ),
         payload,
@@ -466,6 +496,9 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
             } else {
                 (tool_output.format_for_llm(), None)
             };
+            if tool_output.timed_out {
+                formatted = inject_timeout_hint(formatted, kind, timeout);
+            }
             if !image_notes.is_empty() {
                 if !formatted.ends_with('\n') {
                     formatted.push('\n');
@@ -518,6 +551,7 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
             } else {
                 tool_output
             };
+            let timed_out_secs = ui_output.timed_out.then_some(effective_timeout);
             let ui_exit_code = ui_output.exit_code;
             let _ = events.send(AgentEvent::ToolResult {
                 kind: ToolRoute::Builtin(kind),
@@ -539,7 +573,12 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                     &agent.workdir,
                 )
                 .await;
-            (formatted, failed, attached_images)
+            ToolExecResult {
+                text: formatted,
+                failed,
+                timed_out_secs,
+                images: attached_images,
+            }
         }
         Err(err) => {
             let err_text = format!("Error: {err:#}");
@@ -563,7 +602,12 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 summary: None,
                 images: Vec::new(),
             });
-            (err_text, true, Vec::new())
+            ToolExecResult {
+                text: err_text,
+                failed: true,
+                timed_out_secs: None,
+                images: Vec::new(),
+            }
         }
     }
 }
@@ -597,7 +641,7 @@ pub(super) async fn execute_tool_call<C: Provider>(
     payload: &str,
     timeout: u64,
     events: &mpsc::UnboundedSender<AgentEvent>,
-) -> (String, bool, Vec<ImageAttachment>) {
+) -> ToolExecResult {
     match route {
         ToolRoute::Builtin(kind) => {
             execute_builtin_tool_call(agent, kind, payload, timeout, events).await

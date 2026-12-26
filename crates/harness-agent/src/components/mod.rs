@@ -152,6 +152,69 @@ impl ComponentRegistry {
         self.match_filter_for_command(command).is_some()
     }
 
+    pub fn timeout_for_command(&self, command: &str, default_timeout: u64) -> Option<u64> {
+        if let Some(name) = parse_simple_harness_run_component(command) {
+            return self.timeout_for_component(name, default_timeout);
+        }
+
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let normalized = strip_leading_env_vars(trimmed);
+        if is_harness_run_command(normalized) {
+            return None;
+        }
+
+        self.components
+            .values()
+            .filter(|spec| {
+                spec.match_prefixes
+                    .iter()
+                    .any(|prefix| command_matches_prefix(normalized, prefix))
+            })
+            .filter_map(|spec| spec.timeout_secs)
+            .max()
+    }
+
+    fn timeout_for_component(&self, name: &str, default_timeout: u64) -> Option<u64> {
+        let mut visiting = HashSet::new();
+        self.timeout_for_component_recursive(name, default_timeout, &mut visiting)
+    }
+
+    fn timeout_for_component_recursive<'a>(
+        &'a self,
+        name: &'a str,
+        default_timeout: u64,
+        visiting: &mut HashSet<&'a str>,
+    ) -> Option<u64> {
+        if !visiting.insert(name) {
+            return None;
+        }
+        let spec = self.components.get(name)?;
+        let mut total = 0u64;
+        let mut has_step = false;
+        for dep in &spec.depends {
+            if let Some(dep_timeout) =
+                self.timeout_for_component_recursive(dep, default_timeout, visiting)
+            {
+                total = total.saturating_add(dep_timeout);
+                has_step = true;
+            }
+        }
+        if spec.command.is_some() {
+            total = total.saturating_add(spec.timeout_secs.unwrap_or(default_timeout));
+            has_step = true;
+        } else if !has_step {
+            if let Some(explicit) = spec.timeout_secs {
+                total = explicit;
+                has_step = true;
+            }
+        }
+        visiting.remove(name);
+        has_step.then_some(total)
+    }
+
     pub async fn filter_command_output(
         &self,
         command: &str,

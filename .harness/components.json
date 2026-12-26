@@ -20,7 +20,7 @@
         "name": "rustc-diagnostics"
       },
       "read_only": true,
-      "timeout_secs": 120
+      "timeout_secs": 300
     },
     "test": {
       "description": "Run unit and integration tests (counts on pass, full errors on fail)",
@@ -33,7 +33,7 @@
         "name": "cargo-test"
       },
       "read_only": true,
-      "timeout_secs": 120
+      "timeout_secs": 300
     },
     "check": {
       "description": "Run full verification gate (fmt, lint, test)",
@@ -48,7 +48,7 @@
       "description": "Full verification gate (repo rules, fmt, lint, test, deny, semver); also run cargo run --release with the real objective",
       "command": "./scripts/check.sh",
       "read_only": true,
-      "timeout_secs": 300
+      "timeout_secs": 600
     },
     "specs": {
       "description": "Model-check all 14 TLA+ target specs and 89 bug witnesses with TLC (requires Java; downloads tla2tools.jar on first run)",

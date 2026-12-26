@@ -389,3 +389,99 @@ async fn h_code_graph_and_explore_methods_work_over_ipc() {
         output.stdout
     );
 }
+
+#[test]
+fn tool_definitions_advertise_default_and_max_timeouts() {
+    let defs = tool_definitions();
+    let bash_desc = defs[0].function.parameters["properties"]["timeout_secs"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        bash_desc.contains("default 300") && bash_desc.contains("max 900"),
+        "bash timeout description: {bash_desc}"
+    );
+    let py_desc = defs[1].function.parameters["properties"]["timeout_secs"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        py_desc.contains("default 300") && py_desc.contains("max 900"),
+        "execute_code timeout description: {py_desc}"
+    );
+}
+
+#[test]
+fn timeout_hints_report_effective_limit_clamp_and_recovery() {
+    use super::{format_timeout_hint, inject_timeout_hint, ToolKind, MAX_TIMEOUT_SECS};
+
+    let bash_default = format_timeout_hint(ToolKind::Bash, 300);
+    assert!(bash_default.contains("after 300s"), "{bash_default}");
+    assert!(
+        bash_default.contains(&format!("timeout_secs up to {MAX_TIMEOUT_SECS}")),
+        "{bash_default}"
+    );
+    assert!(bash_default.contains("background: true"), "{bash_default}");
+
+    let bash_max = format_timeout_hint(ToolKind::Bash, MAX_TIMEOUT_SECS);
+    assert!(
+        bash_max.contains(&format!(
+            "after {MAX_TIMEOUT_SECS}s (max foreground timeout)"
+        )),
+        "{bash_max}"
+    );
+    assert!(bash_max.contains("background: true"), "{bash_max}");
+
+    let bash_clamped = format_timeout_hint(ToolKind::Bash, 1_500);
+    assert!(
+        bash_clamped.contains(&format!(
+            "after {MAX_TIMEOUT_SECS}s (requested 1500s, clamped to max {MAX_TIMEOUT_SECS}s)"
+        )),
+        "{bash_clamped}"
+    );
+
+    let py_hint = format_timeout_hint(ToolKind::ExecuteCode, 60);
+    assert!(py_hint.contains("Python session reset"), "{py_hint}");
+    assert!(
+        py_hint.contains(&format!("timeout_secs up to {MAX_TIMEOUT_SECS}")),
+        "{py_hint}"
+    );
+
+    let injected = inject_timeout_hint(
+        "status: timed_out\n--- stdout ---\npartial\n".to_string(),
+        ToolKind::Bash,
+        120,
+    );
+    let mut lines = injected.lines();
+    assert_eq!(lines.next(), Some("status: timed_out"));
+    assert!(
+        lines.next().is_some_and(|l| l.contains("after 120s")),
+        "{injected}"
+    );
+    assert!(injected.contains("partial"), "{injected}");
+}
+
+#[tokio::test]
+async fn harness_api_uses_300s_default_and_900s_max_timeouts() {
+    let mut session = PythonSession::new(PathBuf::from("."));
+    let output = unwrap_tool_result(
+        session
+            .execute(
+                "import inspect\n\
+                 print(h.DEFAULT_TIMEOUT_SECS, h.MAX_TIMEOUT_SECS)\n\
+                 print(inspect.signature(h.run_tests).parameters['timeout'].default)\n\
+                 print(inspect.signature(h.clippy).parameters['timeout'].default)\n\
+                 print(inspect.signature(h.verify).parameters['timeout'].default)\n\
+                 print('1..=900' in h.help('run_tests'))",
+                30,
+                4096,
+            )
+            .await,
+    );
+    let lines: Vec<&str> = output.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["300 900", "300", "300", "300", "True"],
+        "stdout: {} stderr: {}",
+        output.stdout,
+        output.stderr
+    );
+}

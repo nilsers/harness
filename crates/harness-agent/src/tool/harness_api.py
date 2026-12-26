@@ -12,7 +12,8 @@ import subprocess
 import time
 from typing import Any, Iterable, Optional, Union
 
-MAX_TIMEOUT_SECS = 300
+DEFAULT_TIMEOUT_SECS = 300
+MAX_TIMEOUT_SECS = 900
 
 
 @dataclass
@@ -112,7 +113,7 @@ class TestRun:
             "still_failing": sorted(before & after),
         }
 
-    def rerun_failed(self, timeout: int = 120) -> "TestRun":
+    def rerun_failed(self, timeout: int = DEFAULT_TIMEOUT_SECS) -> "TestRun":
         """Re-run only the failing tests from this run."""
         names = [f.name for f in self.failures]
         if not names:
@@ -432,7 +433,7 @@ def run_tests(
     runner: str = "auto",
     args: Optional[Union[Iterable[str], str]] = None,
     cmd: Optional[str] = None,
-    timeout: int = 120,
+    timeout: int = DEFAULT_TIMEOUT_SECS,
 ) -> TestRun:
     """Run the project's test suite silently and return a structured `TestRun`.
 
@@ -606,7 +607,7 @@ def fmt_check(
 
 def clippy(
     args: Optional[Union[Iterable[str], str]] = None,
-    timeout: int = 120,
+    timeout: int = DEFAULT_TIMEOUT_SECS,
 ) -> CheckResult:
     """Run `cargo clippy --all-targets -- -D warnings` silently and return `CheckResult`."""
     extra = _normalize_args(args)
@@ -630,7 +631,7 @@ def clippy(
 def verify(
     filter: Optional[str] = None,
     fail_fast: bool = False,
-    timeout: int = 120,
+    timeout: int = DEFAULT_TIMEOUT_SECS,
 ) -> VerifyRun:
     """Run full pre-finish verification (`fmt_check`, `clippy`, `run_tests`) silently."""
     start = time.monotonic()
@@ -1108,7 +1109,11 @@ class _McpNamespace:
     def call(self, name: str, arguments: Optional[dict] = None, **kwargs: Any) -> dict:
         args = dict(arguments or {})
         args.update(kwargs)
-        res = _ipc_call("mcp.call", {"name": name, "arguments": args}, timeout=300.0)
+        res = _ipc_call(
+            "mcp.call",
+            {"name": name, "arguments": args},
+            timeout=float(MAX_TIMEOUT_SECS),
+        )
         return res if isinstance(res, dict) else {"text": str(res), "is_error": False}
 
 
@@ -1180,13 +1185,13 @@ tasks = _TasksNamespace()
 
 _HELP_TOPICS = {
     "run_tests": (
-        "h.run_tests(filter=None, runner='auto', args=None, cmd=None, timeout=120) -> TestRun\n"
+        "h.run_tests(filter=None, runner='auto', args=None, cmd=None, timeout=300) -> TestRun\n"
         "  Run tests silently and parse structured results into a TestRun object.\n"
         "  - filter: test name/substring filter (cargo positional filter or pytest -k).\n"
         "  - runner: 'auto' (detects Cargo.toml / pytest), 'cargo', 'pytest', or 'custom'.\n"
         "  - args: extra CLI args (list[str] or shell string).\n"
         "  - cmd: explicit shell command string (overrides runner argv; still parses if runner='cargo'|'pytest').\n"
-        "  - timeout: seconds (clamped to 1..=300)."
+        "  - timeout: seconds (clamped to 1..=900)."
     ),
     "TestRun": (
         "TestRun fields:\n"
@@ -1197,7 +1202,7 @@ _HELP_TOPICS = {
         "  .summary(max_failures=10)-> compact status + failure bullets\n"
         "  .grep(pattern, ignore_case=False) -> list[str] matching stdout/stderr\n"
         "  .diff(other)             -> {'newly_passed', 'newly_failed', 'still_failing'}\n"
-        "  .rerun_failed(timeout=120) -> TestRun of only the failing tests"
+        "  .rerun_failed(timeout=300) -> TestRun of only the failing tests"
     ),
     "TestFailure": (
         "TestFailure fields:\n"
@@ -1206,7 +1211,7 @@ _HELP_TOPICS = {
         "  .snippet(max_lines=12)   -> compact excerpt of failure output"
     ),
     "verify": (
-        "h.verify(filter=None, fail_fast=False, timeout=120) -> VerifyRun\n"
+        "h.verify(filter=None, fail_fast=False, timeout=300) -> VerifyRun\n"
         "  Runs `h.fmt_check()`, `h.clippy()`, and `h.run_tests(filter=filter)` silently.\n"
         "  VerifyRun fields: ok, fmt, clippy, tests, duration_secs; method: .summary(max_issues=10)"
     ),
@@ -1215,7 +1220,7 @@ _HELP_TOPICS = {
         "  Runs `cargo fmt --check` silently. CheckResult: .ok, .issues, .summary(), .grep(), .stdout, .stderr"
     ),
     "clippy": (
-        "h.clippy(args=None, timeout=120) -> CheckResult\n"
+        "h.clippy(args=None, timeout=300) -> CheckResult\n"
         "  Runs `cargo clippy --all-targets -- -D warnings` silently.\n"
         "  CheckResult: .ok, .issues, .summary(), .grep(), .stdout, .stderr"
     ),
@@ -1275,9 +1280,9 @@ def help(topic: Optional[str] = None) -> str:
     return (
         "harness (`h`) Python API — write Python against `h` and print only compact summaries:\n"
         "- h.attach_image(path) -> attach a PNG/JPEG/WebP/GIF/BMP file for visual inspection\n"
-        "- h.verify(filter=None, fail_fast=False, timeout=120) -> VerifyRun (fmt + clippy + tests)\n"
-        "- h.fmt_check(args=None, timeout=60) / h.clippy(args=None, timeout=120) -> CheckResult\n"
-        "- h.run_tests(filter=None, runner='auto', args=None, cmd=None, timeout=120) -> TestRun\n"
+        "- h.verify(filter=None, fail_fast=False, timeout=300) -> VerifyRun (fmt + clippy + tests)\n"
+        "- h.fmt_check(args=None, timeout=60) / h.clippy(args=None, timeout=300) -> CheckResult\n"
+        "- h.run_tests(filter=None, runner='auto', args=None, cmd=None, timeout=300) -> TestRun\n"
         "- TestRun: .ok, .passed, .failed, .ignored, .failures, .compile_errors,\n"
         "           .summary(), .grep(pat), .diff(other), .rerun_failed(), .stdout, .stderr\n"
         "- TestFailure: .name, .location, .message, .output, .snippet(max_lines=12)\n"

@@ -684,7 +684,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
             if agent.execution_mode().is_plan() {
                 if is_read_only {
                     let cancel = agent.cancel.clone();
-                    let (mut formatted, failed, images) = tokio::select! {
+                    let super::tools::ToolExecResult {
+                        text: mut formatted,
+                        failed,
+                        timed_out_secs,
+                        images,
+                    } = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {
                             push_tool_message(agent, call.id, "Execution cancelled by user.");
@@ -707,7 +712,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     append_round_images(&mut round_images, images);
                     tools_used_this_round = true;
                     apply_loop_action(
-                        loop_detector.record(&route_name, &call.function.arguments, failed),
+                        loop_detector.record_with_timeout(
+                            &route_name,
+                            &call.function.arguments,
+                            failed,
+                            timed_out_secs,
+                        ),
                         &mut formatted,
                         events,
                         &mut *doom_loop_reason,
@@ -817,7 +827,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
             }
 
             let cancel = agent.cancel.clone();
-            let (mut formatted, failed, images) = tokio::select! {
+            let super::tools::ToolExecResult {
+                text: mut formatted,
+                failed,
+                timed_out_secs,
+                images,
+            } = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
                     push_tool_message(agent, call.id, "Execution cancelled by user.");
@@ -834,7 +849,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
             append_round_images(&mut round_images, images);
             tools_used_this_round = true;
             apply_loop_action(
-                loop_detector.record(&route_name, &call.function.arguments, failed),
+                loop_detector.record_with_timeout(
+                    &route_name,
+                    &call.function.arguments,
+                    failed,
+                    timed_out_secs,
+                ),
                 &mut formatted,
                 events,
                 &mut *doom_loop_reason,
@@ -886,7 +906,15 @@ pub(super) async fn run_tool_calls<C: Provider>(
             }
         };
 
-        let timeout = timeout_opt.unwrap_or(agent.default_timeout);
+        let requested_timeout = match timeout_opt {
+            Some(explicit) => explicit,
+            None if kind == ToolKind::Bash => agent
+                .components
+                .timeout_for_command(&payload, agent.default_timeout)
+                .map_or(agent.default_timeout, |t| t.max(agent.default_timeout)),
+            None => agent.default_timeout,
+        };
+        let effective_timeout = requested_timeout.clamp(1, crate::tool::MAX_TIMEOUT_SECS);
 
         if let Some(reason) = check_pre_tool_hooks(agent, kind.name(), &payload, events).await {
             tools_used_this_round = true;
@@ -1021,7 +1049,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
             match decision {
                 PlanModeDecision::AllowReadOnly => {
                     let cancel = agent.cancel.clone();
-                    let (mut formatted, failed, images) = tokio::select! {
+                    let super::tools::ToolExecResult {
+                        text: mut formatted,
+                        failed,
+                        timed_out_secs,
+                        images,
+                    } = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {
                             push_tool_message(agent, call.id, "Execution cancelled by user.");
@@ -1036,7 +1069,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
                             agent,
                             ToolRoute::Builtin(kind),
                             &payload,
-                            timeout,
+                            requested_timeout,
                             events,
                         ) => res,
                     };
@@ -1047,7 +1080,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     );
                     append_round_images(&mut round_images, images);
                     apply_loop_action(
-                        loop_detector.record(kind.name(), &payload, failed),
+                        loop_detector.record_with_timeout(
+                            kind.name(),
+                            &payload,
+                            failed,
+                            timed_out_secs,
+                        ),
                         &mut formatted,
                         events,
                         &mut *doom_loop_reason,
@@ -1110,7 +1148,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     agent,
                     ToolRoute::Builtin(kind),
                     &payload,
-                    timeout,
+                    effective_timeout,
                     risk_warning,
                     None,
                     events,
@@ -1139,7 +1177,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
         }
 
         let cancel = agent.cancel.clone();
-        let (mut formatted, failed, images) = tokio::select! {
+        let super::tools::ToolExecResult {
+            text: mut formatted,
+            failed,
+            timed_out_secs,
+            images,
+        } = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
                 if kind == ToolKind::ExecuteCode {
@@ -1156,7 +1199,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     "Execution cancelled by user.".to_string(),
                 ));
             }
-            res = execute_tool_call(agent, ToolRoute::Builtin(kind), &payload, timeout, events) => res,
+            res = execute_tool_call(agent, ToolRoute::Builtin(kind), &payload, requested_timeout, events) => res,
         };
         agent.observe_tool_expectation(&ToolRoute::Builtin(kind), &call.function.arguments, failed);
         append_round_images(&mut round_images, images);
@@ -1179,7 +1222,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
         };
         if record {
             apply_loop_action(
-                loop_detector.record(kind.name(), &payload, failed),
+                loop_detector.record_with_timeout(kind.name(), &payload, failed, timed_out_secs),
                 &mut formatted,
                 events,
                 &mut *doom_loop_reason,
