@@ -1,6 +1,6 @@
 [package]
 name = "harness-agent"
-version = "3.6.0"
+version = "3.7.0"
 edition = "2021"
 rust-version = "1.90"
 description = "Domain agent runtime, tools, sessions, and headless drivers"
@@ -12,7 +12,7 @@ readme = "../../README.md"
 anyhow = "1"
 async-trait = "0.1"
 futures-util = { version = "0.3", default-features = false }
-harness_code = { path = "../harness-code", version = "3.6.0", package = "harness-code" }
+harness_code = { path = "../harness-code", version = "3.7.0", package = "harness-code" }
 harness_mcp = { path = "../harness-mcp", version = "3.0.0", package = "harness-mcp" }
 harness_providers = { path = "../harness-providers", version = "3.0.0", package = "harness-providers" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
