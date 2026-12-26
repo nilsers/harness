@@ -49,6 +49,16 @@
       "command": "./scripts/check.sh",
       "read_only": true,
       "timeout_secs": 300
+    },
+    "specs": {
+      "description": "Model-check all 14 TLA+ target specs and 89 bug witnesses with TLC (requires Java; downloads tla2tools.jar on first run)",
+      "command": "./scripts/check-specs.sh --download",
+      "filter": {
+        "type": "summary-only",
+        "on_pass": "[specs] PASS: all TLA+ specs and witnesses verified"
+      },
+      "read_only": true,
+      "timeout_secs": 3600
     }
   }
 }

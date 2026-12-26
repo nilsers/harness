@@ -6,7 +6,7 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/check.sh              # all stages
-#   ./scripts/check.sh --stage X    # one stage: rules | fmt | clippy | test | deny | msrv | semver | changelog
+#   ./scripts/check.sh --stage X    # one stage: rules | fmt | clippy | test | deny | msrv | semver | changelog | specs
 
 cd "$(dirname "$0")/.."
 
@@ -37,6 +37,9 @@ run_stage() {
         exit 1
       fi
       ;;
+    specs)
+      ./scripts/check-specs.sh --download
+      ;;
     semver)
       if ! command -v rustup >/dev/null 2>&1; then
         echo "check: semver stage needs rustup to select the stable toolchain; install rustup or run 'cargo semver-checks' manually." >&2
@@ -58,7 +61,7 @@ run_stage() {
       fi
       ;;
     "")     run_stage rules; run_stage fmt; run_stage clippy; run_stage test; run_stage deny; run_stage semver; run_stage changelog ;;
-    *)      echo "check: unknown stage '$1' (expected rules, fmt, clippy, test, deny, msrv, semver)"; exit 2 ;;
+    *)      echo "check: unknown stage '$1' (expected rules, fmt, clippy, test, deny, msrv, semver, changelog, specs)"; exit 2 ;;
   esac
 }
 

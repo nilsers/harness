@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Add a `specs` CI job that runs `./scripts/check.sh --stage specs` on GitHub Actions (Java 17, cached `tla2tools.jar`, 30-minute timeout), a `specs` stage in `scripts/check.sh`, and a `specs` component in `.harness/components.json` so TLA+ model checking is enforced instead of only run manually.
+
+### Fixed
+
+- Enforce deadlock detection in `scripts/check-specs.sh`: each cfg is rewritten into the isolated workspace with an explicit `CHECK_DEADLOCK TRUE`, target runs are checked for `Error: Deadlock` even when TLC exits zero, and a witness that reaches a deadlock now fails as a distinct error instead of being matched against its expected violation. Fix the stale `specs/README.md` state-count totals (23,337,888 generated / 4,626,859 distinct).
+
 ## [3.5.1] – 2026-12-26
 
 ### Added

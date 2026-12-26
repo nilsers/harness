@@ -73,6 +73,33 @@ FAILURES=0
 TARGET_COUNT=0
 WITNESS_COUNT=0
 
+# Render a spec cfg for the isolated workspace. Writes the original file plus
+# an explicit CHECK_DEADLOCK TRUE so deadlock detection does not depend on
+# TLC's default (the -deadlock CLI flag disables it, and cfg entries are
+# ignored when it is present).
+prepare_cfg() {
+  local src="$1" dest="$2"
+  cp "$src" "$dest"
+  if ! grep -q '^CHECK_DEADLOCK' "$dest"; then
+    printf '\nCHECK_DEADLOCK TRUE\n' >> "$dest"
+  fi
+}
+
+# Report a target run that TLC accepted but whose output still contains a
+# deadlock error. TLC exits non-zero on deadlock today, so this only fires if
+# a future TLC version reports one without failing; the check makes the
+# "no deadlocks" gate independent of that exit-code behavior.
+report_deadlock() {
+  local base="$1" out_file="$2"
+  if grep -q '^Error: Deadlock' "$out_file"; then
+    echo "  FAIL  ${base} (deadlock reached)" >&2
+    grep -E '^Error: Deadlock' "$out_file" | head -n 3 >&2 || true
+    FAILURES=$((FAILURES + 1))
+    return 1
+  fi
+  return 0
+}
+
 if [ "$MODE" = "all" ] || [ "$MODE" = "targets" ]; then
   echo "=== Target TLA+ Specifications (0 errors, no deadlocks, action non-vacuity) ==="
   for cfg in specs/*.cfg; do
@@ -80,9 +107,13 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "targets" ]; then
     base="$(basename "$cfg" .cfg)"
     tla_tmp="$TMPWORK/specs/${base}.tla"
     cfg_tmp="$TMPWORK/specs/${base}.cfg"
+    prepare_cfg "$cfg" "$cfg_tmp"
     TARGET_COUNT=$((TARGET_COUNT + 1))
     out_file="$TMPWORK/${base}.out"
     if (cd "$TMPWORK/specs" && "${TLC_CMD[@]}" -workers auto -cleanup -noGenerateSpecTE -coverage 1 -metadir "$TMPWORK/meta_${base}" -config "$cfg_tmp" "$tla_tmp") >"$out_file" 2>&1; then
+      if ! report_deadlock "$base" "$out_file"; then
+        continue
+      fi
       stats="$(grep -E '^[0-9]+ states generated' "$out_file" | tail -n 1 || true)"
       depth="$(grep -E '^The depth of the complete state graph search is' "$out_file" | tail -n 1 | awk '{print $NF}' | tr -d '.' || true)"
       # Check top-level Next actions for 0-hit dead code (excluding explicitly marked BugOnly* helpers if any).
@@ -114,6 +145,7 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "witnesses" ]; then
     spec="${base%%_*}"
     tla_tmp="$TMPWORK/specs/${spec}.tla"
     cfg_tmp="$TMPWORK/specs/witnesses/${base}.cfg"
+    prepare_cfg "$cfg" "$cfg_tmp"
     WITNESS_COUNT=$((WITNESS_COUNT + 1))
     out_file="$TMPWORK/witness_${base}.out"
 
@@ -128,16 +160,22 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "witnesses" ]; then
       echo "  FAIL  ${base} (expected '${expected}', but TLC found NO error!)" >&2
       FAILURES=$((FAILURES + 1))
     else
-      violation="$(grep -E '^Error: (Invariant|Temporal property)' "$out_file" | head -n 1 || true)"
-      if echo "$violation" | grep -q "Invariant TypeOK is violated"; then
-        echo "  FAIL  ${base} (violated TypeOK instead of '${expected}'!)" >&2
+      if grep -q '^Error: Deadlock' "$out_file"; then
+        echo "  FAIL  ${base} (deadlock reached instead of '${expected}')" >&2
+        grep -E '^Error: Deadlock' "$out_file" | head -n 3 >&2 || true
         FAILURES=$((FAILURES + 1))
-      elif [ -n "$violation" ] && echo "$violation" | grep -Fq "$expected"; then
-        echo "  PASS  ${base} -> ${violation}"
       else
-        echo "  FAIL  ${base} (expected '${expected}', got: ${violation:-non-property error})" >&2
-        grep -E "^Error:|Deadlock|Lexical|Parse error" "$out_file" | head -n 10 >&2 || tail -n 20 "$out_file" >&2
-        FAILURES=$((FAILURES + 1))
+        violation="$(grep -E '^Error: (Invariant|Temporal property)' "$out_file" | head -n 1 || true)"
+        if echo "$violation" | grep -q "Invariant TypeOK is violated"; then
+          echo "  FAIL  ${base} (violated TypeOK instead of '${expected}'!)" >&2
+          FAILURES=$((FAILURES + 1))
+        elif [ -n "$violation" ] && echo "$violation" | grep -Fq "$expected"; then
+          echo "  PASS  ${base} -> ${violation}"
+        else
+          echo "  FAIL  ${base} (expected '${expected}', got: ${violation:-non-property error})" >&2
+          grep -E "^Error:|Lexical|Parse error" "$out_file" | head -n 10 >&2 || tail -n 20 "$out_file" >&2
+          FAILURES=$((FAILURES + 1))
+        fi
       fi
     fi
   done

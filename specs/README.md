@@ -19,10 +19,10 @@ TLA2TOOLS_JAR=/path/to/tla2tools.jar ./scripts/check-specs.sh
 ```
 
 `scripts/check-specs.sh` enforces four gates:
-1. **Isolated workspace execution:** Copies specs into `mktemp -d` and passes `-cleanup -noGenerateSpecTE -metadir`, then asserts zero `specs/*_TTrace_*` files exist so the working tree stays clean.
-2. **Sound target verification:** Runs every `specs/*.cfg` (`BugMode = "None"`) with deadlock detection enabled and asserts zero invariant or liveness violations.
+1. **Isolated workspace execution:** Copies specs into `mktemp -d`, rewrites each cfg into the workspace with an explicit `CHECK_DEADLOCK TRUE`, passes `-cleanup -noGenerateSpecTE -metadir`, then asserts zero `specs/*_TTrace_*` files exist so the working tree stays clean.
+2. **Sound target verification:** Runs every `specs/*.cfg` (`BugMode = "None"`) with explicit `CHECK_DEADLOCK TRUE` (never relying on TLC's default or the `-deadlock` flag) and asserts zero invariant, liveness, or deadlock violations.
 3. **Action non-vacuity (`-coverage 1`):** Fails any target spec if any top-level `Next` action has 0 hits under `BugMode = "None"`.
-4. **Exact witness matching:** Every `specs/witnesses/*_Bug.cfg` must declare `\* EXPECTED_VIOLATION: <Invariant|Temporal property> <Name>`. The runner fails if `TypeOK` is violated or if TLC violates a different property than declared.
+4. **Exact witness matching:** Every `specs/witnesses/*_Bug.cfg` must declare `\* EXPECTED_VIOLATION: <Invariant|Temporal property> <Name>`. The runner fails if `TypeOK` is violated, if TLC reaches a deadlock, or if TLC violates a different property than declared.
 
 ## Specification Inventory & TLC Verification Results
 
@@ -44,7 +44,7 @@ Verified with `tla2tools.jar` (TLC 2026.12.24.201134) on OpenJDK 26 (`-workers a
 | [SnapshotStore.tla](SnapshotStore.tla) | `harness-agent` (`snapshots`, `actor`), `harness-tui` (`events/{mod,agent}`, `commands/{agent_cmds,session_cmds}`) | 268,297 | 94,880 | 28 | 4 | 1 | 7 |
 | [SubprocessLifecycle.tla](SubprocessLifecycle.tla) | `harness-agent` (`tool/subprocess`, `agent/tools`, `agent/goal` & `components/runner` drop flags), `harness-code` (`process`, `files::run_captured`) | 74 | 35 | 8 | 3 | 1 | 4 |
 | [TuiEventLoop.tla](TuiEventLoop.tla) | `harness-tui` (`tui/{mod,events/*,commands/*}`, `ui/mod` z-order, `state/ui_impl`, `upgrade`) | 66,163 | 13,644 | 19 | 8 | 2 | 10 |
-| **Total** | **All 6 workspace crates** | **23,337,724** | **4,626,869** | — | **76** | **21** | **89** |
+| **Total** | **All 6 workspace crates** | **23,337,888** | **4,626,859** | — | **76** | **21** | **89** |
 
 ## Crate-by-Crate Coverage Matrix
 
