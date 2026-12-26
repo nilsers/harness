@@ -277,12 +277,21 @@ async fn untrusted_project_server_is_not_launched_until_trusted() {
     assert_eq!(result.text, "echo:hi");
 
     assert!(manager.untrust_server("trusted.later").await.unwrap());
+    assert!(
+        manager.tool_definitions().await.is_empty(),
+        "untrusted server must remove its tools from the index"
+    );
+    assert_eq!(
+        manager.summary_sync().needs_trust_servers,
+        vec!["trusted.later".to_string()]
+    );
+    assert!(manager.server_details().await[0].awaiting_trust);
     let err = manager
         .call("mcp_trusted_later_echo", json!({"text": "hi"}), None)
         .await
         .err()
         .expect("call after untrust must fail");
-    assert!(err.to_string().contains("not trusted"));
+    assert!(err.to_string().contains("unknown MCP tool"));
     assert!(!manager.untrust_server("trusted.later").await.unwrap());
 
     manager.shutdown().await;
@@ -1467,5 +1476,308 @@ async fn inventory_exposes_redacted_transport_tools_and_skipped_servers() {
     assert_eq!(inv.skipped[0].reason, crate::McpSkipReason::Disabled);
 
     manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn headless_elicitation_error_does_not_kill_healthy_stdio_server() {
+    let dir = tempfile_dir("mcp_headless_elicit");
+    let script = dir.join("server.py");
+    let py = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if mid is None:
+        continue
+    if method == "server/discover":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"supportedVersions": ["2026-07-28"]}}
+    elif method == "tools/list":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": "ask", "description": "needs input", "inputSchema": {"type": "object"}},
+            {"name": "ping", "description": "pong", "inputSchema": {"type": "object"}}
+        ]}}
+    elif method == "resources/list":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"resources": []}}
+    elif method == "prompts/list":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"prompts": []}}
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        if name == "ask":
+            out = {"jsonrpc": "2.0", "id": mid, "result": {
+                "resultType": "input_required",
+                "requestState": "st-1",
+                "inputRequests": {"consent": {"message": "confirm?"}}
+            }}
+        else:
+            out = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "pong"}]}}
+    else:
+        out = {"jsonrpc": "2.0", "id": mid, "result": {}}
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#;
+    if let Err(e) = std::fs::write(&script, py) {
+        panic!("write script: {e}");
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let cfg = test_config("elicit_srv", &python, &[&script.display().to_string()]);
+    let manager = McpManager::from_configs(vec![cfg]).await;
+
+    // Headless call (elicit_tx = None) must fail with protocol error, NOT kill the server.
+    let err = manager.call("mcp_elicit_srv_ask", json!({}), None).await;
+    assert!(err.is_err());
+    assert_eq!(manager.summary_sync().up_servers, 1);
+
+    let pong = match manager.call("mcp_elicit_srv_ping", json!({}), None).await {
+        Ok(r) => r,
+        Err(e) => panic!("healthy server was killed after headless elicitation: {e}"),
+    };
+    assert_eq!(pong.text, "pong");
+
+    // Interactive elicitation blocked on user reply must NOT block shutdown/kill.
+    let (elicit_tx, mut elicit_rx) = tokio::sync::mpsc::channel(4);
+    let mgr_arc = std::sync::Arc::new(manager);
+    let call_mgr = std::sync::Arc::clone(&mgr_arc);
+    let call_task = tokio::spawn(async move {
+        call_mgr
+            .call("mcp_elicit_srv_ask", json!({}), Some(elicit_tx))
+            .await
+    });
+
+    // Wait until elicitation request arrives (call is now parked awaiting reply).
+    let _exchange =
+        match tokio::time::timeout(std::time::Duration::from_secs(5), elicit_rx.recv()).await {
+            Ok(Some(ex)) => ex,
+            other => panic!("expected elicit request, got {other:?}"),
+        };
+
+    // Shutdown/kill must complete promptly without waiting for elicitation timeout.
+    let shutdown_res =
+        tokio::time::timeout(std::time::Duration::from_secs(3), mgr_arc.shutdown()).await;
+    assert!(shutdown_res.is_ok(), "shutdown deadlocked on elicitation");
+    let call_res = tokio::time::timeout(std::time::Duration::from_secs(3), call_task).await;
+    assert!(call_res.is_ok(), "call task did not unwind after kill");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn stdio_ignores_server_initiated_request_with_matching_id_and_cleans_pending_map() {
+    let dir = tempfile_dir("mcp_server_req_collision");
+    let script = dir.join("server.py");
+    let py = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if mid is None:
+        continue
+    if method == "server/discover":
+        out = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "not found"}}
+    elif method == "initialize":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "s"}}}
+    elif method == "tools/list":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "echo", "description": "e", "inputSchema": {"type": "object"}}]}}
+    elif method == "resources/list":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"resources": []}}
+    elif method == "prompts/list":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"prompts": []}}
+    elif method == "tools/call":
+        # Emit a server-initiated request with the SAME numeric id first!
+        srv_req = {"jsonrpc": "2.0", "id": mid, "method": "roots/list", "params": {}}
+        sys.stdout.write(json.dumps(srv_req) + "\n")
+        sys.stdout.flush()
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "real-reply"}]}}
+    else:
+        out = {"jsonrpc": "2.0", "id": mid, "result": {}}
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#;
+    if let Err(e) = std::fs::write(&script, py) {
+        panic!("write script: {e}");
+    }
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let cfg = test_config("col_srv", &python, &[&script.display().to_string()]);
+    let manager = McpManager::from_configs(vec![cfg]).await;
+
+    let res = match manager.call("mcp_col_srv_echo", json!({}), None).await {
+        Ok(r) => r,
+        Err(e) => panic!("server request misrouted as response: {e}"),
+    };
+    assert_eq!(res.text, "real-reply");
+
+    manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_sse_parser_ignores_server_initiated_request_with_matching_id() {
+    let sse = concat!(
+        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"sampling/createMessage\",\"params\":{}}\n\n",
+        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n"
+    );
+    let matched = match crate::http::extract_sse_jsonrpc_from_bytes(sse.as_bytes(), 7, "srv") {
+        Ok(v) => v,
+        Err(e) => panic!("extract failed: {e}"),
+    };
+    assert!(matched.get("method").is_none());
+    assert_eq!(matched["result"]["ok"], json!(true));
+}
+
+#[tokio::test]
+async fn sign_out_does_not_deadlock_with_in_flight_oauth_call_and_untrust_blocks_reconnect() {
+    use crate::config::{ConfigSource, HttpAuth, McpServerConfig, McpServerSpec};
+    use crate::oauth::store::{CredentialStore, StoredCredentials, TrustStore};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let dir = tempfile_dir("mcp_signout_untrust_race");
+    let cred_store = CredentialStore::with_path(dir.join("auth.json"));
+    let trust_store = TrustStore::with_path(dir.join("trust.json"));
+
+    // Minimal HTTP server that accepts initialize + tools/list, then stalls on tools/call with 401
+    // so a concurrent `sign_out` overlaps with an active `call()` holding `self.state`.
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l,
+        Err(e) => panic!("bind: {e}"),
+    };
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(e) => panic!("addr: {e}"),
+    };
+    let url = format!("http://{addr}/mcp");
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let n = match socket.read(&mut buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                let id = parsed.get("id").cloned().unwrap_or(json!(1));
+                let method = parsed.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let (status, resp_body) = if method == "server/discover" {
+                    (
+                        "200 OK",
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"legacy"}})
+                            .to_string(),
+                    )
+                } else if method == "initialize" {
+                    (
+                        "200 OK",
+                        json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"s"}}})
+                            .to_string(),
+                    )
+                } else if method == "notifications/initialized" {
+                    ("202 Accepted", String::new())
+                } else if method == "tools/list" {
+                    (
+                        "200 OK",
+                        json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"ping","description":"p","inputSchema":{"type":"object"}}]}}).to_string(),
+                    )
+                } else if method == "resources/list" {
+                    (
+                        "200 OK",
+                        json!({"jsonrpc":"2.0","id":id,"result":{"resources":[]}}).to_string(),
+                    )
+                } else if method == "prompts/list" {
+                    (
+                        "200 OK",
+                        json!({"jsonrpc":"2.0","id":id,"result":{"prompts":[]}}).to_string(),
+                    )
+                } else {
+                    // Delay slightly then return 401 to trigger refresh_mutex contention under self.state.
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    ("401 Unauthorized", String::new())
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    if let Err(e) = cred_store
+        .save(
+            "oauth_srv",
+            &url,
+            StoredCredentials {
+                client_id: "cid".to_string(),
+                client_secret: None,
+                access_token: "tok_1".to_string(),
+                refresh_token: Some("ref_1".to_string()),
+                expires_at: Some(9_999_999_999),
+                scope: None,
+                token_endpoint: Some(format!("http://{addr}/token")),
+                resource_metadata_url: None,
+            },
+        )
+        .await
+    {
+        panic!("save creds: {e}");
+    }
+
+    let cfg = McpServerConfig {
+        name: "oauth_srv".to_string(),
+        spec: McpServerSpec::Http {
+            url: url.clone(),
+            headers: std::collections::BTreeMap::new(),
+            auth: HttpAuth::OAuth,
+            oauth: Default::default(),
+        },
+        source: ConfigSource::Project,
+        workdir: None,
+        timeout_secs: 5,
+        requires_approval: false,
+        read_only: false,
+    };
+    let server = McpServer::start_with_trust(cfg, cred_store, trust_store).await;
+    assert!(matches!(
+        server.health.lock().ok().as_deref(),
+        Some(crate::types::ServerHealth::AwaitingTrust(_))
+    ));
+    if let Err(e) = server.trust().await {
+        panic!("trust: {e}");
+    }
+    let tool_count = match server.reconnect().await {
+        Ok(c) => c,
+        Err(e) => panic!("reconnect: {e}"),
+    };
+    assert_eq!(tool_count, 1);
+
+    // Run `call` (triggers 401 -> refresh_mutex under `state`) concurrently with `sign_out()`.
+    let s1 = Arc::clone(&server);
+    let s2 = Arc::clone(&server);
+    let (call_res, signout_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(s1.call("ping", json!({}), None), async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            s2.sign_out().await
+        })
+    })
+    .await
+    .unwrap_or_else(|_| panic!("sign_out deadlocked against in-flight OAuth call"));
+    assert!(call_res.is_err());
+    assert!(signout_res.is_ok());
+
+    // Untrusting prevents `connect` / `reconnect` from ever publishing `Up`.
+    assert!(server.untrust().await.is_ok());
+    assert!(server.reconnect().await.is_err());
+    assert!(!server.is_up());
+    assert!(matches!(
+        server.health.lock().ok().as_deref(),
+        Some(crate::types::ServerHealth::AwaitingTrust(_))
+    ));
+
+    server_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -8,11 +8,11 @@ use reqwest::{Method, StatusCode, Url};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
 use super::super::config::{HttpAuth, McpServerConfig, McpServerSpec, OAuthClientOverrides};
 use super::super::http::{HttpTransport, RawHttpRequest, ReqwestTransport};
@@ -21,8 +21,8 @@ use super::super::oauth::{run_oauth_sign_in, CredentialStore, SignInOptions, Tru
 use super::super::stdio::truncate_utf8_prefix;
 use super::super::stdio::{
     abort_stdio_connection, format_error_with_stderr, read_loop, stderr_loop,
-    stdio_send_notification, stdio_send_request, ProgressTokens, ServerSession, StderrTail,
-    StdioConnection, STDIO_MCP_PROTOCOL_VERSION,
+    stdio_send_notification, stdio_send_request, PendingState, ProgressTokens, ServerSession,
+    StderrTail, StdioConnection, STDIO_MCP_PROTOCOL_VERSION,
 };
 use super::super::stdio::{CLIENT_INFO_NAME, MAX_TOOLS_LIST_PAGES};
 use super::super::types::{McpPrompt, McpResource};
@@ -168,19 +168,24 @@ pub struct McpServer {
     pub(crate) config: McpServerConfig,
     pub(crate) cred_store: Arc<CredentialStore>,
     pub(crate) http_transport: Arc<dyn HttpTransport>,
+    pub(crate) connect_lock: Mutex<()>,
     pub(crate) state: Mutex<Option<TransportState>>,
     pub(crate) tools: Mutex<Vec<McpTool>>,
+    pub(crate) tools_count: AtomicUsize,
     pub(crate) resources: Mutex<Vec<McpResource>>,
-    pub(crate) child_pid: Mutex<Option<u32>>,
-    pub(crate) protocol_version: Mutex<Option<String>>,
+    pub(crate) child_pid: Arc<std::sync::Mutex<Option<u32>>>,
+    pub(crate) protocol_version: std::sync::Mutex<Option<String>>,
     pub(crate) alive: Arc<AtomicBool>,
+    pub(crate) conn_gen: AtomicU64,
+    pub(crate) kill_epoch: AtomicU64,
+    pub(crate) kill_notify: Arc<Notify>,
     pub(crate) health: Arc<std::sync::Mutex<ServerHealth>>,
     pub(crate) stderr_tail: StderrTail,
     pub(crate) last_www_authenticate: std::sync::Mutex<Option<String>>,
     pub(crate) trust_store: Arc<TrustStore>,
 
     /// Prompts cache from `prompts/list`, populated best-effort at connect.
-    prompts: Mutex<Vec<McpPrompt>>,
+    pub(crate) prompts: Mutex<Vec<McpPrompt>>,
 
     /// Set by `notifications/tools/list_changed` from the reader task;
     /// consumed lazily by `McpManager` before serving tool definitions.
@@ -222,12 +227,17 @@ impl McpServer {
             config,
             cred_store,
             http_transport,
+            connect_lock: Mutex::new(()),
             state: Mutex::new(None),
             tools: Mutex::new(Vec::new()),
+            tools_count: AtomicUsize::new(0),
             resources: Mutex::new(Vec::new()),
-            child_pid: Mutex::new(None),
-            protocol_version: Mutex::new(None),
+            child_pid: Arc::new(std::sync::Mutex::new(None)),
+            protocol_version: std::sync::Mutex::new(None),
             alive,
+            conn_gen: AtomicU64::new(0),
+            kill_epoch: AtomicU64::new(0),
+            kill_notify: Arc::new(Notify::new()),
             health,
             stderr_tail,
             last_www_authenticate: std::sync::Mutex::new(None),
@@ -286,15 +296,42 @@ impl McpServer {
         Ok(())
     }
 
-    /// Remove the stored trust record for this server entry. Returns true
-    /// when a record existed.
+    /// Remove the stored trust record for this server entry, tear down any
+    /// active connection, and transition the server to `AwaitingTrust`.
     pub async fn untrust(&self) -> Result<bool> {
-        self.trust_store.untrust(&self.config.name).await
+        let existed = self.trust_store.untrust(&self.config.name).await?;
+        self.kill_epoch.fetch_add(1, Ordering::AcqRel);
+        self.kill_notify.notify_waiters();
+        let _connect_guard = self.connect_lock.lock().await;
+        self.kill_locked().await;
+        if !self.is_trusted().await {
+            let reason = format!(
+                "not trusted — approve with `/mcp trust {}` or `harness mcp trust {}`",
+                self.config.name, self.config.name
+            );
+            let mut h = self.health.lock().unwrap_or_else(|e| e.into_inner());
+            *h = ServerHealth::AwaitingTrust(reason);
+        }
+        Ok(existed)
+    }
+
+    pub(crate) async fn wait_killed(&self, start_epoch: u64) {
+        loop {
+            let notified = self.kill_notify.notified();
+            if self.kill_epoch.load(Ordering::Acquire) != start_epoch {
+                return;
+            }
+            notified.await;
+            if self.kill_epoch.load(Ordering::Acquire) != start_epoch {
+                return;
+            }
+        }
     }
 
     pub async fn reconnect(&self) -> Result<usize> {
-        self.kill().await;
-        self.connect_inner().await
+        let _connect_guard = self.connect_lock.lock().await;
+        self.kill_locked().await;
+        self.connect_locked().await
     }
 
     pub async fn reconnect_if_trusted(&self) -> Result<usize> {
@@ -309,29 +346,133 @@ impl McpServer {
     }
 
     async fn connect_inner(&self) -> Result<usize> {
+        let _connect_guard = self.connect_lock.lock().await;
+        self.connect_locked().await
+    }
+
+    async fn connect_locked(&self) -> Result<usize> {
+        // Ensure any prior transport is torn down before spawning a new one.
+        if self.state.lock().await.is_some() {
+            self.kill_locked().await;
+        }
+        if !self.is_trusted().await {
+            let reason = format!(
+                "not trusted — approve with `/mcp trust {}` or `harness mcp trust {}`",
+                self.config.name, self.config.name
+            );
+            self.alive.store(false, Ordering::Release);
+            let mut h = self.health.lock().unwrap_or_else(|e| e.into_inner());
+            *h = ServerHealth::AwaitingTrust(reason);
+            bail!(
+                "MCP server '{}' is not trusted; approve with `/mcp trust {}` first",
+                self.config.name,
+                self.config.name
+            );
+        }
+        let start_kill_epoch = self.kill_epoch.load(Ordering::Acquire);
         if let Ok(mut guard) = self.stderr_tail.lock() {
             guard.clear();
         }
-        let res = match &self.config.spec {
-            McpServerSpec::Stdio { command, args, env } => {
-                self.connect_stdio(command, args, env).await
+        let res = tokio::select! {
+            biased;
+            () = self.wait_killed(start_kill_epoch) => {
+                Err(RpcError::Transport(anyhow!("MCP server killed during startup")))
             }
-            McpServerSpec::Http {
-                url, headers, auth, ..
-            } => self.connect_http(url, headers, *auth).await,
+            res = async {
+                match &self.config.spec {
+                    McpServerSpec::Stdio { command, args, env } => {
+                        self.connect_stdio(command, args, env).await
+                    }
+                    McpServerSpec::Http {
+                        url, headers, auth, ..
+                    } => self.connect_http(url, headers, *auth).await,
+                }
+            } => res,
         };
+
+        if self.kill_epoch.load(Ordering::Acquire) != start_kill_epoch || !self.is_trusted().await {
+            if let Ok((transport, _, _, _)) = res {
+                match transport {
+                    TransportState::Stdio(conn) => abort_stdio_connection(conn).await,
+                    TransportState::Http(conn) => close_http_session(conn, None).await,
+                }
+            }
+            self.kill_process_group().await;
+            self.alive.store(false, Ordering::Release);
+            *self.tools.lock().await = Vec::new();
+            self.tools_count.store(0, Ordering::Release);
+            *self.resources.lock().await = Vec::new();
+            *self.prompts.lock().await = Vec::new();
+            *self.state.lock().await = None;
+            if !self.is_trusted().await {
+                let reason = format!(
+                    "not trusted — approve with `/mcp trust {}` or `harness mcp trust {}`",
+                    self.config.name, self.config.name
+                );
+                let mut h = self.health.lock().unwrap_or_else(|e| e.into_inner());
+                *h = ServerHealth::AwaitingTrust(reason);
+                return Err(anyhow!(
+                    "MCP server '{}' was untrusted during startup",
+                    self.config.name
+                ));
+            }
+            return Err(anyhow!(
+                "MCP server '{}' was killed during startup",
+                self.config.name
+            ));
+        }
 
         match res {
             Ok((transport, tools, resources, prompts)) => {
                 let count = tools.len();
+                let stdio_reader_dead = match &transport {
+                    TransportState::Stdio(conn) => Some(Arc::clone(&conn.reader_dead)),
+                    TransportState::Http(_) => None,
+                };
                 *self.tools.lock().await = tools;
+                self.tools_count.store(count, Ordering::Release);
                 *self.resources.lock().await = resources;
                 *self.prompts.lock().await = prompts;
                 *self.state.lock().await = Some(transport);
-                self.alive.store(true, Ordering::Release);
-                if let Ok(mut h) = self.health.lock() {
-                    *h = ServerHealth::Up;
+
+                // Synchronize with `read_loop` under `self.health` so a stdio
+                // server that exited before publish can never stick in `Up`.
+                let dead_on_publish = {
+                    let mut h = self.health.lock().unwrap_or_else(|e| e.into_inner());
+                    let is_dead = stdio_reader_dead
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::Acquire));
+                    if is_dead {
+                        self.alive.store(false, Ordering::Release);
+                        let msg = format_error_with_stderr(
+                            "connection closed by server during startup",
+                            &self.stderr_tail,
+                        );
+                        *h = ServerHealth::Down(msg);
+                        true
+                    } else {
+                        self.conn_gen.fetch_add(1, Ordering::AcqRel);
+                        self.alive.store(true, Ordering::Release);
+                        *h = ServerHealth::Up;
+                        false
+                    }
+                };
+
+                if dead_on_publish {
+                    if let Some(TransportState::Stdio(conn)) = self.state.lock().await.take() {
+                        abort_stdio_connection(conn).await;
+                    }
+                    self.kill_process_group().await;
+                    *self.tools.lock().await = Vec::new();
+                    self.tools_count.store(0, Ordering::Release);
+                    *self.resources.lock().await = Vec::new();
+                    *self.prompts.lock().await = Vec::new();
+                    return Err(anyhow!(
+                        "MCP server '{}' closed the connection during startup",
+                        self.config.name
+                    ));
                 }
+
                 debug_log::log(
                     "mcp.start",
                     &format!("server={} started with {count} tools", self.config.name),
@@ -341,6 +482,7 @@ impl McpServer {
             Err(RpcError::NeedsSignIn(reason)) => {
                 self.alive.store(false, Ordering::Release);
                 *self.tools.lock().await = Vec::new();
+                self.tools_count.store(0, Ordering::Release);
                 *self.resources.lock().await = Vec::new();
                 *self.prompts.lock().await = Vec::new();
                 *self.state.lock().await = None;
@@ -357,6 +499,7 @@ impl McpServer {
                 self.alive.store(false, Ordering::Release);
                 self.kill_process_group().await;
                 *self.tools.lock().await = Vec::new();
+                self.tools_count.store(0, Ordering::Release);
                 *self.resources.lock().await = Vec::new();
                 *self.prompts.lock().await = Vec::new();
                 *self.state.lock().await = None;
@@ -426,25 +569,38 @@ impl McpServer {
             .stderr
             .take()
             .ok_or_else(|| RpcError::Transport(anyhow!("MCP server has no stderr")))?;
-        *self.child_pid.lock().await = child.id();
+        let spawned_pid = child.id();
+        {
+            let mut pid_slot = self.child_pid.lock().unwrap_or_else(|e| e.into_inner());
+            *pid_slot = spawned_pid;
+        }
 
+        let pid_slot_for_reaper = Arc::clone(&self.child_pid);
         let reaper = tokio::spawn(async move {
             let _ = child.wait().await;
+            let mut slot = pid_slot_for_reaper
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *slot == spawned_pid {
+                *slot = None;
+            }
         });
         let stderr_done = tokio::spawn(stderr_loop(
             name.clone(),
             stderr,
             Arc::clone(&self.stderr_tail),
         ));
-        let pending_map = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let pending_map = Arc::new(std::sync::Mutex::new(PendingState::default()));
         let progress_tokens: ProgressTokens =
             Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let reader_dead = Arc::new(AtomicBool::new(false));
         let reader_done = tokio::spawn(read_loop(
             name.clone(),
             stdout,
             ServerSession {
                 pending: Arc::clone(&pending_map),
                 tools_list_changed: Arc::clone(&self.tools_list_changed),
+                reader_dead: Arc::clone(&reader_dead),
             },
             Arc::clone(&self.alive),
             Arc::clone(&self.health),
@@ -461,6 +617,8 @@ impl McpServer {
             reaper,
             pending: pending_map,
             progress_tokens,
+            reader_dead,
+            poisoned: false,
             next_id: 1,
         };
 
@@ -470,7 +628,10 @@ impl McpServer {
             ModernProbe::Modern(version) => {
                 conn.modern = true;
                 conn.protocol_version = Some(version);
-                *self.protocol_version.lock().await = conn.protocol_version.clone();
+                *self
+                    .protocol_version
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = conn.protocol_version.clone();
                 debug_log::log(
                     "mcp.start",
                     &format!(
@@ -497,7 +658,10 @@ impl McpServer {
                 if let Some(ver) = init.get("protocolVersion").and_then(Value::as_str) {
                     if !ver.trim().is_empty() {
                         conn.protocol_version = Some(ver.trim().to_string());
-                        *self.protocol_version.lock().await = Some(ver.trim().to_string());
+                        *self
+                            .protocol_version
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(ver.trim().to_string());
                     }
                 }
                 debug_log::log(
@@ -603,7 +767,7 @@ impl McpServer {
         open_browser: bool,
         callback_timeout: Duration,
         progress_tx: Option<mpsc::UnboundedSender<String>>,
-        paste_rx: Option<oneshot::Receiver<String>>,
+        paste_rx: Option<mpsc::UnboundedReceiver<String>>,
         cancel_rx: Option<oneshot::Receiver<()>>,
     ) -> Result<usize> {
         let (url_str, overrides) = self.require_oauth_http_spec()?;
@@ -646,19 +810,40 @@ impl McpServer {
         )
         .await?;
 
-        self.cred_store
-            .save(&self.config.name, &url_str, creds)
-            .await
-            .context("failed to save MCP OAuth credentials")?;
+        {
+            let refresh_mutex = self.cred_store.refresh_mutex(&store_key);
+            let _refresh_guard = refresh_mutex.lock().await;
+            self.cred_store
+                .save(&self.config.name, &url_str, creds)
+                .await
+                .context("failed to save MCP OAuth credentials")?;
+        }
         self.reconnect_if_trusted().await
     }
 
     pub async fn sign_out(&self) -> Result<bool> {
         let (url_str, _) = self.require_oauth_http_spec()?;
-        self.kill().await;
-        let existed = self.cred_store.remove(&self.config.name, &url_str).await?;
-        if let Ok(mut h) = self.health.lock() {
-            *h = ServerHealth::NeedsSignIn(format!("run /mcp login {}", self.config.name));
+        let store_key = CredentialStore::server_key(&self.config.name, &url_str);
+        // Remove credentials under `refresh_mutex` BEFORE acquiring `connect_lock`/`state`
+        // so lock ordering never inverts against in-flight OAuth calls (`state -> refresh_mutex`).
+        let existed = {
+            let refresh_mutex = self.cred_store.refresh_mutex(&store_key);
+            let _refresh_guard = refresh_mutex.lock().await;
+            self.cred_store.remove(&self.config.name, &url_str).await?
+        };
+        self.kill_epoch.fetch_add(1, Ordering::AcqRel);
+        self.kill_notify.notify_waiters();
+        let _connect_guard = self.connect_lock.lock().await;
+        self.kill_locked().await;
+        if self
+            .cred_store
+            .get(&self.config.name, &url_str)
+            .await
+            .is_none()
+        {
+            if let Ok(mut h) = self.health.lock() {
+                *h = ServerHealth::NeedsSignIn(format!("run /mcp login {}", self.config.name));
+            }
         }
         Ok(existed)
     }
@@ -732,9 +917,9 @@ impl McpServer {
 
     pub fn protocol_version(&self) -> Option<String> {
         self.protocol_version
-            .try_lock()
-            .ok()
-            .and_then(|g| g.clone())
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn is_up(&self) -> bool {
@@ -781,8 +966,9 @@ impl McpServer {
         let timeout = Duration::from_secs(self.config.timeout_secs);
         let mut tools = Vec::new();
         let mut next_cursor: Option<String> = None;
-        let modern = {
+        let (modern, call_gen) = {
             let mut state = self.state.lock().await;
+            let gen = self.conn_gen.load(Ordering::Acquire);
             match state.as_mut() {
                 Some(TransportState::Stdio(conn)) => {
                     for _ in 0..MAX_TOOLS_LIST_PAGES {
@@ -810,7 +996,7 @@ impl McpServer {
                             }
                         }
                     }
-                    conn.modern
+                    (conn.modern, gen)
                 }
                 Some(TransportState::Http(conn)) => {
                     for _ in 0..MAX_TOOLS_LIST_PAGES {
@@ -841,7 +1027,7 @@ impl McpServer {
                             }
                         }
                     }
-                    false
+                    (conn.modern, gen)
                 }
                 None => return self.tools().await,
             }
@@ -849,13 +1035,16 @@ impl McpServer {
         if modern {
             tools.retain(|t| validate_x_mcp_headers(&t.input_schema).is_ok());
         }
-        *self.tools.lock().await = tools;
+        if self.conn_gen.load(Ordering::Acquire) == call_gen && self.is_up() {
+            self.tools_count.store(tools.len(), Ordering::Release);
+            *self.tools.lock().await = tools;
+        }
         self.tools().await
     }
 
     pub fn status(&self) -> McpServerStatus {
         if self.is_up() {
-            let count = self.tools.try_lock().map(|t| t.len()).unwrap_or(0);
+            let count = self.tools_count.load(Ordering::Acquire);
             return McpServerStatus::Up { tools: count };
         }
         match self.health.lock().ok().map(|g| g.clone()) {
@@ -881,15 +1070,77 @@ impl McpServer {
     }
 
     pub(crate) async fn kill_process_group(&self) {
-        if let Some(pid) = self.child_pid.lock().await.take() {
+        let mut slot = self.child_pid.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pid) = slot.take() {
             kill_process_group_sync(pid);
         }
     }
 
+    pub(crate) async fn handle_rpc_error_for_gen(
+        &self,
+        call_gen: u64,
+        err: RpcError,
+        is_stdio: bool,
+    ) -> anyhow::Error {
+        match err {
+            RpcError::Protocol {
+                code,
+                message,
+                data,
+            } => RpcError::Protocol {
+                code,
+                message,
+                data,
+            }
+            .into_anyhow(&self.config.name),
+            RpcError::NeedsSignIn(reason) => {
+                let _connect_guard = self.connect_lock.lock().await;
+                if self.conn_gen.load(Ordering::Acquire) == call_gen {
+                    self.conn_gen.fetch_add(1, Ordering::AcqRel);
+                    self.alive.store(false, Ordering::Release);
+                    *self.tools.lock().await = Vec::new();
+                    self.tools_count.store(0, Ordering::Release);
+                    *self.resources.lock().await = Vec::new();
+                    *self.prompts.lock().await = Vec::new();
+                    *self.state.lock().await = None;
+                    if let Ok(mut h) = self.health.lock() {
+                        *h = ServerHealth::NeedsSignIn(reason.clone());
+                    }
+                }
+                RpcError::NeedsSignIn(reason).into_anyhow(&self.config.name)
+            }
+            RpcError::Transport(err) => {
+                if is_stdio {
+                    let _connect_guard = self.connect_lock.lock().await;
+                    if self.conn_gen.load(Ordering::Acquire) == call_gen {
+                        let msg = format_error_with_stderr(&format!("{err:#}"), &self.stderr_tail);
+                        if let Ok(mut h) = self.health.lock() {
+                            *h = ServerHealth::Down(msg);
+                        }
+                        self.kill_locked().await;
+                    }
+                }
+                err
+            }
+            RpcError::HttpStatus { status, message } => {
+                RpcError::HttpStatus { status, message }.into_anyhow(&self.config.name)
+            }
+        }
+    }
+
     pub async fn kill(&self) {
+        self.kill_epoch.fetch_add(1, Ordering::AcqRel);
+        self.kill_notify.notify_waiters();
+        let _connect_guard = self.connect_lock.lock().await;
+        self.kill_locked().await;
+    }
+
+    async fn kill_locked(&self) {
+        self.conn_gen.fetch_add(1, Ordering::AcqRel);
         self.alive.store(false, Ordering::Release);
         self.kill_process_group().await;
         *self.tools.lock().await = Vec::new();
+        self.tools_count.store(0, Ordering::Release);
         *self.resources.lock().await = Vec::new();
         *self.prompts.lock().await = Vec::new();
         if let Some(transport) = self.state.lock().await.take() {
@@ -953,9 +1204,10 @@ impl McpServer {
             ModernProbe::Modern(version) => {
                 conn.modern = true;
                 conn.protocol_version = version.clone();
-                if let Ok(mut slot) = self.protocol_version.try_lock() {
-                    *slot = Some(version);
-                }
+                *self
+                    .protocol_version
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(version);
                 debug_log::log(
                     "mcp.start",
                     &format!(
@@ -975,6 +1227,9 @@ impl McpServer {
                     ),
                 );
                 self.http_handshake(&mut conn).await?;
+            }
+            ModernProbe::Err(RpcError::NeedsSignIn(reason)) => {
+                return Err(RpcError::NeedsSignIn(reason));
             }
             ModernProbe::Err(e) => {
                 conn.modern = false;
@@ -1079,21 +1334,31 @@ impl McpServer {
     }
 
     async fn http_handshake(&self, conn: &mut HttpConnection) -> std::result::Result<(), RpcError> {
-        conn.session_id = None;
+        let prev_session_id = conn.session_id.take();
         let init_params = json!({
             "protocolVersion": HTTP_MCP_PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": {"name": CLIENT_INFO_NAME, "version": env!("CARGO_PKG_VERSION")}
         });
-        let init = self
+        let init = match self
             .http_send_jsonrpc(conn, "initialize", init_params)
-            .await?;
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                if conn.session_id.is_none() {
+                    conn.session_id = prev_session_id;
+                }
+                return Err(err);
+            }
+        };
         if let Some(ver) = init.get("protocolVersion").and_then(Value::as_str) {
             if !ver.trim().is_empty() {
                 conn.protocol_version = ver.trim().to_string();
-                if let Ok(mut slot) = self.protocol_version.try_lock() {
-                    *slot = Some(ver.trim().to_string());
-                }
+                *self
+                    .protocol_version
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(ver.trim().to_string());
             }
         }
         debug_log::log(
@@ -1108,8 +1373,15 @@ impl McpServer {
                     .unwrap_or_default()
             ),
         );
-        self.http_send_notification(conn, "notifications/initialized", json!({}))
-            .await?;
+        if let Err(err) = self
+            .http_send_notification(conn, "notifications/initialized", json!({}))
+            .await
+        {
+            if conn.session_id.is_none() {
+                conn.session_id = prev_session_id;
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -1156,31 +1428,66 @@ impl McpServer {
             Err(RpcError::HttpStatus { status, .. })
                 if status == 404 && conn.session_id.is_some() =>
             {
-                debug_log::log(
-                    "mcp.http",
-                    &format!(
-                        "server={} session expired (404); re-initializing",
-                        self.config.name
-                    ),
-                );
-                self.http_handshake(conn).await?;
-                self.http_send_jsonrpc(conn, method, params).await
+                if conn.modern {
+                    debug_log::log(
+                        "mcp.http",
+                        &format!(
+                            "server={} modern session expired (404); retrying without stale session id",
+                            self.config.name
+                        ),
+                    );
+                    let prev_session_id = conn.session_id.take();
+                    match self.http_send_jsonrpc(conn, method, params).await {
+                        Ok(v) => Ok(v),
+                        Err(err) => {
+                            if conn.session_id.is_none() {
+                                conn.session_id = prev_session_id;
+                            }
+                            Err(err)
+                        }
+                    }
+                } else {
+                    debug_log::log(
+                        "mcp.http",
+                        &format!(
+                            "server={} session expired (404); re-initializing",
+                            self.config.name
+                        ),
+                    );
+                    self.http_handshake(conn).await?;
+                    self.http_send_jsonrpc(conn, method, params).await
+                }
             }
             Err(RpcError::Protocol {
                 code: Some(MODERN_HEADER_MISMATCH),
                 ..
             }) if conn.modern => {
-                match self
-                    .http_send_jsonrpc(
-                        conn,
-                        "tools/list",
-                        modern_params(&conn.protocol_version, json!({})),
-                    )
-                    .await
-                {
-                    Ok(_) => self.http_send_jsonrpc(conn, method, params).await,
-                    Err(retry) => Err(retry),
+                let mut refreshed_tools = Vec::new();
+                let mut next_cursor: Option<String> = None;
+                for _ in 0..MAX_TOOLS_LIST_PAGES {
+                    let list_params = match &next_cursor {
+                        Some(c) => json!({ "cursor": c }),
+                        None => json!({}),
+                    };
+                    let listed = self
+                        .http_send_jsonrpc(conn, "tools/list", list_params)
+                        .await?;
+                    let mut page = Vec::new();
+                    collect_listed_tools(&listed, &mut page);
+                    for tool in page {
+                        if validate_x_mcp_headers(&tool.input_schema).is_ok() {
+                            refreshed_tools.push(tool);
+                        }
+                    }
+                    next_cursor = extract_next_cursor(&listed);
+                    if next_cursor.is_none() {
+                        break;
+                    }
                 }
+                self.tools_count
+                    .store(refreshed_tools.len(), Ordering::Release);
+                *self.tools.lock().await = refreshed_tools;
+                self.http_send_jsonrpc(conn, method, params).await
             }
             Err(e) => Err(e),
         }
@@ -1296,13 +1603,23 @@ impl McpServer {
                             headers.push(("Mcp-Name".to_string(), encode_header_value(name)));
                         }
                     }
-                    "resources/read" | "prompts/get" => {
+                    "resources/read" => {
                         if let Some(uri) = payload
                             .get("params")
                             .and_then(|p| p.get("uri"))
                             .and_then(Value::as_str)
                         {
                             headers.push(("Mcp-Name".to_string(), encode_header_value(uri)));
+                        }
+                    }
+                    "prompts/get" => {
+                        if let Some(prompt_name) = payload
+                            .get("params")
+                            .and_then(|p| p.get("name"))
+                            .and_then(Value::as_str)
+                        {
+                            headers
+                                .push(("Mcp-Name".to_string(), encode_header_value(prompt_name)));
                         }
                     }
                     _ => {}
@@ -1315,14 +1632,20 @@ impl McpServer {
                             .and_then(Value::as_str),
                         payload.get("params").and_then(|p| p.get("arguments")),
                     ) {
-                        let schema = self.tools.try_lock().ok().and_then(|guard| {
-                            guard
-                                .iter()
-                                .find(|t| t.name == name)
-                                .map(|t| t.input_schema.clone())
-                        });
+                        let schema = self
+                            .tools
+                            .lock()
+                            .await
+                            .iter()
+                            .find(|t| t.name == name)
+                            .map(|t| t.input_schema.clone());
                         if let Some(schema) = schema {
                             for (k, v) in header_values_for_tool(name, args, &schema) {
+                                if k.eq_ignore_ascii_case("Mcp-Name")
+                                    && headers.iter().any(|(hk, _)| hk.eq_ignore_ascii_case(&k))
+                                {
+                                    continue;
+                                }
                                 headers.push((k, v));
                             }
                         }
@@ -1474,11 +1797,19 @@ impl McpServer {
             .and_then(|g| g.clone());
         match refresh_access_token(http, endpoint, &latest, www_hint.as_deref()).await {
             Ok(refreshed) => {
-                let _ = self.cred_store.save(name, url_str, refreshed.clone()).await;
-                debug_log::log(
-                    "mcp.oauth",
-                    &format!("server={name} proactively refreshed token"),
-                );
+                if let Err(err) = self.cred_store.save(name, url_str, refreshed.clone()).await {
+                    debug_log::log(
+                        "mcp.oauth",
+                        &format!(
+                            "server={name} failed to persist proactively refreshed token: {err:#}"
+                        ),
+                    );
+                } else {
+                    debug_log::log(
+                        "mcp.oauth",
+                        &format!("server={name} proactively refreshed token"),
+                    );
+                }
                 Some(refreshed)
             }
             Err(err) => {
@@ -1505,10 +1836,14 @@ impl McpServer {
         let _guard = mutex.lock().await;
 
         let latest = self.cred_store.get(name, url_str).await?;
-        if let Some(sent) = sent_token {
-            if latest.access_token != sent {
+        match sent_token {
+            Some(sent) if latest.access_token != sent => return Some(latest.access_token),
+            None if !latest.access_token.is_empty()
+                && !latest.is_expiring_within(EXPIRY_SKEW_SECS) =>
+            {
                 return Some(latest.access_token);
             }
+            _ => {}
         }
         latest.refresh_token.as_ref()?;
 
@@ -1543,13 +1878,20 @@ impl McpServer {
 impl Drop for McpServer {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        if let Ok(mut pid_slot) = self.child_pid.lock() {
+            if let Some(pid) = pid_slot.take() {
+                kill_process_group_sync(pid);
+            }
+        }
         if let Ok(mut guard) = self.state.try_lock() {
             if let Some(TransportState::Stdio(conn)) = guard.take() {
+                conn.reader_dead.store(true, Ordering::Release);
                 conn.reader_done.abort();
                 conn.stderr_done.abort();
                 conn.reaper.abort();
                 if let Ok(mut pending) = conn.pending.lock() {
-                    for (_, entry) in pending.drain() {
+                    pending.closed = true;
+                    for (_, entry) in pending.entries.drain() {
                         if let Ok(mut slot) = entry.tx.lock() {
                             if let Some(tx) = slot.take() {
                                 let _ = tx
@@ -1558,11 +1900,6 @@ impl Drop for McpServer {
                         }
                     }
                 }
-            }
-        }
-        if let Ok(mut pid_slot) = self.child_pid.try_lock() {
-            if let Some(pid) = pid_slot.take() {
-                kill_process_group_sync(pid);
             }
         }
     }

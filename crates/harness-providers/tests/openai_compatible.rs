@@ -504,3 +504,449 @@ fn client_seeds_reported_reasoning_efforts_and_supports_queries() {
         .supported_reasoning_efforts("gpt-5.5")
         .contains(&Some(ReasoningEffort::High)));
 }
+
+#[test]
+fn sse_accumulator_routes_interleaved_tool_calls_avoids_id_collision_and_ignores_post_done() {
+    let mut acc = SseAccumulator::new();
+    let e1 = match acc.feed_line_events(
+        r#"data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"function":{"name":"first","arguments":"{\"a\":"}}]}}]}"#,
+    ) {
+        Ok(v) => v,
+        Err(e) => panic!("feed e1: {e}"),
+    };
+    let e2 = match acc.feed_line_events(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_0","function":{"name":"second","arguments":"{\"b\":"}}]}}]}"#,
+    ) {
+        Ok(v) => v,
+        Err(e) => panic!("feed e2: {e}"),
+    };
+    let e3 = match acc.feed_line_events(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}},{"index":1,"function":{"arguments":"2}"}}]}}]}"#,
+    ) {
+        Ok(v) => v,
+        Err(e) => panic!("feed e3: {e}"),
+    };
+    let e4 = match acc.feed_line_events("data: [DONE]") {
+        Ok(v) => v,
+        Err(e) => panic!("feed done: {e}"),
+    };
+    let e5 = match acc.feed_line_events(r#"data: {"choices":[{"delta":{"content":"ignored"}}]}"#) {
+        Ok(v) => v,
+        Err(e) => panic!("feed post-done: {e}"),
+    };
+    assert!(e4.is_empty());
+    assert!(e5.is_empty());
+    assert!(acc.is_done());
+    assert_eq!(acc.stop_reason(), harness_providers::StopReason::ToolCalls);
+
+    let all: Vec<_> = e1.into_iter().chain(e2).chain(e3).collect();
+    let starts: Vec<(String, String)> = all
+        .iter()
+        .filter_map(|ev| match ev {
+            harness_providers::ProviderEvent::ToolCallStart { id, name } => {
+                Some((id.clone(), name.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[0].1, "first");
+    assert_eq!(starts[1].1, "second");
+    let first_id = &starts[0].0;
+    let second_id = &starts[1].0;
+    assert_ne!(
+        first_id, second_id,
+        "explicit ID colliding with an earlier synthetic ID must be disambiguated"
+    );
+    let first_args: String = all
+        .iter()
+        .filter_map(|ev| match ev {
+            harness_providers::ProviderEvent::ToolCallArgsDelta { id, delta } if id == first_id => {
+                Some(delta.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let second_args: String = all
+        .iter()
+        .filter_map(|ev| match ev {
+            harness_providers::ProviderEvent::ToolCallArgsDelta { id, delta }
+                if id == second_id =>
+            {
+                Some(delta.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(first_args, "{\"a\":1}");
+    assert_eq!(second_args, "{\"b\":2}");
+
+    let resp = acc.finish();
+    assert_eq!(resp.choices[0].message.text(), None);
+    let calls = match resp.choices[0].message.tool_calls.as_ref() {
+        Some(c) => c,
+        None => panic!("expected 2 tool calls"),
+    };
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0].id, calls[1].id);
+    assert_eq!(calls[0].function.arguments, "{\"a\":1}");
+    assert_eq!(calls[1].function.arguments, "{\"b\":2}");
+}
+
+#[test]
+fn sse_accumulator_usize_max_collision_does_not_loop_and_emits_length_stop_reason() {
+    let mut acc = SseAccumulator::new();
+    let max_idx = usize::MAX;
+    let line1 = format!(
+        r#"data: {{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"call_{max_idx}","function":{{"name":"a","arguments":"{{}}"}}}}]}}}}]}}"#
+    );
+    let line2 = format!(
+        r#"data: {{"choices":[{{"delta":{{"tool_calls":[{{"index":{max_idx},"function":{{"name":"b","arguments":"{{}}"}}}}]}}}}]}}"#
+    );
+    assert!(acc.feed_line_events(&line1).is_ok());
+    assert!(acc.feed_line_events(&line2).is_ok());
+    let resp = acc.finish();
+    let calls = match resp.choices[0].message.tool_calls.as_ref() {
+        Some(c) => c,
+        None => panic!("expected tool calls"),
+    };
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0].id, calls[1].id);
+
+    let mut len_acc = SseAccumulator::new();
+    let _ = len_acc.feed_line_events(
+        r#"data: {"choices":[{"delta":{"content":"cut"},"finish_reason":"length"}]}"#,
+    );
+    assert_eq!(len_acc.stop_reason(), harness_providers::StopReason::Length);
+}
+
+#[test]
+fn sse_accumulator_avoids_synthetic_id_collision_when_explicit_call_0_arrives_first() {
+    let mut acc = SseAccumulator::new();
+    let _ = acc.feed_line_events(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_0","function":{"name":"explicit","arguments":"{}"}}]}}]}"#,
+    );
+    let _ = acc.feed_line_events(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"implicit","arguments":"{}"}}]}}]}"#,
+    );
+    let resp = acc.finish();
+    let calls = match resp.choices[0].message.tool_calls.as_ref() {
+        Some(c) => c,
+        None => panic!("expected tool calls"),
+    };
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0].id, calls[1].id);
+    assert!(calls.iter().any(|c| c.id == "call_0"));
+}
+
+#[tokio::test]
+async fn openai_stream_honors_request_model_effort_streams_incrementally_and_cancels_promptly() {
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l,
+        Err(e) => panic!("bind failed: {e}"),
+    };
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(e) => panic!("local_addr failed: {e}"),
+    };
+
+    let (body_tx, body_rx) = tokio::sync::oneshot::channel::<String>();
+    let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = vec![0u8; 8192];
+        let n = socket.read(&mut buf).await.unwrap_or(0);
+        let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let _ = body_tx.send(req_text);
+
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let _ = socket.write_all(headers.as_bytes()).await;
+        let first_sse =
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}\n\n";
+        let chunk = format!("{:x}\r\n{}\r\n", first_sse.len(), first_sse);
+        let _ = socket.write_all(chunk.as_bytes()).await;
+        let _ = socket.flush().await;
+
+        // Keep stream open until cancelled/released by the test.
+        let _ = hold_rx.await;
+    });
+
+    let client = OpenAiClient::new(
+        format!("http://{addr}/v1"),
+        None,
+        "client-default-model".to_string(),
+        Some(ReasoningEffort::Low),
+    );
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let mut stream = match client
+        .stream(
+            harness_providers::CanonicalRequest {
+                model: "override-model".to_string(),
+                messages: vec![Message::user("hello")],
+                tools: vec![],
+                reasoning_effort: Some(ReasoningEffort::High),
+            },
+            cancel_rx,
+        )
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => panic!("stream failed: {e}"),
+    };
+
+    // First delta must arrive incrementally BEFORE the server closes the response.
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await;
+    match first {
+        Ok(Some(Ok(harness_providers::ProviderEvent::TextDelta(t)))) => assert_eq!(t, "hi"),
+        other => panic!("expected incremental TextDelta(\"hi\"), got {other:?}"),
+    }
+
+    let captured_req = match body_rx.await {
+        Ok(r) => r,
+        Err(e) => panic!("body_rx failed: {e}"),
+    };
+    assert!(
+        captured_req.contains("\"model\":\"override-model\""),
+        "request did not honor CanonicalRequest.model: {captured_req}"
+    );
+    assert!(
+        captured_req.contains("\"reasoning_effort\":\"high\""),
+        "request did not honor CanonicalRequest.reasoning_effort: {captured_req}"
+    );
+
+    // Flipping CancelToken while server is stalled must yield Done(Cancelled) promptly.
+    let _ = cancel_tx.send(true);
+    let cancelled = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await;
+    match cancelled {
+        Ok(Some(Ok(harness_providers::ProviderEvent::Done(
+            harness_providers::StopReason::Cancelled,
+        )))) => {}
+        other => panic!("expected Done(Cancelled), got {other:?}"),
+    }
+
+    drop(stream);
+    let _ = hold_tx.send(());
+    let _ = server.await;
+}
+
+#[test]
+fn openai_model_and_effort_snapshot_is_atomic_under_concurrent_updates() {
+    use std::sync::Arc;
+
+    let client = Arc::new(OpenAiClient::new(
+        "http://localhost:8000/v1".to_string(),
+        None,
+        "model-a".to_string(),
+        Some(ReasoningEffort::Low),
+    ));
+    client.seed_reasoning_effort_prefs(std::collections::BTreeMap::from([
+        ("model-a".to_string(), Some(ReasoningEffort::Low)),
+        ("model-b".to_string(), Some(ReasoningEffort::High)),
+    ]));
+
+    let writer_client = Arc::clone(&client);
+    let writer = std::thread::spawn(move || {
+        for i in 0..2_000 {
+            if i % 2 == 0 {
+                writer_client.set_model("model-a".to_string());
+            } else {
+                writer_client.set_model("model-b".to_string());
+            }
+        }
+    });
+
+    for _ in 0..4_000 {
+        let (model, effort) = client.snapshot_model_and_effort();
+        match model.as_str() {
+            "model-a" => assert_eq!(effort, Some(ReasoningEffort::Low)),
+            "model-b" => assert_eq!(effort, Some(ReasoningEffort::High)),
+            other => panic!("unexpected model {other}"),
+        }
+    }
+    let _ = writer.join();
+}
+
+#[tokio::test]
+async fn sse_stream_finalizes_immediately_on_done_without_waiting_for_keep_alive_eof() {
+    use futures_util::StreamExt;
+    use harness_providers::{CanonicalRequest, Provider, ProviderEvent, StopReason};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l,
+        Err(e) => panic!("bind: {e}"),
+    };
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(e) => panic!("local_addr: {e}"),
+    };
+    let server = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut req_buf = [0u8; 4096];
+        let _ = socket.read(&mut req_buf).await;
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let _ = socket.write_all(headers.as_bytes()).await;
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"done!\"},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let chunk = format!("{:x}\r\n{}\r\n", payload.len(), payload);
+        let _ = socket.write_all(chunk.as_bytes()).await;
+        let _ = socket.flush().await;
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    });
+
+    let client = OpenAiClient::new(format!("http://{addr}"), None, "gpt-4o".to_string(), None);
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let req = CanonicalRequest {
+        model: String::new(),
+        messages: vec![Message::user("hi")],
+        tools: Vec::new(),
+        reasoning_effort: None,
+    };
+    let mut stream = match client.stream(req, cancel_rx).await {
+        Ok(s) => s,
+        Err(e) => panic!("stream failed: {e}"),
+    };
+    let collected = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut out = Vec::new();
+        while let Some(ev) = stream.next().await {
+            out.push(ev);
+        }
+        out
+    })
+    .await;
+    server.abort();
+    let events = match collected {
+        Ok(v) => v,
+        Err(_) => panic!("SSE stream hung waiting for EOF after data: [DONE]"),
+    };
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Ok(ProviderEvent::TextDelta(t)) if t == "done!")));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Ok(ProviderEvent::Done(StopReason::Length)))));
+}
+
+#[tokio::test]
+async fn default_provider_stream_honors_cancel_and_reports_tool_calls_stop_reason() {
+    use futures_util::StreamExt;
+    use harness_providers::{
+        CanonicalRequest, ChatCompletionResponse, Choice, FunctionCall, Message, MessageRole,
+        Provider, ProviderEvent, StopReason, ToolCall, ToolDefinition,
+    };
+
+    struct ToolOnceProvider;
+    #[async_trait::async_trait]
+    impl Provider for ToolOnceProvider {
+        async fn chat_completion(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+        ) -> anyhow::Result<ChatCompletionResponse> {
+            Ok(ChatCompletionResponse {
+                choices: vec![Choice {
+                    message: Message {
+                        role: MessageRole::Assistant,
+                        content: None,
+                        tool_calls: Some(vec![ToolCall {
+                            id: "call_1".to_string(),
+                            kind: "function".to_string(),
+                            function: FunctionCall {
+                                name: "bash".to_string(),
+                                arguments: "{}".to_string(),
+                            },
+                        }]),
+                        tool_call_id: None,
+                    },
+                }],
+                usage: None,
+            })
+        }
+    }
+
+    let provider = ToolOnceProvider;
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let mut stream = match provider
+        .stream(
+            CanonicalRequest {
+                model: "m".to_string(),
+                messages: vec![Message::user("hi")],
+                tools: Vec::new(),
+                reasoning_effort: None,
+            },
+            cancel_rx,
+        )
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => panic!("stream: {e}"),
+    };
+    let mut events = Vec::new();
+    while let Some(ev) = stream.next().await {
+        events.push(ev);
+    }
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Ok(ProviderEvent::Done(StopReason::ToolCalls)))));
+
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(true);
+    drop(cancel_tx);
+    let mut cancelled_stream = match provider
+        .stream(
+            CanonicalRequest {
+                model: "m".to_string(),
+                messages: vec![Message::user("hi")],
+                tools: Vec::new(),
+                reasoning_effort: None,
+            },
+            cancel_rx,
+        )
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => panic!("cancelled stream: {e}"),
+    };
+    let first = cancelled_stream.next().await;
+    assert!(matches!(
+        first,
+        Some(Ok(ProviderEvent::Done(StopReason::Cancelled)))
+    ));
+}
+
+#[test]
+fn debug_log_disable_clears_path_and_stops_concurrent_writes() {
+    use harness_providers::debug_log;
+
+    let path = std::env::temp_dir().join(format!(
+        "harness_debug_log_test_{}_{}.log",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_file(&path);
+    assert!(debug_log::enable(Some(path.clone())).is_ok());
+    assert_eq!(debug_log::log_path(), Some(path.clone()));
+    debug_log::log("test", "before-disable");
+    debug_log::disable();
+    assert!(!debug_log::is_enabled());
+    assert_eq!(debug_log::log_path(), None);
+    debug_log::log("test", "after-disable");
+    let contents = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(contents.contains("before-disable"));
+    assert!(contents.contains("Debug mode disabled"));
+    assert!(!contents.contains("after-disable"));
+    let _ = std::fs::remove_file(&path);
+}

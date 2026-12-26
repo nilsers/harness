@@ -66,7 +66,7 @@ pub struct SignInOptions {
     pub open_browser: bool,
     pub callback_timeout: Duration,
     pub progress_tx: Option<mpsc::UnboundedSender<String>>,
-    pub paste_rx: Option<oneshot::Receiver<String>>,
+    pub paste_rx: Option<mpsc::UnboundedReceiver<String>>,
     pub cancel_rx: Option<oneshot::Receiver<()>>,
 }
 
@@ -146,12 +146,29 @@ async fn resolve_client_credentials(
     Ok((parsed.client_id, parsed.client_secret))
 }
 
+async fn wait_cancel(cancel_rx: &mut Option<oneshot::Receiver<()>>) {
+    match cancel_rx.as_mut() {
+        Some(rx) => {
+            let _ = rx.await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 pub async fn run_oauth_sign_in(
     http: &dyn HttpTransport,
     mut opts: SignInOptions,
 ) -> Result<StoredCredentials> {
-    let discovered =
-        discover_oauth_metadata(http, &opts.server_url, opts.www_authenticate.as_deref()).await?;
+    let mut cancel_rx = opts.cancel_rx.take();
+    let discovered = tokio::select! {
+        biased;
+        () = wait_cancel(&mut cancel_rx) => {
+            bail!("OAuth sign-in for '{}' was cancelled", opts.server_name);
+        }
+        res = discover_oauth_metadata(http, &opts.server_url, opts.www_authenticate.as_deref()) => {
+            res?
+        }
+    };
 
     let bind_port = opts.overrides.callback_port.unwrap_or(0);
     let listener_opt = match TcpListener::bind(("127.0.0.1", bind_port)).await {
@@ -177,8 +194,15 @@ pub async fn run_oauth_sign_in(
     };
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
-    let (client_id, client_secret) =
-        resolve_client_credentials(http, &discovered, &opts.overrides, &redirect_uri).await?;
+    let (client_id, client_secret) = tokio::select! {
+        biased;
+        () = wait_cancel(&mut cancel_rx) => {
+            bail!("OAuth sign-in for '{}' was cancelled", opts.server_name);
+        }
+        res = resolve_client_credentials(http, &discovered, &opts.overrides, &redirect_uri) => {
+            res?
+        }
+    };
 
     let verifier = generate_pkce_verifier()?;
     let challenge = pkce_s256_challenge(&verifier);
@@ -232,21 +256,29 @@ pub async fn run_oauth_sign_in(
         listener_opt,
         &state,
         opts.callback_timeout,
+        opts.progress_tx.as_ref(),
         opts.paste_rx.take(),
-        opts.cancel_rx.take(),
+        &mut cancel_rx,
     )
     .await?;
 
-    let creds = exchange_authorization_code(
-        http,
-        &discovered,
-        &client_id,
-        client_secret.as_deref(),
-        &code,
-        &redirect_uri,
-        &verifier,
-    )
-    .await?;
+    let creds = tokio::select! {
+        biased;
+        () = wait_cancel(&mut cancel_rx) => {
+            bail!("OAuth sign-in for '{}' was cancelled", opts.server_name);
+        }
+        res = exchange_authorization_code(
+            http,
+            &discovered,
+            &client_id,
+            client_secret.as_deref(),
+            &code,
+            &redirect_uri,
+            &verifier,
+        ) => {
+            res?
+        }
+    };
 
     debug_log::log(
         "mcp.oauth",
@@ -345,74 +377,89 @@ async fn await_authorization_code(
     listener_opt: Option<TcpListener>,
     expected_state: &str,
     timeout: Duration,
-    paste_rx: Option<oneshot::Receiver<String>>,
-    cancel_rx: Option<oneshot::Receiver<()>>,
+    progress_tx: Option<&mpsc::UnboundedSender<String>>,
+    mut paste_rx: Option<mpsc::UnboundedReceiver<String>>,
+    cancel_rx: &mut Option<oneshot::Receiver<()>>,
 ) -> Result<String> {
     let deadline = Instant::now() + timeout;
 
-    let paste_fut = async move {
-        match paste_rx {
-            Some(rx) => match rx.await {
-                Ok(pasted) => Some(pasted),
-                Err(_) => std::future::pending().await,
-            },
-            None => std::future::pending().await,
-        }
-    };
-    let cancel_fut = async move {
-        match cancel_rx {
-            Some(rx) => {
-                let _ = rx.await;
-            }
-            None => std::future::pending().await,
-        }
-    };
-
-    let accept_fut = async {
-        let Some(listener) = listener_opt else {
-            return std::future::pending::<Result<String>>().await;
-        };
-        loop {
-            let (mut stream, _) = listener
-                .accept()
-                .await
-                .context("failed accepting OAuth loopback callback")?;
-            if let Some(outcome) =
-                handle_callback_http_stream(&mut stream, server_name, expected_state).await
-            {
-                return outcome;
-            }
-        }
-    };
-
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    tokio::select! {
-        res = accept_fut => res,
-        Some(pasted) = paste_fut => {
-            match extract_code_from_redirect_url(pasted.trim(), expected_state) {
-                Ok(code) => Ok(code),
-                Err(CallbackParseError::StateMismatch) => {
-                    bail!("OAuth state mismatch in pasted redirect URL")
-                }
-                Err(CallbackParseError::MissingCode) => {
-                    bail!("pasted redirect URL does not contain a 'code' query parameter")
-                }
-                Err(CallbackParseError::OAuthError(msg)) => {
-                    bail!("OAuth authorization failed: {msg}")
-                }
-                Err(CallbackParseError::InvalidUrl(msg)) => {
-                    bail!("invalid pasted redirect URL: {msg}")
-                }
-            }
-        }
-        () = cancel_fut => {
-            bail!("OAuth sign-in for '{server_name}' was cancelled")
-        }
-        () = tokio::time::sleep(remaining) => {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             bail!(
                 "OAuth sign-in for '{server_name}' timed out after {}s waiting for callback",
                 timeout.as_secs()
-            )
+            );
+        }
+
+        let accept_fut = async {
+            match listener_opt.as_ref() {
+                Some(listener) => listener
+                    .accept()
+                    .await
+                    .context("failed accepting OAuth loopback callback"),
+                None => std::future::pending().await,
+            }
+        };
+        let paste_fut = async {
+            match paste_rx.as_mut() {
+                Some(rx) => rx.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+
+        tokio::select! {
+            biased;
+            () = wait_cancel(cancel_rx) => {
+                bail!("OAuth sign-in for '{server_name}' was cancelled")
+            }
+            accepted = accept_fut => {
+                let (mut stream, _) = accepted?;
+                if let Some(outcome) =
+                    handle_callback_http_stream(&mut stream, server_name, expected_state).await
+                {
+                    return outcome;
+                }
+            }
+            pasted_opt = paste_fut => {
+                let Some(pasted) = pasted_opt else {
+                    paste_rx = None;
+                    continue;
+                };
+                match extract_code_from_redirect_url(pasted.trim(), expected_state) {
+                    Ok(code) => return Ok(code),
+                    Err(CallbackParseError::OAuthError(msg)) => {
+                        bail!("OAuth authorization failed: {msg}")
+                    }
+                    Err(CallbackParseError::StateMismatch) => {
+                        if let Some(tx) = progress_tx {
+                            let _ = tx.send(
+                                "Ignored pasted URL with mismatched OAuth state; still waiting for browser callback or another redirect URL.".to_string(),
+                            );
+                        }
+                    }
+                    Err(CallbackParseError::MissingCode) => {
+                        if let Some(tx) = progress_tx {
+                            let _ = tx.send(
+                                "Ignored pasted URL missing 'code' query parameter; still waiting for browser callback or another redirect URL.".to_string(),
+                            );
+                        }
+                    }
+                    Err(CallbackParseError::InvalidUrl(msg)) => {
+                        if let Some(tx) = progress_tx {
+                            let _ = tx.send(format!(
+                                "Ignored invalid pasted redirect URL ({msg}); still waiting for browser callback or another redirect URL."
+                            ));
+                        }
+                    }
+                }
+            }
+            () = tokio::time::sleep(remaining) => {
+                bail!(
+                    "OAuth sign-in for '{server_name}' timed out after {}s waiting for callback",
+                    timeout.as_secs()
+                )
+            }
         }
     }
 }

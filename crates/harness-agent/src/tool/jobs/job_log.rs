@@ -7,8 +7,8 @@ use tokio::process::Command;
 use crate::session::unix_now;
 
 use super::meta::{
-    jobs_dir, list_jobs, load_meta_in, refresh_job_meta_settled, write_meta_atomic_in, JobCommand,
-    JobMeta, JobState,
+    jobs_dir, list_jobs, load_meta_in, refresh_job_meta_settled_async, write_meta_atomic_in,
+    JobCommand, JobMeta, JobState,
 };
 
 pub const DEFAULT_JOB_TIMEOUT_SECS: u64 = 3_600;
@@ -88,11 +88,13 @@ pub async fn kill_job_in(dir: &Path, id: u64) -> Result<(), String> {
     if !meta.state.is_running() {
         return Err(format!("job {id} is not running ({})", meta.state.label()));
     }
-    kill_group(meta.pid).await;
-    let mut updated = meta;
+    // Persist `Killed` BEFORE signalling the process group so the monitor task
+    // observes `Killed` upon wait completion and does not overwrite it with `Done`.
+    let mut updated = meta.clone();
     updated.state = JobState::Killed;
     updated.finished_at = Some(unix_now());
     write_meta_atomic_in(dir, &updated);
+    kill_group(meta.pid).await;
     Ok(())
 }
 
@@ -103,15 +105,15 @@ pub async fn kill_job(id: u64) -> Result<(), String> {
 pub async fn wait_job_in(dir: &Path, id: u64, timeout: Duration) -> Result<JobMeta, String> {
     let deadline = tokio::time::Instant::now() + timeout;
     let meta = load_meta_in(dir, id).ok_or_else(|| format!("job {id} not found"))?;
-    let mut settled = refresh_job_meta_settled(dir, meta);
+    let mut settled = refresh_job_meta_settled_async(dir, meta, deadline).await;
     while settled.state.is_running() {
         let now = tokio::time::Instant::now();
         if now >= deadline {
             return Ok(settled);
         }
-        let next = deadline.min(now + Duration::from_millis(250));
-        tokio::time::sleep(next - now).await;
-        settled = refresh_job_meta_settled(dir, settled);
+        let next = deadline.min(now + Duration::from_millis(100));
+        tokio::time::sleep_until(next).await;
+        settled = refresh_job_meta_settled_async(dir, settled, deadline).await;
     }
     Ok(settled)
 }

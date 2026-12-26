@@ -698,40 +698,48 @@ impl TaskStore {
         expected_stamp: Option<&FileStamp>,
     ) -> Result<FileStamp> {
         let path = self.task_path(session_id)?;
-        if let Some(current_stamp) = read_stamp_if_exists(&path)? {
-            match expected_stamp {
-                None => {
-                    return Err(anyhow!(
-                        "Task file {} was created externally; reload before saving",
-                        path.display()
-                    ));
-                }
-                Some(expected) if expected != &current_stamp => {
-                    return Err(anyhow!(
-                        "Task file {} was modified externally; reload before saving",
-                        path.display()
-                    ));
-                }
-                Some(_) => {}
-            }
-        } else if expected_stamp.is_some() {
-            return Err(anyhow!(
-                "Task file {} was removed externally; reload before saving",
-                path.display()
-            ));
-        }
-
         fs::create_dir_all(&self.dir)
             .with_context(|| format!("Failed to create task dir {}", self.dir.display()))?;
+        let _lock = TaskFileLock::acquire(&path)?;
+        verify_expected_stamp(&path, expected_stamp)?;
+
         let markdown = list.to_markdown(Some(session_id));
-        let tmp_path = self.dir.join(format!("{session_id}.md.tmp"));
+        let seq = TASK_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = self
+            .dir
+            .join(format!("{session_id}.md.tmp.{}.{seq}", std::process::id()));
         fs::write(&tmp_path, markdown.as_bytes())
             .with_context(|| format!("Failed to write temp task file {}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &path)
-            .with_context(|| format!("Failed to commit task file {}", path.display()))?;
+        if let Err(err) = fs::rename(&tmp_path, &path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err)
+                .with_context(|| format!("Failed to commit task file {}", path.display()));
+        }
         let meta = fs::metadata(&path)
             .with_context(|| format!("Failed to stat saved task file {}", path.display()))?;
         Ok(compute_stamp(&meta, markdown.as_bytes()))
+    }
+
+    pub fn delete_checked(
+        &self,
+        session_id: &str,
+        expected_stamp: Option<&FileStamp>,
+    ) -> Result<()> {
+        let path = self.task_path(session_id)?;
+        if !self.dir.exists() && expected_stamp.is_none() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.dir)
+            .with_context(|| format!("Failed to create task dir {}", self.dir.display()))?;
+        let _lock = TaskFileLock::acquire(&path)?;
+        verify_expected_stamp(&path, expected_stamp)?;
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => {
+                Err(err).with_context(|| format!("Failed to delete task file {}", path.display()))
+            }
+        }
     }
 
     pub fn delete(&self, session_id: &str) -> Result<()> {
@@ -744,6 +752,92 @@ impl TaskStore {
             }
         }
     }
+}
+
+static TASK_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TASK_PROCESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct TaskFileLock {
+    _in_proc: std::sync::MutexGuard<'static, ()>,
+    lock_path: PathBuf,
+}
+
+impl TaskFileLock {
+    fn acquire(task_path: &Path) -> Result<Self> {
+        let in_proc = TASK_PROCESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let lock_path = task_path.with_extension("md.lock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => {
+                    return Ok(Self {
+                        _in_proc: in_proc,
+                        lock_path,
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = fs::metadata(&lock_path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().unwrap_or_default()
+                                > std::time::Duration::from_secs(30)
+                            {
+                                let _ = fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(anyhow!(
+                            "Timed out waiting for task file lock {}",
+                            lock_path.display()
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("Failed to acquire task file lock {}", lock_path.display())
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl Drop for TaskFileLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+fn verify_expected_stamp(path: &Path, expected_stamp: Option<&FileStamp>) -> Result<()> {
+    if let Some(current_stamp) = read_stamp_if_exists(path)? {
+        match expected_stamp {
+            None => {
+                return Err(anyhow!(
+                    "Task file {} was created externally; reload before saving",
+                    path.display()
+                ));
+            }
+            Some(expected) if expected != &current_stamp => {
+                return Err(anyhow!(
+                    "Task file {} was modified externally; reload before saving",
+                    path.display()
+                ));
+            }
+            Some(_) => {}
+        }
+    } else if expected_stamp.is_some() {
+        return Err(anyhow!(
+            "Task file {} was removed externally; reload before saving",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn validate_session_id(session_id: &str) -> Result<()> {

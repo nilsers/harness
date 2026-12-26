@@ -48,6 +48,7 @@ pub(super) enum CompactionMode<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CompactionOutcome {
     Skipped,
+    Offloaded,
     Compacted { summary: String },
     FallbackTrimmed,
 }
@@ -247,8 +248,12 @@ fn group_messages(msgs: &[Message]) -> Vec<Vec<Message>> {
     groups
 }
 
-fn recent_group_messages(messages: &[Message], keep_groups: usize) -> Vec<Message> {
-    let groups = group_messages(messages);
+pub(super) fn recent_group_messages(messages: &[Message], keep_groups: usize) -> Vec<Message> {
+    let rest = match messages.split_first() {
+        Some((first, tail)) if first.role == MessageRole::System => tail,
+        _ => messages,
+    };
+    let groups = group_messages(rest);
     let start = groups.len().saturating_sub(keep_groups);
     groups[start..].iter().flatten().cloned().collect()
 }
@@ -534,45 +539,17 @@ fn cache_aligned_summary_messages(conversation: &[Message], shrunk: Vec<Message>
     if shrunk == conversation {
         return shrunk;
     }
-    let mut out = Vec::with_capacity(conversation.len() + 2);
-    let mut shrunk_iter = shrunk.into_iter().peekable();
-    for msg in conversation {
-        let aligned = match shrunk_iter.peek() {
-            Some(next) if *next == *msg => shrunk_iter.next(),
-            Some(next) if next.role == MessageRole::Tool && msg.role == MessageRole::Assistant => {
-                out.push(Message {
-                    role: MessageRole::Assistant,
-                    content: None,
-                    tool_calls: None,
-                    tool_call_id: None,
-                });
-                shrunk_iter.next()
-            }
-            _ => None,
-        };
-        match aligned {
-            Some(next) => out.push(next),
-            None => out.push(msg.clone()),
-        }
-    }
-    out
+    // `shrunk` already preserves the immutable system prompt prefix and valid
+    // grouped (Assistant, Tool+) turns while dropping/truncating older turns.
+    // Re-inserting unshrunk messages or empty assistant stubs would bloat the
+    // summary input or violate OpenAI tool-call pairing.
+    shrunk
 }
 
 fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> (bool, u64) {
     let groups = group_messages(messages);
     let recent_start = groups.len().saturating_sub(MIN_RECENT_GROUPS);
-    let aged_limit = messages
-        .iter()
-        .scan(0usize, |count, msg| {
-            if msg.role != MessageRole::Tool {
-                *count += 1;
-            }
-            Some(*count)
-        })
-        .take(recent_start)
-        .last()
-        .unwrap_or(0)
-        + 1;
+    let aged_limit: usize = groups[..recent_start].iter().map(Vec::len).sum();
 
     let mut changed = false;
     let mut saved_tokens = 0u64;
@@ -600,21 +577,13 @@ fn aged_tool_offload_pass(messages: &mut [Message], spill_label: &str) -> (bool,
     (changed, saved_tokens)
 }
 
-fn mask_aged_tool_observations(messages: &mut [Message], spill_label: &str) -> (bool, u64) {
+pub(super) fn mask_aged_tool_observations(
+    messages: &mut [Message],
+    spill_label: &str,
+) -> (bool, u64) {
     let groups = group_messages(messages);
     let recent_start = groups.len().saturating_sub(MIN_RECENT_GROUPS);
-    let aged_limit = messages
-        .iter()
-        .scan(0usize, |count, msg| {
-            if msg.role != MessageRole::Tool {
-                *count += 1;
-            }
-            Some(*count)
-        })
-        .take(recent_start)
-        .last()
-        .unwrap_or(0)
-        + 1;
+    let aged_limit: usize = groups[..recent_start].iter().map(Vec::len).sum();
 
     let mut changed = false;
     let mut saved_tokens = 0u64;
@@ -803,7 +772,7 @@ impl<C: Provider> Agent<C> {
             self.refresh_snapshot();
             if self.context_tokens < self.budgets.compact_tokens {
                 self.context_tokens_stale = false;
-                return CompactionOutcome::Skipped;
+                return CompactionOutcome::Offloaded;
             }
         }
 
@@ -834,7 +803,7 @@ impl<C: Provider> Agent<C> {
             self.refresh_snapshot();
             if self.context_tokens < self.budgets.compact_tokens {
                 self.context_tokens_stale = false;
-                return CompactionOutcome::Skipped;
+                return CompactionOutcome::Offloaded;
             }
         }
 

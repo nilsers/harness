@@ -249,13 +249,29 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
     let mut python_image_paths: Vec<std::path::PathBuf> = Vec::new();
     let output = match kind {
         ToolKind::Bash => {
+            struct AbortFwdOnDrop(Option<tokio::task::JoinHandle<()>>);
+            impl AbortFwdOnDrop {
+                async fn finish(mut self) {
+                    if let Some(handle) = self.0.take() {
+                        let _ = handle.await;
+                    }
+                }
+            }
+            impl Drop for AbortFwdOnDrop {
+                fn drop(&mut self) {
+                    if let Some(handle) = self.0.take() {
+                        handle.abort();
+                    }
+                }
+            }
+
             let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
             let events_fwd = events.clone();
-            let fwd_task = tokio::spawn(async move {
+            let fwd_task = AbortFwdOnDrop(Some(tokio::spawn(async move {
                 while let Some(chunk) = chunk_rx.recv().await {
                     let _ = events_fwd.send(AgentEvent::ToolOutputChunk(chunk));
                 }
-            });
+            })));
             let opts = BashExecOptions {
                 timeout_secs: timeout,
                 max_output_bytes: capture_limit,
@@ -265,10 +281,26 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 kill_process_group_on_drop: true,
             };
             let res = execute_bash_with_options(payload, &agent.workdir, opts).await;
-            let _ = fwd_task.await;
+            fwd_task.finish().await;
             res
         }
         ToolKind::ExecuteCode => {
+            struct ExecuteCodeGuard {
+                active_turn:
+                    std::sync::Arc<std::sync::RwLock<Option<super::ipc_host::HostActiveTurn>>>,
+                exec_cancel: super::actor::CancelToken,
+                cancel_bridge: tokio::task::JoinHandle<()>,
+            }
+            impl Drop for ExecuteCodeGuard {
+                fn drop(&mut self) {
+                    self.cancel_bridge.abort();
+                    self.exec_cancel.cancel();
+                    if let Ok(mut guard) = self.active_turn.write() {
+                        *guard = None;
+                    }
+                }
+            }
+
             {
                 let mut sync = agent.host_tasks_sync.lock().await;
                 sync.tasks = agent.tasks.clone();
@@ -281,9 +313,24 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 sync.compact_tokens = agent.budgets.compact_tokens;
                 sync.context_tokens = agent.context_tokens;
             }
-            if let Ok(mut guard) = agent.host_active_events.write() {
-                *guard = Some(events.clone());
+            let exec_cancel = super::actor::CancelToken::new();
+            let turn_cancel = agent.cancel.clone();
+            let exec_cancel_fwd = exec_cancel.clone();
+            let cancel_bridge = tokio::spawn(async move {
+                turn_cancel.cancelled().await;
+                exec_cancel_fwd.cancel();
+            });
+            if let Ok(mut guard) = agent.host_active_turn.write() {
+                *guard = Some(super::ipc_host::HostActiveTurn {
+                    events: events.clone(),
+                    cancel: exec_cancel.clone(),
+                });
             }
+            let _exec_guard = ExecuteCodeGuard {
+                active_turn: std::sync::Arc::clone(&agent.host_active_turn),
+                exec_cancel,
+                cancel_bridge,
+            };
             let res = agent
                 .python
                 .execute_with_images(payload, timeout, max_output_bytes)
@@ -292,9 +339,7 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                     python_image_paths = outcome.attached_images;
                     outcome.output
                 });
-            if let Ok(mut guard) = agent.host_active_events.write() {
-                *guard = None;
-            }
+            drop(_exec_guard);
             {
                 let sync = agent.host_tasks_sync.lock().await;
                 agent.tasks = sync.tasks.clone();
@@ -567,25 +612,21 @@ pub(super) fn notify_finished_jobs<C: Provider>(
     agent: &mut Agent<C>,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) {
-    let jobs_dir = agent.jobs.jobs_dir();
+    let newly_finished = agent.jobs.take_newly_finished();
     if agent.expectations.is_some() {
-        let mut finished = agent.jobs.all().cloned().collect::<Vec<_>>();
-        finished.sort_by_key(|job| job.id);
-        for job in finished {
+        let jobs_dir = agent.jobs.jobs_dir();
+        let mut all_jobs = agent.jobs.all().cloned().collect::<Vec<_>>();
+        all_jobs.sort_by_key(|job| job.id);
+        for job in all_jobs {
             if agent.observed_finished_jobs.contains(&job.id) {
                 continue;
             }
-            let current = jobs::meta::load_meta_in(&jobs_dir, job.id).unwrap_or(job);
-            let meta = jobs::refresh_job_meta(&jobs_dir, current);
+            let meta = jobs::refresh_job_meta(&jobs_dir, job);
             observe_finished_job(agent, meta);
         }
     }
 
-    for job in agent.jobs.active().cloned().collect::<Vec<_>>() {
-        let meta = jobs::refresh_job_meta(&agent.jobs.jobs_dir(), job);
-        if meta.state.is_running() {
-            continue;
-        }
+    for meta in newly_finished {
         let exit_code = match &meta.state {
             jobs::JobState::Done { exit_code } => *exit_code,
             _ => None,

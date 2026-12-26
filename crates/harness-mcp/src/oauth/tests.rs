@@ -10,7 +10,7 @@ use anyhow::Result;
 use reqwest::{Method, StatusCode, Url};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use super::super::client::McpServer;
 use super::super::config::{HttpAuth, McpServerConfig, McpServerSpec, OAuthClientOverrides};
@@ -118,19 +118,20 @@ async fn credential_store_roundtrip_permissions_corruption_and_login_locks() {
     drop(guard);
     assert!(store.try_acquire_login(&key).is_some());
 
-    // Corruption tolerance: malformed JSON must not panic and subsequent save heals store.
+    // Corruption safety: malformed JSON must not panic on read and must fail closed on save
+    // without wiping other servers' credentials.
     std::fs::write(&auth_file, "{ invalid json ").unwrap();
     assert!(store
         .get("work_gh", "https://mcp.example.com/v1")
         .await
         .is_none());
-    store
+    assert!(store
         .save("work_gh", "https://mcp.example.com/v1", creds_a.clone())
         .await
-        .unwrap();
+        .is_err());
     assert_eq!(
-        store.get("work_gh", "https://mcp.example.com/v1").await,
-        Some(creds_a)
+        std::fs::read_to_string(&auth_file).ok().as_deref(),
+        Some("{ invalid json ")
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -666,7 +667,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
 
     // 2. Sign in (discovery -> DCR -> PKCE S256 -> callback redirect -> token exchange -> reconnect).
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
-    let (paste_tx, paste_rx) = oneshot::channel::<String>();
+    let (paste_tx, paste_rx) = mpsc::unbounded_channel::<String>();
     let state_for_auth = Arc::clone(&mock_state);
     tokio::spawn(async move {
         while let Some(msg) = progress_rx.recv().await {
@@ -759,7 +760,7 @@ async fn full_oauth_flow_status_transitions_refresh_session_recovery_and_logout(
         .is_none());
 
     let (progress_tx2, mut progress_rx2) = mpsc::unbounded_channel::<String>();
-    let (paste_tx2, paste_rx2) = oneshot::channel::<String>();
+    let (paste_tx2, paste_rx2) = mpsc::unbounded_channel::<String>();
     let state_for_paste = Arc::clone(&mock_state);
     tokio::spawn(async move {
         while let Some(msg) = progress_rx2.recv().await {
@@ -923,7 +924,7 @@ async fn concurrent_rotation_is_picked_up_on_retry_after_startup_401() {
     let manager = McpManager::from_started_servers(vec![srv]).await;
 
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
-    let (paste_tx, paste_rx) = oneshot::channel::<String>();
+    let (paste_tx, paste_rx) = mpsc::unbounded_channel::<String>();
     let state_for_auth = Arc::clone(&mock_state);
     tokio::spawn(async move {
         while let Some(msg) = progress_rx.recv().await {
@@ -1020,4 +1021,135 @@ async fn rejects_issuer_mismatch_resource_mismatch_missing_discovery_and_insecur
         .await
         .unwrap_err();
     assert!(err3.to_string().contains("Authorization"));
+
+    // 5. Protected-resource prefix boundary check rejects sibling paths (/mcp-evil vs /mcp)
+    let mcp_evil_url = match Url::parse("https://mcp.mock.test/mcp-evil") {
+        Ok(u) => u,
+        Err(e) => panic!("parse url: {e}"),
+    };
+    let transport_boundary = MockOAuthMcpTransport::new(Arc::new(Mutex::new(MockOAuthMcpState {
+        resource_override: Some("https://mcp.mock.test/mcp".to_string()),
+        ..Default::default()
+    })));
+    let boundary_res =
+        discover_oauth_metadata(transport_boundary.as_ref(), &mcp_evil_url, None).await;
+    assert!(
+        boundary_res.is_err(),
+        "sibling path /mcp-evil must not match claimed resource /mcp"
+    );
+}
+
+#[tokio::test]
+async fn corrupt_credential_store_fails_closed_without_wiping_file() {
+    let dir =
+        std::env::temp_dir().join(format!("harness_mcp_corrupt_store_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        panic!("mkdir: {e}");
+    }
+    let path = dir.join("mcp-auth.json");
+    let corrupt_bytes = "{ broken json";
+    if let Err(e) = std::fs::write(&path, corrupt_bytes) {
+        panic!("write corrupt store: {e}");
+    }
+
+    let store = CredentialStore::with_path(path.clone());
+    assert!(store.get("srv", "https://a.test/mcp").await.is_none());
+
+    let save_res = store
+        .save(
+            "srv2",
+            "https://b.test/mcp",
+            StoredCredentials {
+                client_id: "cid".to_string(),
+                client_secret: None,
+                access_token: "tok".to_string(),
+                refresh_token: None,
+                expires_at: None,
+                scope: None,
+                token_endpoint: None,
+                resource_metadata_url: None,
+            },
+        )
+        .await;
+    assert!(save_res.is_err(), "save must fail closed on corrupt store");
+    assert_eq!(
+        std::fs::read_to_string(&path).ok().as_deref(),
+        Some(corrupt_bytes),
+        "corrupt store file must not be wiped on failed save"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn oauth_paste_typo_warns_and_allows_subsequent_valid_paste() {
+    let dir = std::env::temp_dir().join(format!("harness_mcp_paste_retry_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = CredentialStore::with_path(dir.join("mcp-auth.json"));
+    let trust_store = TrustStore::with_path(dir.join("mcp-trust.json"));
+
+    let mock_state = Arc::new(Mutex::new(MockOAuthMcpState::default()));
+    let transport = MockOAuthMcpTransport::new(Arc::clone(&mock_state));
+    let cfg = McpServerConfig {
+        name: "remote".to_string(),
+        source: crate::ConfigSource::Global,
+        spec: McpServerSpec::Http {
+            url: format!("{}/mcp", transport.base_url),
+            headers: BTreeMap::new(),
+            auth: HttpAuth::OAuth,
+            oauth: OAuthClientOverrides::default(),
+        },
+        timeout_secs: 10,
+        requires_approval: false,
+        read_only: false,
+        workdir: None,
+    };
+    let srv = McpServer::start_with_http(cfg, store, trust_store, transport.clone()).await;
+    let manager = McpManager::from_started_servers(vec![srv]).await;
+
+    let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
+    let (paste_tx, paste_rx) = mpsc::unbounded_channel::<String>();
+    let state_for_auth = Arc::clone(&mock_state);
+    tokio::spawn(async move {
+        while let Some(msg) = progress_rx.recv().await {
+            if let Some(auth_url) = extract_auth_url_from_progress(&msg) {
+                let qp: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+                let cid = qp.get("client_id").cloned().unwrap_or_default();
+                let redir = qp.get("redirect_uri").cloned().unwrap_or_default();
+                let challenge = qp.get("code_challenge").cloned().unwrap_or_default();
+                let oauth_state = qp.get("state").cloned().unwrap_or_default();
+
+                if let Ok(mut g) = state_for_auth.lock() {
+                    g.pending_codes.insert(
+                        "code_after_typo".to_string(),
+                        (cid, redir.clone(), challenge),
+                    );
+                }
+                // First paste has a typo / wrong state — must NOT abort login!
+                let _ = paste_tx.send("http://127.0.0.1:1/callback?code=x&state=wrong".to_string());
+                // Second paste is valid — login must succeed!
+                let _ = paste_tx.send(format!("{redir}?code=code_after_typo&state={oauth_state}"));
+                break;
+            }
+        }
+    });
+
+    let login_res = manager
+        .login_server(
+            "remote",
+            false,
+            Duration::from_secs(10),
+            Some(progress_tx),
+            Some(paste_rx),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(login_res, Ok(1)),
+        "login must survive a paste typo and accept the valid redirect: {login_res:?}"
+    );
+
+    manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

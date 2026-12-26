@@ -342,45 +342,70 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
     let stdout_pipe = child.stdout.take().context("child stdout was not piped")?;
     let stderr_pipe = child.stderr.take().context("child stderr was not piped")?;
 
-    let stdout_task = tokio::spawn(read_bounded_output(
+    struct AbortHandleOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+    impl<T> AbortHandleOnDrop<T> {
+        async fn join_with_timeout(mut self, timeout: Duration) -> Option<T> {
+            let mut handle = self.0.take()?;
+            match tokio::time::timeout(timeout, &mut handle).await {
+                Ok(Ok(val)) => Some(val),
+                Ok(Err(_)) => None,
+                Err(_) => {
+                    handle.abort();
+                    None
+                }
+            }
+        }
+    }
+    impl<T> Drop for AbortHandleOnDrop<T> {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+            }
+        }
+    }
+
+    let stdout_task = AbortHandleOnDrop(Some(tokio::spawn(read_bounded_output(
         stdout_pipe,
         max_output_bytes,
         chunk_tx.clone(),
         format!("{program}-stdout"),
-    ));
-    let stderr_task = tokio::spawn(read_bounded_output(
+    ))));
+    let stderr_task = AbortHandleOnDrop(Some(tokio::spawn(read_bounded_output(
         stderr_pipe,
         max_output_bytes,
         chunk_tx,
         format!("{program}-stderr"),
-    ));
+    ))));
 
     let wait_result =
         tokio::time::timeout(Duration::from_secs(clamped_timeout), child.wait()).await;
 
-    if let Some(guard) = pg_guard.as_mut() {
-        guard.disarm();
-    }
     let (exit_code, timed_out) = match wait_result {
         Ok(status_res) => {
+            if let Some(guard) = pg_guard.as_mut() {
+                guard.disarm();
+            }
             let status = status_res.context("Failed waiting on child process")?;
             (status.code(), false)
         }
         Err(_) => {
+            // Keep `pg_guard` armed until `kill_process_group` finishes so a
+            // mid-teardown cancellation still kills the entire process group.
             kill_process_group(&mut child).await;
+            if let Some(guard) = pg_guard.as_mut() {
+                guard.disarm();
+            }
             (None, true)
         }
     };
 
-    let stdout = tokio::time::timeout(Duration::from_millis(250), stdout_task)
+    let stdout = stdout_task
+        .join_with_timeout(Duration::from_millis(250))
         .await
-        .ok()
-        .and_then(|r| r.ok())
         .unwrap_or_default();
-    let stderr = tokio::time::timeout(Duration::from_millis(250), stderr_task)
+    let stderr = stderr_task
+        .join_with_timeout(Duration::from_millis(250))
         .await
-        .ok()
-        .and_then(|r| r.ok())
         .unwrap_or_default();
 
     Ok(ToolOutput {

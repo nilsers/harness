@@ -25,8 +25,13 @@ pub(crate) struct PendingRequest {
     pub(crate) tx: std::sync::Mutex<Option<oneshot::Sender<std::result::Result<Value, RpcError>>>>,
 }
 
-pub(crate) type PendingMap =
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<u64, PendingRequest>>>;
+#[derive(Default)]
+pub(crate) struct PendingState {
+    pub(crate) closed: bool,
+    pub(crate) entries: std::collections::HashMap<u64, PendingRequest>,
+}
+
+pub(crate) type PendingMap = std::sync::Arc<std::sync::Mutex<PendingState>>;
 
 pub(crate) type ProgressTokens =
     std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
@@ -34,6 +39,7 @@ pub(crate) type ProgressTokens =
 pub(crate) struct ServerSession {
     pub(crate) pending: PendingMap,
     pub(crate) tools_list_changed: Arc<AtomicBool>,
+    pub(crate) reader_dead: Arc<AtomicBool>,
 }
 pub(crate) type StderrTail = std::sync::Arc<std::sync::Mutex<VecDeque<String>>>;
 
@@ -47,6 +53,8 @@ pub(crate) struct StdioConnection {
     pub(crate) reaper: tokio::task::JoinHandle<()>,
     pub(crate) pending: PendingMap,
     pub(crate) progress_tokens: ProgressTokens,
+    pub(crate) reader_dead: Arc<AtomicBool>,
+    pub(crate) poisoned: bool,
     pub(crate) next_id: u64,
 }
 pub(crate) async fn stderr_loop(name: String, stderr: ChildStderr, tail: StderrTail) {
@@ -102,6 +110,7 @@ pub(crate) async fn read_loop(
     let ServerSession {
         pending,
         tools_list_changed,
+        reader_dead,
     } = &session;
     let mut lines = BufReader::new(stdout).lines();
     let mut disconnect_reason = "connection closed by server".to_string();
@@ -113,20 +122,35 @@ pub(crate) async fn read_loop(
                 }
                 match serde_json::from_str::<Value>(&line) {
                     Ok(msg) => {
-                        let Some(id) = msg.get("id").and_then(Value::as_u64) else {
-                            match msg.get("method").and_then(Value::as_str) {
-                                Some("notifications/progress") => {
-                                    log_progress_notification(&name, &msg, &progress_tokens);
+                        if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                            // Messages with `"method"` are notifications or server-initiated requests,
+                            // never client-request responses; never match them against `pending`.
+                            if msg.get("id").is_none() {
+                                match method {
+                                    "notifications/progress" => {
+                                        log_progress_notification(&name, &msg, &progress_tokens);
+                                    }
+                                    "notifications/tools/list_changed" => {
+                                        tools_list_changed.store(true, Ordering::Relaxed);
+                                    }
+                                    _ => {}
                                 }
-                                Some("notifications/tools/list_changed") => {
-                                    tools_list_changed.store(true, Ordering::Relaxed);
-                                }
-                                _ => {}
+                            } else {
+                                debug_log::log(
+                                    "mcp.protocol",
+                                    &format!("server={name} ignored unsupported server request '{method}'"),
+                                );
                             }
                             continue;
+                        }
+                        let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+                            continue;
                         };
-                        let Ok(guard) = pending.lock() else { continue };
-                        if let Some(entry) = guard.get(&id) {
+                        let entry_opt = pending
+                            .lock()
+                            .ok()
+                            .and_then(|mut guard| guard.entries.remove(&id));
+                        if let Some(entry) = entry_opt {
                             let result = parse_jsonrpc_envelope(&msg);
                             if let Ok(mut slot) = entry.tx.lock() {
                                 if let Some(tx) = slot.take() {
@@ -152,18 +176,19 @@ pub(crate) async fn read_loop(
         }
     }
 
-    let was_alive = alive.swap(false, Ordering::AcqRel);
-    if was_alive {
-        let detailed = format_error_with_stderr(&disconnect_reason, &stderr_tail);
-        if let Ok(mut h) = health.lock() {
-            if matches!(*h, ServerHealth::Up) {
-                *h = ServerHealth::Down(detailed);
-            }
+    reader_dead.store(true, Ordering::Release);
+    {
+        let mut h = health.lock().unwrap_or_else(|e| e.into_inner());
+        let was_alive = alive.swap(false, Ordering::AcqRel);
+        if was_alive && matches!(*h, ServerHealth::Up) {
+            let detailed = format_error_with_stderr(&disconnect_reason, &stderr_tail);
+            *h = ServerHealth::Down(detailed);
         }
     }
 
-    if let Ok(guard) = pending.lock() {
-        for entry in guard.values() {
+    if let Ok(mut guard) = pending.lock() {
+        guard.closed = true;
+        for (_, entry) in guard.entries.drain() {
             if let Ok(mut slot) = entry.tx.lock() {
                 if let Some(tx) = slot.take() {
                     let _ = tx.send(Err(RpcError::Transport(anyhow!(
@@ -244,12 +269,14 @@ pub(crate) fn parse_jsonrpc_envelope(msg: &Value) -> std::result::Result<Value, 
     }
 }
 pub(crate) async fn abort_stdio_connection(mut conn: StdioConnection) {
+    conn.reader_dead.store(true, Ordering::Release);
     conn.reader_done.abort();
     conn.stderr_done.abort();
     conn.reaper.abort();
     let _ = conn.stdin.shutdown().await;
     if let Ok(mut guard) = conn.pending.lock() {
-        for (_, pending) in guard.drain() {
+        guard.closed = true;
+        for (_, pending) in guard.entries.drain() {
             if let Ok(mut slot) = pending.tx.lock() {
                 if let Some(tx) = slot.take() {
                     let _ = tx.send(Err(RpcError::Transport(anyhow!("MCP server killed"))));
@@ -257,85 +284,108 @@ pub(crate) async fn abort_stdio_connection(mut conn: StdioConnection) {
             }
         }
     }
+    if let Ok(mut tokens) = conn.progress_tokens.lock() {
+        tokens.clear();
+    }
 }
+
+struct StdioRequestGuard {
+    id: u64,
+    pending: PendingMap,
+    progress_token: Option<String>,
+    progress_tokens: ProgressTokens,
+}
+
+impl Drop for StdioRequestGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.pending.lock() {
+            guard.entries.remove(&self.id);
+        }
+        if let Some(token) = self.progress_token.take() {
+            if let Ok(mut tokens) = self.progress_tokens.lock() {
+                tokens.remove(&token);
+            }
+        }
+    }
+}
+
 pub(crate) async fn stdio_send_request(
     conn: &mut StdioConnection,
     method: &str,
     mut params: Value,
     timeout: Duration,
 ) -> std::result::Result<Value, RpcError> {
+    if conn.poisoned {
+        return Err(RpcError::Transport(anyhow!(
+            "MCP stdio connection framing is poisoned after a prior write failure or cancellation"
+        )));
+    }
+    let id = conn.next_id;
+    conn.next_id += 1;
     let progress_token = if conn.modern {
         let version = conn
             .protocol_version
             .as_deref()
             .unwrap_or(crate::client::metadata::MODERN_PROTOCOL_VERSION);
-        let token = format!("harness-{}", conn.next_id);
-        if let Ok(mut guard) = conn.progress_tokens.lock() {
-            guard.insert(token.clone());
-        }
+        let token = format!("harness-{id}");
         params = modern_params_for(version, params, Some(token.clone()));
         Some(token)
     } else {
         None
     };
-    let id = conn.next_id;
-    conn.next_id += 1;
+
+    let payload = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let mut frame = serde_json::to_string(&payload).map_err(|e| RpcError::Transport(e.into()))?;
+    frame.push('\n');
+
     let (tx, rx) = oneshot::channel();
-    if let Ok(mut guard) = conn.pending.lock() {
-        guard.insert(
+    {
+        let mut guard = conn.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.closed {
+            return Err(RpcError::Transport(anyhow!(
+                "MCP server closed the connection"
+            )));
+        }
+        guard.entries.insert(
             id,
             PendingRequest {
                 tx: std::sync::Mutex::new(Some(tx)),
             },
         );
     }
-
-    let payload = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-    let line = serde_json::to_string(&payload).map_err(|e| RpcError::Transport(e.into()))?;
-    if let Err(err) = conn.stdin.write_all(line.as_bytes()).await {
-        if let Ok(mut guard) = conn.pending.lock() {
-            guard.remove(&id);
+    if let Some(ref token) = progress_token {
+        if let Ok(mut guard) = conn.progress_tokens.lock() {
+            guard.insert(token.clone());
         }
+    }
+    let _cleanup_guard = StdioRequestGuard {
+        id,
+        pending: Arc::clone(&conn.pending),
+        progress_token,
+        progress_tokens: Arc::clone(&conn.progress_tokens),
+    };
+
+    // Mark poisoned across the single NDJSON write_all so cancellation or partial
+    // write can never corrupt a subsequent request on the same pipe.
+    conn.poisoned = true;
+    if let Err(err) = conn.stdin.write_all(frame.as_bytes()).await {
         return Err(RpcError::Transport(
             anyhow!(err).context("failed to write MCP request"),
         ));
     }
-    if let Err(err) = conn.stdin.write_all(b"\n").await {
-        if let Ok(mut guard) = conn.pending.lock() {
-            guard.remove(&id);
-        }
-        return Err(RpcError::Transport(
-            anyhow!(err).context("failed to write MCP newline"),
-        ));
-    }
     let _ = conn.stdin.flush().await;
+    conn.poisoned = false;
 
-    let result = match tokio::time::timeout(timeout, rx).await {
+    match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(res)) => res,
-        Ok(Err(_)) => {
-            if let Ok(mut guard) = conn.pending.lock() {
-                guard.remove(&id);
-            }
-            Err(RpcError::Transport(anyhow!(
-                "MCP server closed the connection"
-            )))
-        }
-        Err(_) => {
-            if let Ok(mut guard) = conn.pending.lock() {
-                guard.remove(&id);
-            }
-            Err(RpcError::Transport(anyhow!(
-                "MCP request '{method}' timed out after {}s",
-                timeout.as_secs()
-            )))
-        }
-    };
-    if let Some(token) = progress_token {
-        if let Ok(mut guard) = conn.progress_tokens.lock() {
-            guard.remove(&token);
-        }
+        Ok(Err(_)) => Err(RpcError::Transport(anyhow!(
+            "MCP server closed the connection"
+        ))),
+        Err(_) => Err(RpcError::Transport(anyhow!(
+            "MCP request '{method}' timed out after {}s",
+            timeout.as_secs()
+        ))),
     }
-    result
 }
 
 pub(crate) async fn stdio_send_notification(
@@ -343,11 +393,17 @@ pub(crate) async fn stdio_send_notification(
     method: &str,
     params: Value,
 ) {
+    if conn.poisoned {
+        return;
+    }
     let payload = json!({"jsonrpc": "2.0", "method": method, "params": params});
-    if let Ok(line) = serde_json::to_string(&payload) {
-        let _ = conn.stdin.write_all(line.as_bytes()).await;
-        let _ = conn.stdin.write_all(b"\n").await;
-        let _ = conn.stdin.flush().await;
+    if let Ok(mut frame) = serde_json::to_string(&payload) {
+        frame.push('\n');
+        conn.poisoned = true;
+        if conn.stdin.write_all(frame.as_bytes()).await.is_ok() {
+            let _ = conn.stdin.flush().await;
+            conn.poisoned = false;
+        }
     }
 }
 

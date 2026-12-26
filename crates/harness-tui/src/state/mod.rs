@@ -118,8 +118,9 @@ pub struct PendingElicitation {
 
 #[derive(Debug)]
 pub struct PendingMcpAuth {
+    pub attempt_id: u64,
     pub server_name: String,
-    pub paste_tx: Option<oneshot::Sender<String>>,
+    pub paste_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     pub cancel_tx: Option<oneshot::Sender<()>>,
 }
 

@@ -137,7 +137,7 @@ async fn run_component_inner(
             extra_path_dirs: registry.extra_path_dirs().to_vec(),
             chunk_tx: None,
             jobs_dir: None,
-            kill_process_group_on_drop: false,
+            kill_process_group_on_drop: true,
         };
         let tool_out = execute_bash_with_options(&full_cmd, workdir, opts).await?;
 

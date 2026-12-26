@@ -119,7 +119,7 @@ pub(in crate::ui) fn render_elicitation_modal(
             Line::from(vec![
                 Span::styled(" [Enter] submit JSON ", badge_style(palette.green)),
                 Span::raw(sep),
-                Span::styled(" [n/Esc] decline ", badge_style(palette.red)),
+                Span::styled(" [Esc] decline ", badge_style(palette.red)),
             ]),
         ],
         ElicitKind::Deprecated => vec![

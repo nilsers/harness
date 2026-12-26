@@ -15,7 +15,6 @@ pub async fn run_mcp_subcommand(
     use harness_agent::mcp::McpManager;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, BufReader};
-    use tokio::sync::oneshot;
 
     let default_list = McpCommands::List {
         server: None,
@@ -131,7 +130,7 @@ pub async fn run_mcp_subcommand(
                 }
             });
 
-            let (paste_tx, paste_rx) = oneshot::channel::<String>();
+            let (paste_tx, paste_rx) = mpsc::unbounded_channel::<String>();
             let stdin_task = tokio::spawn(async move {
                 let mut lines = BufReader::new(tokio::io::stdin()).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -139,8 +138,9 @@ pub async fn run_mcp_subcommand(
                     if trimmed.is_empty() {
                         continue;
                     }
-                    let _ = paste_tx.send(trimmed.to_string());
-                    break;
+                    if paste_tx.send(trimmed.to_string()).is_err() {
+                        break;
+                    }
                 }
             });
 

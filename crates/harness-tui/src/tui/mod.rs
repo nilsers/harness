@@ -239,13 +239,22 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
         &opts.workdir,
     );
 
+    let mut should_relaunch = false;
     loop {
-        if app.upgrade_pending && active_task.is_none() {
+        if can_relaunch_for_upgrade(&app, &active_task) {
+            if let Some(pending) = app.pending_snapshot_finish.take() {
+                let _ = pending.await;
+            }
+            if app.session_dirty {
+                let snapshot = agent.snapshot();
+                app.persist_session(snapshot.log);
+            }
             app.push_transcript(TranscriptItem::System(
                 "Relaunching with updated binary…".to_string(),
             ));
             let palette = crate::theme::palette_for(app.theme);
             let _ = ui::draw(&mut guard.terminal, &mut app, &palette);
+            should_relaunch = true;
             break;
         }
 
@@ -267,6 +276,13 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
         }
 
         if app.should_quit {
+            if let Some(pending) = app.pending_snapshot_finish.take() {
+                let _ = pending.await;
+            }
+            if active_task.is_none() && app.session_dirty {
+                let snapshot = agent.snapshot();
+                app.persist_session(snapshot.log);
+            }
             if let Some(task) = active_task.take() {
                 task.abort();
             }
@@ -289,9 +305,18 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
             Some(maybe_ev) = term_events.next() => {
                 match maybe_ev {
                     Ok(Event::Key(key)) => {
+                        let was_busy = active_task.is_some();
                         handle_key_event(
                             &mut app,
                             key,
+                            &agent,
+                            &event_tx,
+                            &mut active_task,
+                        )
+                        .await;
+                        drain_queued_after_key(
+                            was_busy,
+                            &mut app,
                             &agent,
                             &event_tx,
                             &mut active_task,
@@ -305,44 +330,7 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                         }
                     }
                     Ok(Event::Paste(text)) => {
-                        let single = text.replace(['\r', '\n'], " ");
-                        if let Some(ref mut sel) = app.model_selection {
-                            if sel.filter.active {
-                                sel.filter.text.push_str(&single);
-                                sel.clamp_selection();
-                                needs_redraw = true;
-                            }
-                        } else if let Some(ref mut sel) = app.session_selection {
-                            if sel.filter.active {
-                                sel.filter.text.push_str(&single);
-                                sel.clamp_selection();
-                                needs_redraw = true;
-                            }
-                        } else if let Some(ref mut sel) = app.session_sidebar {
-                            if sel.filter.active {
-                                sel.filter.text.push_str(&single);
-                                sel.clamp_selection();
-                                needs_redraw = true;
-                            }
-                        } else if let Some(ref mut sel) = app.skill_selection {
-                            if sel.filter.active {
-                                sel.filter.text.push_str(&single);
-                                sel.clamp_selection();
-                                needs_redraw = true;
-                            }
-                        } else if let Some(ref mut sel) = app.mcp_selection {
-                            if sel.filter.active {
-                                sel.filter.text.push_str(&single);
-                                sel.clamp_selection();
-                                needs_redraw = true;
-                            }
-                        } else if !app.has_blocking_modal() {
-                            if app.search.active {
-                                app.search.query.push_str(&single);
-                                app.search.current_match = 0;
-                            } else if !try_attach_dropped_image_paste(&mut app, &text) {
-                                app.insert_str(&text);
-                            }
+                        if handle_paste_event(&mut app, &text) {
                             needs_redraw = true;
                         }
                     }
@@ -371,6 +359,7 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
             Some(ev) = event_rx.recv() => {
                 let mut turn_finished = match ev {
                     harness_agent::agent::AgentEvent::UserShellDone {
+                        task_gen,
                         command,
                         output,
                         success,
@@ -378,10 +367,13 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                     } => {
                         events::handle_user_shell_done(
                             &mut app,
-                            command,
-                            output,
-                            success,
-                            duration_ms,
+                            events::UserShellResult {
+                                task_gen,
+                                command,
+                                output,
+                                success,
+                                duration_ms,
+                            },
                             &agent,
                             &mut active_task,
                         )
@@ -392,6 +384,7 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                 for _ in 0..256 {
                     match event_rx.try_recv() {
                         Ok(harness_agent::agent::AgentEvent::UserShellDone {
+                            task_gen,
                             command,
                             output,
                             success,
@@ -399,10 +392,13 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                         }) => {
                             if events::handle_user_shell_done(
                                 &mut app,
-                                command,
-                                output,
-                                success,
-                                duration_ms,
+                                events::UserShellResult {
+                                    task_gen,
+                                    command,
+                                    output,
+                                    success,
+                                    duration_ms,
+                                },
                                 &agent,
                                 &mut active_task,
                             )
@@ -420,6 +416,9 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                     }
                 }
                 if turn_finished {
+                    if let Some(pending) = app.pending_snapshot_finish.take() {
+                        let _ = pending.await;
+                    }
                     let snapshot = agent.snapshot();
                     app.session_cost = snapshot.session_cost;
                     app.persist_session(snapshot.log);
@@ -433,7 +432,8 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                                 &agent,
                                 &event_tx,
                                 &mut active_task,
-                            );
+                            )
+                            .await;
                         }
                     }
                 }
@@ -462,14 +462,22 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                 }
             } => {
                 app.title_rx = None;
-                if let Ok((sid, title)) = maybe_title {
-                    if app.session.id == sid
-                        && app.session.title_source != harness_agent::session::TitleSource::Manual
-                    {
-                        app.session.title = title;
-                        app.session.title_source = harness_agent::session::TitleSource::Generated;
-                        app.refresh_recent_sessions();
-                        needs_redraw = true;
+                if let Ok((sid, raw)) = maybe_title {
+                    if app.session.id == sid {
+                        if let Some(title) = app.session.set_generated_title(&raw) {
+                            harness_agent::debug_log::log(
+                                "session.title",
+                                &format!("generated title '{title}' for session {sid}"),
+                            );
+                            app.session_dirty = true;
+                            if active_task.is_none() {
+                                let snapshot = agent.snapshot();
+                                app.persist_session(snapshot.log);
+                            } else {
+                                app.refresh_recent_sessions();
+                            }
+                            needs_redraw = true;
+                        }
                     }
                 }
             }
@@ -559,7 +567,6 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
         }
     }
 
-    let should_relaunch = app.upgrade_pending;
     let (resume_session_id, resume_has_conversation) = (
         app.session.id.clone(),
         app.history.iter().any(|h| !h.trim().is_empty()),
@@ -573,12 +580,126 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
     drop(guard);
 
     if should_relaunch {
+        if let Some(ref mcp) = app.mcp {
+            mcp.shutdown().await;
+        }
         crate::upgrade::self_relaunch()?;
     } else {
         print_resume_hint(&resume_session_id, resume_has_conversation);
     }
 
     Ok(0)
+}
+
+pub(crate) fn can_relaunch_for_upgrade(app: &UiState, active_task: &Option<ActiveTask>) -> bool {
+    app.upgrade_pending
+        && active_task.is_none()
+        && app.queued_messages.is_empty()
+        && !app.has_blocking_modal()
+        && app.title_rx.is_none()
+}
+
+pub(crate) async fn drain_queued_after_key(
+    was_busy: bool,
+    app: &mut UiState,
+    agent: &AgentHandle,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    active_task: &mut Option<ActiveTask>,
+) -> bool {
+    if was_busy
+        && active_task.is_none()
+        && matches!(app.status, AgentStatus::Idle)
+        && !app.has_blocking_modal()
+    {
+        if let Some(next_prompt) = app.queued_messages.pop_front() {
+            dispatch_user_prompt(
+                app,
+                next_prompt.text,
+                next_prompt.images,
+                agent,
+                event_tx,
+                active_task,
+            )
+            .await;
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn handle_paste_event(app: &mut UiState, text: &str) -> bool {
+    let single = text.replace(['\r', '\n'], " ");
+    // Respect exact modal priority order so paste never leaks behind a higher-priority overlay.
+    if app.pending_approval.is_some() {
+        return false;
+    }
+    if let Some(ref elicit) = app.pending_elicitation {
+        if elicit.request.kind == harness_agent::mcp::types::ElicitKind::Form {
+            app.insert_str(text);
+            return true;
+        }
+        return false;
+    }
+    if app.show_help_modal
+        || app.show_system_prompt_modal
+        || app.upgrade_selection.is_some()
+        || app.effort_selection.is_some()
+    {
+        return false;
+    }
+    if let Some(ref mut sel) = app.model_selection {
+        if sel.filter.active {
+            sel.filter.text.push_str(&single);
+            sel.clamp_selection();
+            true
+        } else {
+            false
+        }
+    } else if let Some(ref mut sel) = app.session_selection {
+        if sel.filter.active {
+            sel.filter.text.push_str(&single);
+            sel.clamp_selection();
+            true
+        } else {
+            false
+        }
+    } else if let Some(ref mut sel) = app.session_sidebar {
+        if sel.filter.active {
+            sel.filter.text.push_str(&single);
+            sel.clamp_selection();
+            true
+        } else {
+            false
+        }
+    } else if let Some(ref mut sel) = app.skill_selection {
+        if sel.filter.active {
+            sel.filter.text.push_str(&single);
+            sel.clamp_selection();
+            true
+        } else {
+            false
+        }
+    } else if let Some(ref mut sel) = app.mcp_selection {
+        if sel.filter.active {
+            sel.filter.text.push_str(&single);
+            sel.clamp_selection();
+            true
+        } else {
+            false
+        }
+    } else if !app.has_blocking_modal() {
+        if app.search.active {
+            app.search.query.push_str(&single);
+            app.search.current_match = 0;
+        } else if app.rename_mode.is_some() {
+            app.insert_str(&single);
+        } else if !try_attach_dropped_image_paste(app, text) {
+            app.insert_str(text);
+        }
+        true
+    } else {
+        false
+    }
 }
 
 fn print_resume_hint(session_id: &str, has_conversation: bool) {

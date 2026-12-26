@@ -33,14 +33,14 @@ pub(super) async fn handle_rename_keys(
                     match store.rename(&session_id, &new_title) {
                         Ok(()) => {
                             if app.session.id == session_id {
-                                app.session.title = new_title.clone();
+                                app.session.set_manual_title(new_title.clone());
+                                app.session_dirty = true;
                             }
                             if active_task.is_none() {
                                 let snapshot = agent.snapshot();
                                 app.persist_session(snapshot.log);
-                            } else {
-                                app.refresh_recent_sessions();
                             }
+                            app.refresh_recent_sessions();
                             app.show_toast(
                                 format!("Renamed session to \"{new_title}\""),
                                 ToastLevel::Success,

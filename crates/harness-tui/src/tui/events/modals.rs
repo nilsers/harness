@@ -6,14 +6,38 @@ use harness_agent::agent::ApprovalDecision;
 use harness_agent::mcp::types::{ElicitKind, ElicitReply};
 use harness_agent::session::TranscriptItem;
 
+use super::{reduce_cursor_edit, reduce_plain_edit};
 use crate::state::{AgentStatus, ScrollState, ToastLevel, UiState};
+
+fn advance_approval_modal(app: &mut UiState) {
+    app.approval_scroll = 0;
+    if let Some(next) = app.approval_queue.pop_front() {
+        app.pending_approval = Some(next);
+        app.set_status(AgentStatus::AwaitingApproval);
+    } else if app.pending_elicitation.is_some() {
+        app.set_status(AgentStatus::AwaitingApproval);
+    } else {
+        app.set_status(AgentStatus::Idle);
+    }
+}
+
+fn advance_elicitation_modal(app: &mut UiState) {
+    app.approval_scroll = 0;
+    if let Some(next) = app.elicitation_queue.pop_front() {
+        app.pending_elicitation = Some(next);
+        app.set_status(AgentStatus::AwaitingApproval);
+    } else if app.pending_approval.is_some() {
+        app.set_status(AgentStatus::AwaitingApproval);
+    } else {
+        app.set_status(AgentStatus::Idle);
+    }
+}
 
 pub(super) fn handle_approval_key(app: &mut UiState, key: KeyEvent) {
     if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
         if let Some(approval) = app.pending_approval.take() {
-            app.approval_scroll = 0;
             let _ = approval.reply.send(ApprovalDecision::Decline);
-            app.set_status(AgentStatus::Idle);
+            advance_approval_modal(app);
         }
         return;
     }
@@ -54,28 +78,41 @@ pub(super) fn handle_approval_key(app: &mut UiState, key: KeyEvent) {
         _ => return,
     };
     if let Some(approval) = app.pending_approval.take() {
-        app.approval_scroll = 0;
+        if matches!(decision, ApprovalDecision::ApproveAll) {
+            app.pending_approve_all_epoch = Some(app.mode_epoch);
+        }
         let _ = approval.reply.send(decision);
-        app.set_status(AgentStatus::Idle);
+        advance_approval_modal(app);
     }
 }
 pub(super) fn handle_elicitation_key(app: &mut UiState, key: KeyEvent) {
     if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c') {
         if let Some(elicitation) = app.pending_elicitation.take() {
-            app.approval_scroll = 0;
             let _ = elicitation
                 .reply
                 .send(ElicitReply::Decline("cancelled".into()));
-            app.set_status(AgentStatus::Idle);
+            advance_elicitation_modal(app);
         }
         return;
     }
+    let is_form = app
+        .pending_elicitation
+        .as_ref()
+        .is_some_and(|e| e.request.kind == ElicitKind::Form);
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Up => {
             app.approval_scroll = app.approval_scroll.saturating_sub(1);
             return;
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Down => {
+            app.approval_scroll = app.approval_scroll.saturating_add(1);
+            return;
+        }
+        KeyCode::Char('k') if !is_form => {
+            app.approval_scroll = app.approval_scroll.saturating_sub(1);
+            return;
+        }
+        KeyCode::Char('j') if !is_form => {
             app.approval_scroll = app.approval_scroll.saturating_add(1);
             return;
         }
@@ -89,12 +126,12 @@ pub(super) fn handle_elicitation_key(app: &mut UiState, key: KeyEvent) {
         }
         _ => {}
     }
-    let Some(elicitation) = app.pending_elicitation.as_ref() else {
+    let Some(kind) = app.pending_elicitation.as_ref().map(|e| e.request.kind) else {
         return;
     };
     let is_cancel =
         matches!(key.code, KeyCode::Char('n') | KeyCode::Char('N')) || key.code == KeyCode::Esc;
-    let reply = match elicitation.request.kind {
+    let reply = match kind {
         ElicitKind::Url
             if key.code == KeyCode::Enter
                 || matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) =>
@@ -108,7 +145,9 @@ pub(super) fn handle_elicitation_key(app: &mut UiState, key: KeyEvent) {
                 return;
             }
         }
-        ElicitKind::Form if is_cancel => ElicitReply::Decline("user declined".into()),
+        ElicitKind::Form if key.code == KeyCode::Esc => {
+            ElicitReply::Decline("user declined".into())
+        }
         ElicitKind::Form if key.code == KeyCode::Enter => {
             let input = app.input.trim();
             match serde_json::from_str::<serde_json::Value>(input) {
@@ -122,7 +161,24 @@ pub(super) fn handle_elicitation_key(app: &mut UiState, key: KeyEvent) {
                 }
             }
         }
-        ElicitKind::Form => return,
+        ElicitKind::Form => {
+            match key.code {
+                KeyCode::Backspace | KeyCode::Delete => {
+                    reduce_plain_edit(app, key);
+                }
+                KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => {
+                    reduce_cursor_edit(app, key);
+                }
+                KeyCode::Char(_)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    reduce_plain_edit(app, key);
+                }
+                _ => {}
+            }
+            return;
+        }
         ElicitKind::Deprecated if key.code == KeyCode::Enter || key.code == KeyCode::Esc => {
             ElicitReply::Decline("unsupported request type".into())
         }
@@ -131,9 +187,8 @@ pub(super) fn handle_elicitation_key(app: &mut UiState, key: KeyEvent) {
     if let Some(elicitation) = app.pending_elicitation.take() {
         app.input.clear();
         app.cursor = 0;
-        app.approval_scroll = 0;
         let _ = elicitation.reply.send(reply);
-        app.set_status(AgentStatus::Idle);
+        advance_elicitation_modal(app);
     }
 }
 

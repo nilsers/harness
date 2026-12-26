@@ -325,18 +325,48 @@ pub fn render(
         render_toast_stack(frame, transcript_rect, app, palette);
     }
 
-    if let Some(ref sel) = app.effort_selection {
-        render_effort_selection(frame, area, sel, palette);
+    // Render overlays in exact ascending key-dispatch priority order (lowest
+    // first, highest last) so the visually topmost modal always receives keys:
+    // mcp < skill < sidebar < session < model < effort < upgrade < system_prompt < help < elicitation < approval.
+    if let Some(ref sel) = app.mcp_selection {
+        render_mcp_selection(frame, area, sel, palette);
+    }
+    if let Some(ref sel) = app.skill_selection {
+        render_skill_selection(frame, area, sel, palette, app.icon_mode);
+    }
+    if sidebar_as_modal && app.session_selection.is_none() {
+        if let Some(ref sel) = app.session_sidebar {
+            render_session_selection(frame, area, sel, palette);
+        }
+    }
+    if let Some(ref sel) = app.session_selection {
+        render_session_selection(frame, area, sel, palette);
     }
     if let Some(ref sel) = app.model_selection {
         render_model_selection(frame, area, sel, palette);
     }
-    if let Some(ref sel) = app.session_selection {
-        render_session_selection(frame, area, sel, palette);
-    } else if sidebar_as_modal {
-        if let Some(ref sel) = app.session_sidebar {
-            render_session_selection(frame, area, sel, palette);
-        }
+    if let Some(ref sel) = app.effort_selection {
+        render_effort_selection(frame, area, sel, palette);
+    }
+    if let Some(ref sel) = app.upgrade_selection {
+        render_upgrade_selection(frame, area, sel, palette);
+    }
+    if app.show_system_prompt_modal {
+        render_system_prompt_modal(frame, area, app, palette);
+    }
+    if app.show_help_modal {
+        render_help_overlay(frame, area, app, palette);
+    }
+    if let Some(ref elicitation) = app.pending_elicitation {
+        render_elicitation_modal(
+            frame,
+            area,
+            &elicitation.server,
+            &elicitation.tool,
+            &elicitation.request,
+            app.approval_scroll,
+            palette,
+        );
     }
     if let Some(ref approval) = app.pending_approval {
         render_approval_modal(
@@ -350,32 +380,6 @@ pub fn render(
             app.approval_scroll,
             palette,
         );
-    }
-    if let Some(ref elicitation) = app.pending_elicitation {
-        render_elicitation_modal(
-            frame,
-            area,
-            &elicitation.server,
-            &elicitation.tool,
-            &elicitation.request,
-            app.approval_scroll,
-            palette,
-        );
-    }
-    if app.show_system_prompt_modal {
-        render_system_prompt_modal(frame, area, app, palette);
-    }
-    if let Some(ref sel) = app.upgrade_selection {
-        render_upgrade_selection(frame, area, sel, palette);
-    }
-    if let Some(ref sel) = app.skill_selection {
-        render_skill_selection(frame, area, sel, palette, app.icon_mode);
-    }
-    if let Some(ref sel) = app.mcp_selection {
-        render_mcp_selection(frame, area, sel, palette);
-    }
-    if app.show_help_modal {
-        render_help_overlay(frame, area, app, palette);
     }
     let transcript = layout.transcript.take();
     RenderOutput {

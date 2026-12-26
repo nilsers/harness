@@ -227,12 +227,15 @@ impl SseFrameParser {
 
 fn match_jsonrpc_id(data: &str, expected_id: u64) -> Option<Value> {
     let val: Value = serde_json::from_str(data.trim()).ok()?;
+    let is_matching_response = |item: &Value| {
+        item.get("method").is_none() && item.get("id").and_then(Value::as_u64) == Some(expected_id)
+    };
     match &val {
         Value::Array(items) => items
             .iter()
-            .find(|item| item.get("id").and_then(Value::as_u64) == Some(expected_id))
+            .find(|item| is_matching_response(item))
             .cloned(),
-        Value::Object(_) if val.get("id").and_then(Value::as_u64) == Some(expected_id) => Some(val),
+        Value::Object(_) if is_matching_response(&val) => Some(val),
         _ => None,
     }
 }

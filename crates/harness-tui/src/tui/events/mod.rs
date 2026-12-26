@@ -6,16 +6,28 @@ use harness_agent::image::{has_image_extension, resolve_image_path, ImageAttachm
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+static NEXT_TASK_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn next_task_gen() -> u64 {
+    NEXT_TASK_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) enum ActiveTask {
-    Turn { cancel: CancelToken },
-    Background { handle: JoinHandle<()> },
+    Turn {
+        cancel: CancelToken,
+        track_snapshot: bool,
+    },
+    Background {
+        handle: JoinHandle<()>,
+        task_gen: u64,
+    },
 }
 
 impl ActiveTask {
     pub(crate) fn abort(&self) {
         match self {
-            ActiveTask::Turn { cancel } => cancel.cancel(),
-            ActiveTask::Background { handle } => handle.abort(),
+            ActiveTask::Turn { cancel, .. } => cancel.cancel(),
+            ActiveTask::Background { handle, .. } => handle.abort(),
         }
     }
 }
@@ -47,13 +59,43 @@ use rename::handle_rename_keys;
 use mouse::classify_click;
 use vim::handle_vim_normal_key;
 
-pub(crate) use agent::{handle_agent_event, handle_user_shell_done, load_selected_session};
+pub(crate) use agent::{
+    handle_agent_event, handle_user_shell_done, load_selected_session, UserShellResult,
+};
 use modals::{
     handle_approval_key, handle_elicitation_key, handle_help_modal_key, handle_search_key,
     handle_system_prompt_modal_key,
 };
 
-pub(super) fn dispatch_user_prompt(
+pub(super) fn try_intercept_oauth_callback_paste(app: &mut UiState, input: &str) -> bool {
+    let Some(ref pending) = app.pending_mcp_auth else {
+        return false;
+    };
+    let trimmed = input.trim();
+    if !looks_like_oauth_callback_paste(trimmed) {
+        return false;
+    }
+    let name = pending.server_name.clone();
+    if let Some(ref tx) = pending.paste_tx {
+        if tx.send(trimmed.to_string()).is_ok() {
+            app.push_transcript(TranscriptItem::System(format!(
+                "Submitted pasted OAuth redirect URL for '{name}'…"
+            )));
+            app.scroll_to_bottom();
+            return true;
+        }
+    }
+    // Always swallow an OAuth callback URL while sign-in is pending so secret
+    // authorization codes never leak into queued_messages, history, or the LLM
+    // if the loopback listener already received a code and closed `paste_rx`.
+    app.push_transcript(TranscriptItem::System(format!(
+        "OAuth sign-in for '{name}' is already completing; ignored pasted redirect URL."
+    )));
+    app.scroll_to_bottom();
+    true
+}
+
+pub(super) async fn dispatch_user_prompt(
     app: &mut UiState,
     input: String,
     images: Vec<ImageAttachment>,
@@ -61,19 +103,8 @@ pub(super) fn dispatch_user_prompt(
     _event_tx: &mpsc::UnboundedSender<AgentEvent>,
     active_task: &mut Option<ActiveTask>,
 ) {
-    if let Some(ref mut pending) = app.pending_mcp_auth {
-        let trimmed = input.trim();
-        if looks_like_oauth_callback_paste(trimmed) {
-            if let Some(tx) = pending.paste_tx.take() {
-                let name = pending.server_name.clone();
-                let _ = tx.send(trimmed.to_string());
-                app.push_transcript(TranscriptItem::System(format!(
-                    "Submitted pasted OAuth redirect URL for '{name}'…"
-                )));
-                app.scroll_to_bottom();
-                return;
-            }
-        }
+    if try_intercept_oauth_callback_paste(app, &input) {
+        return;
     }
 
     app.history.push(input.clone());
@@ -91,6 +122,9 @@ pub(super) fn dispatch_user_prompt(
     let needs_title = app.session.title_source == harness_agent::session::TitleSource::None;
     app.session
         .set_title_from_prompt_or_images_if_default(&input, &images);
+    if let Some(prev) = app.pending_snapshot_finish.take() {
+        let _ = prev.await;
+    }
     if let Some(store) = app.snapshots.clone() {
         let label = if !input.trim().is_empty() {
             input
@@ -109,9 +143,10 @@ pub(super) fn dispatch_user_prompt(
         } else {
             "turn".to_string()
         };
-        tokio::task::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             store.checkpoint_turn(&label);
-        });
+        })
+        .await;
     }
     if needs_title {
         app.request_title_generation();
@@ -121,7 +156,10 @@ pub(super) fn dispatch_user_prompt(
     app.set_status(AgentStatus::Thinking);
 
     let cancel = agent.submit_turn(input, images);
-    *active_task = Some(ActiveTask::Turn { cancel });
+    *active_task = Some(ActiveTask::Turn {
+        cancel,
+        track_snapshot: true,
+    });
 }
 
 pub(crate) fn attach_image_from_path(
@@ -274,6 +312,7 @@ pub(super) async fn dispatch_user_shell(
         snap.jobs_dir,
     );
     let tx_clone = event_tx.clone();
+    let task_gen = next_task_gen();
     let handle = tokio::spawn(async move {
         let started = std::time::Instant::now();
         let result = harness_agent::tool::execute_bash_with_options(
@@ -305,13 +344,14 @@ pub(super) async fn dispatch_user_shell(
             ),
         };
         let _ = tx_clone.send(AgentEvent::UserShellDone {
+            task_gen,
             command,
             output,
             success,
             duration_ms: started.elapsed().as_millis() as u64,
         });
     });
-    *active_task = Some(ActiveTask::Background { handle });
+    *active_task = Some(ActiveTask::Background { handle, task_gen });
 }
 
 fn looks_like_oauth_callback_paste(trimmed: &str) -> bool {
@@ -484,8 +524,12 @@ pub(super) async fn handle_mouse_event(
 ) -> bool {
     match mouse.kind {
         MouseEventKind::ScrollUp => {
-            if app.show_help_modal {
+            if app.pending_approval.is_some() || app.pending_elicitation.is_some() {
+                app.approval_scroll = app.approval_scroll.saturating_sub(2);
+            } else if app.show_help_modal {
                 app.help_scroll = app.help_scroll.saturating_sub(2);
+            } else if app.show_system_prompt_modal {
+                app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(2);
             } else if let Some(ref mut sel) = app.model_selection {
                 if sel.selected_index > 0 {
                     sel.selected_index -= 1;
@@ -509,10 +553,6 @@ pub(super) async fn handle_mouse_event(
                         }
                     }
                 }
-            } else if app.show_system_prompt_modal {
-                app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(2);
-            } else if app.pending_approval.is_some() {
-                app.approval_scroll = app.approval_scroll.saturating_sub(2);
             } else if !app.has_blocking_modal() {
                 app.last_click_at = None;
                 app.scroll_up(1);
@@ -520,8 +560,12 @@ pub(super) async fn handle_mouse_event(
             true
         }
         MouseEventKind::ScrollDown => {
-            if app.show_help_modal {
+            if app.pending_approval.is_some() || app.pending_elicitation.is_some() {
+                app.approval_scroll = app.approval_scroll.saturating_add(2);
+            } else if app.show_help_modal {
                 app.help_scroll = app.help_scroll.saturating_add(2);
+            } else if app.show_system_prompt_modal {
+                app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(2);
             } else if let Some(ref mut sel) = app.model_selection {
                 let len = sel.filtered_models().len();
                 if sel.selected_index + 1 < len {
@@ -549,10 +593,6 @@ pub(super) async fn handle_mouse_event(
                         }
                     }
                 }
-            } else if app.show_system_prompt_modal {
-                app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(2);
-            } else if app.pending_approval.is_some() {
-                app.approval_scroll = app.approval_scroll.saturating_add(2);
             } else if !app.has_blocking_modal() {
                 app.last_click_at = None;
                 app.scroll_down(1);
@@ -661,34 +701,13 @@ pub(crate) fn maybe_generate_session_title(app: &mut UiState, agent: &AgentHandl
         .unwrap_or_else(|| app.session.title.clone());
     let prompt = build_session_title_prompt(&seed);
     let agent_clone = agent.clone();
-    let store = app.session_store.clone();
     let session_id = app.session.id.clone();
     let (title_tx, title_rx) = tokio::sync::oneshot::channel();
     app.title_rx = Some(title_rx);
     tokio::spawn(async move {
-        let raw = agent_clone.side_channel_completion(prompt).await;
-        let Some(raw) = raw else {
+        let Some(raw) = agent_clone.side_channel_completion(prompt).await else {
             return;
         };
-        let Some(store) = store else {
-            return;
-        };
-        if let Ok(mut session) = store.load(&session_id) {
-            if let Some(title) = session.set_generated_title(&raw) {
-                let title = title.to_string();
-                if let Err(err) = store.save(&mut session) {
-                    harness_agent::debug_log::log(
-                        "session.title",
-                        &format!("failed to save generated title: {err:#}"),
-                    );
-                } else {
-                    harness_agent::debug_log::log(
-                        "session.title",
-                        &format!("generated title '{title}' for session {session_id}"),
-                    );
-                    let _ = title_tx.send((session_id, title));
-                }
-            }
-        }
+        let _ = title_tx.send((session_id, raw));
     });
 }

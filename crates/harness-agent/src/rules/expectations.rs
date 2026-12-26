@@ -246,6 +246,13 @@ impl Expectations {
                 state.reminders_used = 0;
             }
         }
+
+        if let Some((pending_index, pending_episode)) = self.pending {
+            let state = &self.states[pending_index];
+            if !state.armed || state.episode != pending_episode {
+                self.pending = None;
+            }
+        }
     }
 
     pub fn observe_background_job(&mut self, command: &str, state: &crate::tool::jobs::JobState) {
@@ -701,5 +708,20 @@ mod tests {
         assert!(expectations.on_finish().is_none());
         expectations.observe(bash("edit", false));
         assert_eq!(test_some(expectations.on_finish()).episode(), 1);
+    }
+
+    #[test]
+    fn satisfying_pending_rule_clears_pending_so_second_armed_rule_can_fire() {
+        let pack = test_ok(ExpectationPack::parse(
+            r#"{"version":1,"expectations":[{"id":"first","trigger":{"tool":"bash","argument_contains":"edit","result":"succeeded"},"require":{"tool":"bash","argument_contains":"test","result":"succeeded"},"reminder":"run tests","max_reminders":2},{"id":"second","trigger":{"tool":"bash","argument_contains":"edit","result":"succeeded"},"require":{"tool":"bash","argument_contains":"lint","result":"succeeded"},"reminder":"run lint","max_reminders":2}]}"#,
+        ));
+        let mut expectations = Expectations::new(pack);
+        expectations.observe(bash("edit file", false));
+        let first = test_some(expectations.on_finish());
+        assert_eq!(first.expectation_id(), "first");
+        // Satisfy "first" without calling clear_pending(); pending must clear automatically.
+        expectations.observe(bash("cargo test", false));
+        let second = test_some(expectations.on_finish());
+        assert_eq!(second.expectation_id(), "second");
     }
 }

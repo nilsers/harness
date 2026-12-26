@@ -165,10 +165,12 @@ pub async fn run_goal_with_images<C: Provider>(
         .await
         {
             TurnOutcome::Aborted(reason) => {
+                agent.refresh_snapshot();
                 let _ = events.send(AgentEvent::TurnFinished);
                 return GoalOutcome::Blocked(reason);
             }
             TurnOutcome::DoomLoop(reason) => {
+                agent.refresh_snapshot();
                 let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
                 let _ = events.send(AgentEvent::TurnFinished);
                 return GoalOutcome::Blocked(reason);
@@ -183,15 +185,25 @@ pub async fn run_goal_with_images<C: Provider>(
                             extra_path_dirs: agent.components.extra_path_dirs().to_vec(),
                             chunk_tx: None,
                             jobs_dir: None,
-                            kill_process_group_on_drop: false,
+                            kill_process_group_on_drop: true,
                         };
-                        let verify_out = match crate::tool::execute_bash_with_options(
-                            code,
-                            &agent.workdir,
-                            verify_opts,
-                        )
-                        .await
-                        {
+                        let cancel = agent.cancel.clone();
+                        let verify_res = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => {
+                                let reason = "Goal verification cancelled by user.".to_string();
+                                agent.refresh_snapshot();
+                                let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
+                                let _ = events.send(AgentEvent::TurnFinished);
+                                return GoalOutcome::Blocked(reason);
+                            }
+                            res = crate::tool::execute_bash_with_options(
+                                code,
+                                &agent.workdir,
+                                verify_opts,
+                            ) => res,
+                        };
+                        let verify_out = match verify_res {
                             Ok(out) => out,
                             Err(err) => ToolOutput {
                                 exit_code: None,
@@ -201,23 +213,27 @@ pub async fn run_goal_with_images<C: Provider>(
                             },
                         };
                         if verify_out.exit_code == Some(0) && !verify_out.timed_out {
+                            agent.refresh_snapshot();
                             let _ = events.send(AgentEvent::GoalCompleted(summary.clone()));
                             let _ = events.send(AgentEvent::TurnFinished);
                             return GoalOutcome::Completed(summary);
                         }
                         prompt = build_verification_failed_prompt(&verify_out);
                     } else {
+                        agent.refresh_snapshot();
                         let _ = events.send(AgentEvent::GoalCompleted(summary.clone()));
                         let _ = events.send(AgentEvent::TurnFinished);
                         return GoalOutcome::Completed(summary);
                     }
                 }
                 Some(GoalSignal::Blocked(reason)) => {
+                    agent.refresh_snapshot();
                     let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
                     let _ = events.send(AgentEvent::TurnFinished);
                     return GoalOutcome::Blocked(reason);
                 }
                 None => {
+                    agent.jobs.reconcile_from_disk();
                     if agent.jobs.has_running() {
                         let waiting = agent.jobs.active().map(|j| j.id).collect::<Vec<_>>();
                         let label = waiting
@@ -229,10 +245,20 @@ pub async fn run_goal_with_images<C: Provider>(
                             "agent.goal",
                             &format!("awaiting background jobs [{label}] before nudging"),
                         );
-                        agent
-                            .jobs
-                            .wait_all(Duration::from_secs(GOAL_JOB_WAIT_SECS))
-                            .await;
+                        let cancel = agent.cancel.clone();
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => {
+                                let reason = "Goal cancelled while awaiting background jobs.".to_string();
+                                agent.refresh_snapshot();
+                                let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
+                                let _ = events.send(AgentEvent::TurnFinished);
+                                return GoalOutcome::Blocked(reason);
+                            }
+                            () = agent.jobs.wait_all(Duration::from_secs(GOAL_JOB_WAIT_SECS)) => {
+                                agent.jobs.reconcile_from_disk();
+                            }
+                        }
                         continue;
                     }
                     if result.used_tools {
@@ -243,6 +269,7 @@ pub async fn run_goal_with_images<C: Provider>(
                             let reason = format!(
                                     "Goal stalled: {idle_rounds} consecutive iterations used no tools and emitted no completion signal."
                                 );
+                            agent.refresh_snapshot();
                             let _ = events.send(AgentEvent::GoalBlocked(reason.clone()));
                             let _ = events.send(AgentEvent::TurnFinished);
                             return GoalOutcome::Blocked(reason);
@@ -259,6 +286,7 @@ pub async fn run_goal_with_images<C: Provider>(
         }
     }
 
+    agent.refresh_snapshot();
     let _ = events.send(AgentEvent::GoalBlocked(format!(
         "Reached maximum iterations ({max_label}) without completing the goal."
     )));

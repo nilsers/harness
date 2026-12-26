@@ -20,8 +20,15 @@ use crate::tasks::{FileStamp, TaskActionOutcome, TaskList, TaskStore};
 use crate::tool::ipc::HostIpcHandler;
 use crate::tool::{TasksArgs, ToolKind, ToolOutput, ToolRoute, MAX_TIMEOUT_SECS};
 
+use super::actor::CancelToken;
 use super::mode::{ApprovalDecision, ExecutionMode};
 use super::AgentEvent;
+
+#[derive(Clone)]
+pub(super) struct HostActiveTurn {
+    pub(super) events: mpsc::UnboundedSender<AgentEvent>,
+    pub(super) cancel: CancelToken,
+}
 
 #[derive(Default)]
 pub(super) struct HostTaskSync {
@@ -47,7 +54,7 @@ pub(super) struct AgentHostHandler {
     default_timeout: u64,
     max_output_bytes: usize,
     tasks_state: Arc<Mutex<HostTaskSync>>,
-    active_events: Arc<RwLock<Option<mpsc::UnboundedSender<AgentEvent>>>>,
+    active_turn: Arc<RwLock<Option<HostActiveTurn>>>,
 }
 
 pub(super) struct HostHandlerInit {
@@ -60,7 +67,7 @@ pub(super) struct HostHandlerInit {
     pub(super) default_timeout: u64,
     pub(super) max_output_bytes: usize,
     pub(super) tasks_state: Arc<Mutex<HostTaskSync>>,
-    pub(super) active_events: Arc<RwLock<Option<mpsc::UnboundedSender<AgentEvent>>>>,
+    pub(super) active_turn: Arc<RwLock<Option<HostActiveTurn>>>,
 }
 
 impl AgentHostHandler {
@@ -77,15 +84,19 @@ impl AgentHostHandler {
             default_timeout: init.default_timeout,
             max_output_bytes: init.max_output_bytes,
             tasks_state: init.tasks_state,
-            active_events: init.active_events,
+            active_turn: init.active_turn,
         }
     }
 
-    fn current_events(&self) -> Option<mpsc::UnboundedSender<AgentEvent>> {
-        self.active_events
+    fn current_turn(&self) -> Option<HostActiveTurn> {
+        self.active_turn
             .read()
             .ok()
             .and_then(|g| g.as_ref().cloned())
+    }
+
+    fn current_events(&self) -> Option<mpsc::UnboundedSender<AgentEvent>> {
+        self.current_turn().map(|turn| turn.events)
     }
 
     async fn handle_code(&self, action: &str, params: Value) -> Result<Value> {
@@ -384,19 +395,27 @@ impl AgentHostHandler {
                     }
                 }
 
+                let Some(active) = self.current_turn() else {
+                    bail!(
+                        "MCP tool call '{}' rejected outside active execution",
+                        info.wire_name
+                    );
+                };
+                if active.cancel.is_cancelled() {
+                    bail!("Execution cancelled by user.");
+                }
+
                 let current_mode = *self.mode_rx.borrow();
                 if current_mode.is_plan() && !info.read_only {
                     let reason = format!(
                         "MCP tool '{}' is not marked read_only in mcp.json",
                         info.wire_name
                     );
-                    if let Some(tx) = self.current_events() {
-                        let _ = tx.send(AgentEvent::ToolBlockedInPlanMode {
-                            kind: route,
-                            command: args_json,
-                            reason: reason.clone(),
-                        });
-                    }
+                    let _ = active.events.send(AgentEvent::ToolBlockedInPlanMode {
+                        kind: route,
+                        command: args_json,
+                        reason: reason.clone(),
+                    });
                     bail!("Blocked in Plan Mode: {reason}");
                 }
 
@@ -420,14 +439,8 @@ impl AgentHostHandler {
                 };
 
                 if let Some(warning) = risk_warning {
-                    let Some(tx) = self.current_events() else {
-                        bail!(
-                            "Approval required for '{}' outside active turn",
-                            info.wire_name
-                        );
-                    };
                     let (reply_tx, reply_rx) = oneshot::channel();
-                    let _ = tx.send(AgentEvent::RequestApproval {
+                    let _ = active.events.send(AgentEvent::RequestApproval {
                         kind: route.clone(),
                         command: args_json.clone(),
                         timeout_secs: timeout,
@@ -435,14 +448,38 @@ impl AgentHostHandler {
                         background: None,
                         reply: reply_tx,
                     });
-                    match reply_rx.await {
-                        Ok(ApprovalDecision::Approve) => {}
+                    let decision = tokio::select! {
+                        biased;
+                        _ = active.cancel.cancelled() => {
+                            bail!("Execution cancelled by user.");
+                        }
+                        res = reply_rx => res,
+                    };
+                    match decision {
+                        Ok(ApprovalDecision::Approve) => {
+                            if self.mode_rx.borrow().is_plan() && !info.read_only {
+                                let _ = active.events.send(AgentEvent::ToolDeclined {
+                                    kind: route,
+                                    command: args_json,
+                                });
+                                bail!("Blocked in Plan Mode: tool requires mutation.");
+                            }
+                        }
                         Ok(ApprovalDecision::ApproveAll) => {
-                            let _ = self.mode_tx.send(ExecutionMode::Auto);
-                            let _ = tx.send(AgentEvent::AutoApproveChanged(true));
+                            if self.mode_rx.borrow().is_plan() && !info.read_only {
+                                let _ = active.events.send(AgentEvent::ToolDeclined {
+                                    kind: route,
+                                    command: args_json,
+                                });
+                                bail!("Blocked in Plan Mode: tool requires mutation.");
+                            }
+                            if matches!(*self.mode_rx.borrow(), ExecutionMode::Confirm) {
+                                let _ = self.mode_tx.send(ExecutionMode::Auto);
+                                let _ = active.events.send(AgentEvent::AutoApproveChanged(true));
+                            }
                         }
                         Ok(ApprovalDecision::Decline) | Err(_) => {
-                            let _ = tx.send(AgentEvent::ToolDeclined {
+                            let _ = active.events.send(AgentEvent::ToolDeclined {
                                 kind: route,
                                 command: args_json,
                             });
@@ -451,8 +488,13 @@ impl AgentHostHandler {
                     }
                 }
 
+                if active.cancel.is_cancelled() {
+                    bail!("Execution cancelled by user.");
+                }
+
                 let (elicit_tx, mut elicit_rx) = mpsc::channel::<ElicitExchange>(1);
-                if let Some(tx) = self.current_events() {
+                {
+                    let tx = active.events.clone();
                     let server = info.server.clone();
                     let tool = info.tool.clone();
                     tokio::spawn(async move {
@@ -472,17 +514,27 @@ impl AgentHostHandler {
                     });
                 }
 
-                let res = tokio::time::timeout(
-                    std::time::Duration::from_secs(timeout),
-                    self.mcp.call(&info.wire_name, args_val, Some(elicit_tx)),
-                )
-                .await
-                .map_err(|_| {
-                    anyhow!(
-                        "MCP tool call '{}' timed out after {timeout}s",
-                        info.wire_name
-                    )
-                })??;
+                let call_res = tokio::select! {
+                    biased;
+                    _ = active.cancel.cancelled() => {
+                        self.mcp.kill_server_for(&info.wire_name).await;
+                        bail!("Execution cancelled by user.");
+                    }
+                    res = tokio::time::timeout(
+                        std::time::Duration::from_secs(timeout),
+                        self.mcp.call(&info.wire_name, args_val, Some(elicit_tx)),
+                    ) => res,
+                };
+                let res = match call_res {
+                    Ok(res) => res?,
+                    Err(_) => {
+                        self.mcp.kill_server_for(&info.wire_name).await;
+                        bail!(
+                            "MCP tool call '{}' timed out after {timeout}s",
+                            info.wire_name
+                        );
+                    }
+                };
 
                 if let Some(tx) = self.current_events() {
                     let _ = tx.send(AgentEvent::ToolResult {
@@ -589,7 +641,7 @@ impl AgentHostHandler {
         if let TaskActionOutcome::Mutated { cleared } = outcome {
             if let (Some(store), Some(session_id)) = (&guard.task_store, &guard.task_session_id) {
                 if cleared {
-                    store.delete(session_id)?;
+                    store.delete_checked(session_id, expected_stamp.as_ref())?;
                     guard.task_file_stamp = None;
                 } else {
                     let new_stamp =

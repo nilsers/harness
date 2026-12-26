@@ -73,11 +73,21 @@ pub enum LogEntry {
     },
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionLog {
     #[serde(default)]
     entries: Vec<LogEntry>,
+    #[serde(skip)]
+    in_place_revision: u64,
 }
+
+impl PartialEq for SessionLog {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for SessionLog {}
 
 impl SessionLog {
     pub fn new() -> Self {
@@ -96,16 +106,22 @@ impl SessionLog {
         &self.entries
     }
 
+    pub fn in_place_revision(&self) -> u64 {
+        self.in_place_revision
+    }
+
     pub fn append(&mut self, entry: LogEntry) {
         self.entries.push(entry);
     }
 
     pub fn replace_with(&mut self, entries: Vec<LogEntry>) {
         self.entries = entries;
+        self.in_place_revision = self.in_place_revision.wrapping_add(1);
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.in_place_revision = self.in_place_revision.wrapping_add(1);
     }
 
     pub fn push_system(&mut self, content: String) {
@@ -140,6 +156,7 @@ impl SessionLog {
             return Err(format!("tool result already exists: {call_id}"));
         }
         call.outcome = outcome;
+        self.in_place_revision = self.in_place_revision.wrapping_add(1);
         Ok(())
     }
 
@@ -395,6 +412,7 @@ fn project_entry_openai(entry: &LogEntry, out: &mut Vec<Message>) {
 #[derive(Debug, Clone, Default)]
 pub struct OpenAiProjectionCache {
     synced_len: usize,
+    synced_in_place_revision: u64,
     messages: Vec<Message>,
 }
 
@@ -406,8 +424,10 @@ impl OpenAiProjectionCache {
 
     pub fn sync(&mut self, log: &SessionLog) -> &[Message] {
         let entries = log.entries();
-        if entries.len() < self.synced_len {
+        let rev = log.in_place_revision();
+        if entries.len() < self.synced_len || rev != self.synced_in_place_revision {
             self.invalidate();
+            self.synced_in_place_revision = rev;
         }
         for entry in &entries[self.synced_len..] {
             project_entry_openai(entry, &mut self.messages);
@@ -662,5 +682,46 @@ mod tests {
             Some(1)
         );
         assert_eq!(messages[3].text_lossy(), "masked");
+    }
+
+    #[test]
+    fn projection_cache_invalidates_on_in_place_tool_result_and_same_len_replace() {
+        let mut log = SessionLog::new();
+        log.push_user("run".to_string(), vec![]);
+        log.push_assistant(
+            None,
+            vec![ToolInvocationEntry {
+                call_id: "c1".to_string(),
+                route: ToolRoute::Builtin(ToolKind::Bash),
+                arguments: r#"{"command":"ls"}"#.to_string(),
+                outcome: ToolOutcomeStatus::Cancelled,
+            }],
+        );
+        let mut cache = OpenAiProjectionCache::default();
+        assert_eq!(
+            cache.sync(&log)[2].text_lossy(),
+            "Execution cancelled by user."
+        );
+
+        // In-place update does not change `entries.len()`, yet cache must invalidate.
+        assert!(log
+            .push_tool_result("c1", ToolOutcomeStatus::Succeeded { text: "ok".into() })
+            .is_ok());
+        assert_eq!(cache.sync(&log)[2].text_lossy(), "ok");
+
+        // Same-length `replace_with` must also invalidate cache.
+        log.replace_with(vec![
+            LogEntry::User {
+                content: "replaced-1".to_string(),
+                images: vec![],
+            },
+            LogEntry::User {
+                content: "replaced-2".to_string(),
+                images: vec![],
+            },
+        ]);
+        let synced = cache.sync(&log);
+        assert_eq!(synced.len(), 2);
+        assert_eq!(synced[0].text_lossy(), "replaced-1");
     }
 }

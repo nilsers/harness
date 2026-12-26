@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,7 +10,8 @@ use crate::session::unix_now;
 
 use super::job_log::wait_job_in;
 use super::meta::{
-    jobs_dir, pid_alive, write_meta_atomic_in, JobMeta, JobState, SpawnedJob, HARNESS_JOBS_DIR_ENV,
+    jobs_dir, load_meta_in, pid_alive, refresh_job_meta, write_meta_atomic_in, JobMeta, JobState,
+    SpawnedJob, HARNESS_JOBS_DIR_ENV,
 };
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
@@ -17,6 +19,7 @@ static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 pub struct JobRegistry {
     dir: PathBuf,
     jobs: Vec<JobMeta>,
+    notified_finished: HashSet<u64>,
 }
 
 impl Default for JobRegistry {
@@ -34,6 +37,7 @@ impl JobRegistry {
         Self {
             dir,
             jobs: Vec::new(),
+            notified_finished: HashSet::new(),
         }
     }
 
@@ -42,7 +46,64 @@ impl JobRegistry {
     }
 
     fn next_id(&self) -> u64 {
-        NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed) + 1
+        let max_on_disk = std::fs::read_dir(&self.dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|name| {
+                name.strip_prefix("job-")?
+                    .strip_suffix(".json")?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .max()
+            .unwrap_or(0);
+        loop {
+            let cur = NEXT_JOB_ID.load(Ordering::Relaxed);
+            let candidate = cur.max(max_on_disk.saturating_add(1));
+            if NEXT_JOB_ID
+                .compare_exchange_weak(
+                    cur,
+                    candidate.saturating_add(1),
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+
+    /// Reconcile in-memory job states from disk so finished/killed/timed-out
+    /// jobs transition out of `Running` accurately.
+    pub fn reconcile_from_disk(&mut self) {
+        let dir = self.dir.clone();
+        for job in &mut self.jobs {
+            if job.state.is_running() {
+                *job = refresh_job_meta(&dir, job.clone());
+            } else if let Some(on_disk) = load_meta_in(&dir, job.id) {
+                if !on_disk.state.is_running() {
+                    *job = on_disk;
+                }
+            }
+        }
+    }
+
+    /// Reconcile from disk and return every finished job that has not yet been
+    /// emitted as `JobFinished`. Each job is returned at most once.
+    pub fn take_newly_finished(&mut self) -> Vec<JobMeta> {
+        self.reconcile_from_disk();
+        let mut newly = Vec::new();
+        for job in &self.jobs {
+            if !job.state.is_running() && self.notified_finished.insert(job.id) {
+                newly.push(job.clone());
+            }
+        }
+        newly.sort_by_key(|j| j.id);
+        newly
     }
 
     pub async fn wait_all(&self, timeout: Duration) {
@@ -139,9 +200,17 @@ impl JobRegistry {
                         .stderr(Stdio::null())
                         .status()
                         .await;
+                    let _ = owned.wait().await;
                     JobState::TimedOut
                 }
             };
+            // Preserve `Killed` written by `kill_job_in` instead of overwriting
+            // it with `Done { exit_code: None }` after SIGKILL.
+            if let Some(existing) = load_meta_in(&dir, meta_for_task.id) {
+                if matches!(existing.state, JobState::Killed) {
+                    return;
+                }
+            }
             let mut updated = meta_for_task;
             updated.state = state;
             updated.finished_at = Some(unix_now());
@@ -153,6 +222,7 @@ impl JobRegistry {
     }
 
     pub fn cleanup_all(&mut self) {
+        self.reconcile_from_disk();
         for meta in &self.jobs {
             if meta.state.is_running() && pid_alive(meta.pid) {
                 #[cfg(unix)]
@@ -177,6 +247,7 @@ impl JobRegistry {
             }
         }
         self.jobs.clear();
+        self.notified_finished.clear();
     }
 }
 

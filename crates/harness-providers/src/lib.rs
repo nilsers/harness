@@ -726,7 +726,7 @@ pub enum ProviderEvent {
     TextDelta(String),
     ReasoningDelta(String),
     ToolCallStart { id: String, name: String },
-    ToolCallArgsDelta(String),
+    ToolCallArgsDelta { id: String, delta: String },
     Usage(Usage),
     Done(StopReason),
 }
@@ -808,35 +808,71 @@ pub trait Provider: Send + Sync {
     async fn stream(
         &self,
         request: CanonicalRequest,
-        _cancel: CancelToken,
+        mut cancel: CancelToken,
     ) -> Result<ProviderStream, ProviderError> {
-        let response = self
-            .chat_completion(&request.messages, &request.tools)
-            .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+        if *cancel.borrow() {
+            return Ok(Box::pin(futures_util::stream::once(async {
+                Ok(ProviderEvent::Done(StopReason::Cancelled))
+            })));
+        }
+        let response = tokio::select! {
+            biased;
+            _ = wait_until_cancelled(&mut cancel) => {
+                return Ok(Box::pin(futures_util::stream::once(async {
+                    Ok(ProviderEvent::Done(StopReason::Cancelled))
+                })));
+            }
+            res = self.chat_completion(&request.messages, &request.tools) => {
+                res.map_err(|error| ProviderError::Request(error.to_string()))?
+            }
+        };
         let mut events = Vec::new();
+        let mut has_tool_calls = false;
         if let Some(choice) = response.choices.first() {
             let text = choice.message.text_lossy();
             if !text.is_empty() {
                 events.push(Ok(ProviderEvent::TextDelta(text.into_owned())));
             }
             if let Some(calls) = &choice.message.tool_calls {
+                has_tool_calls = !calls.is_empty();
                 for call in calls {
                     events.push(Ok(ProviderEvent::ToolCallStart {
                         id: call.id.clone(),
                         name: call.function.name.clone(),
                     }));
-                    events.push(Ok(ProviderEvent::ToolCallArgsDelta(
-                        call.function.arguments.clone(),
-                    )));
+                    if !call.function.arguments.is_empty() {
+                        events.push(Ok(ProviderEvent::ToolCallArgsDelta {
+                            id: call.id.clone(),
+                            delta: call.function.arguments.clone(),
+                        }));
+                    }
                 }
             }
         }
         if let Some(usage) = response.usage {
             events.push(Ok(ProviderEvent::Usage(usage)));
         }
-        events.push(Ok(ProviderEvent::Done(StopReason::EndTurn)));
+        let stop_reason = if has_tool_calls {
+            StopReason::ToolCalls
+        } else {
+            StopReason::EndTurn
+        };
+        events.push(Ok(ProviderEvent::Done(stop_reason)));
         Ok(Box::pin(futures_util::stream::iter(events)))
+    }
+}
+
+pub(crate) async fn wait_until_cancelled(cancel: &mut CancelToken) {
+    if *cancel.borrow() {
+        return;
+    }
+    loop {
+        if cancel.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        if *cancel.borrow() {
+            return;
+        }
     }
 }
 

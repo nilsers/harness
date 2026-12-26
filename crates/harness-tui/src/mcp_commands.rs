@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
@@ -6,6 +7,8 @@ use harness_agent::mcp::oauth::DEFAULT_CALLBACK_TIMEOUT;
 use harness_agent::session::TranscriptItem;
 
 use crate::state::{PendingMcpAuth, UiState};
+
+static NEXT_MCP_AUTH_ATTEMPT: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn start_mcp_login(
     app: &mut UiState,
@@ -29,12 +32,14 @@ pub(crate) fn start_mcp_login(
         return;
     }
 
+    let attempt_id = NEXT_MCP_AUTH_ATTEMPT.fetch_add(1, Ordering::Relaxed);
     let name_owned = server_name.to_string();
-    let (paste_tx, paste_rx) = oneshot::channel::<String>();
+    let (paste_tx, paste_rx) = mpsc::unbounded_channel::<String>();
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
 
     app.pending_mcp_auth = Some(PendingMcpAuth {
+        attempt_id,
         server_name: name_owned.clone(),
         paste_tx: Some(paste_tx),
         cancel_tx: Some(cancel_tx),
@@ -66,6 +71,7 @@ pub(crate) fn start_mcp_login(
             .await
             .map_err(|e| format!("{e:#}"));
         let _ = done_tx.send(AgentEvent::McpAuthFinished {
+            attempt_id,
             name: name_owned,
             result: res,
         });

@@ -182,7 +182,11 @@ pub async fn discover_oauth_metadata(
             if let Some(ref claimed_res) = prm.resource {
                 let claimed_norm = normalize_url_slash(claimed_res);
                 let expected_norm = normalize_url_slash(&expected_resource);
-                if !expected_norm.starts_with(claimed_norm) {
+                let boundary_match = expected_norm == claimed_norm
+                    || expected_norm
+                        .strip_prefix(claimed_norm)
+                        .is_some_and(|rest| rest.starts_with('/'));
+                if !boundary_match {
                     bail!(
                         "OAuth protected-resource mismatch: server metadata claimed '{}', expected '{}'",
                         claimed_res,
@@ -255,12 +259,20 @@ pub async fn discover_oauth_metadata(
     };
 
     if let Some(ref expected_iss) = expected_issuer_opt {
-        if let Some(ref actual_iss) = as_meta.issuer {
-            if normalize_url_slash(expected_iss) != normalize_url_slash(actual_iss) {
+        match as_meta.issuer {
+            Some(ref actual_iss)
+                if normalize_url_slash(expected_iss) == normalize_url_slash(actual_iss) => {}
+            Some(ref actual_iss) => {
                 bail!(
                     "OAuth issuer mismatch: protected resource expected '{}', but authorization server reported '{}'",
                     expected_iss,
                     actual_iss
+                );
+            }
+            None => {
+                bail!(
+                    "OAuth issuer mismatch: protected resource expected '{}', but authorization server omitted 'issuer'",
+                    expected_iss
                 );
             }
         }

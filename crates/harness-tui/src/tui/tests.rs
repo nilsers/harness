@@ -674,9 +674,10 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
         ExecutionMode::Auto,
         Theme::Ansi,
     );
-    let (paste_tx, paste_rx) = oneshot::channel::<String>();
+    let (paste_tx, mut paste_rx) = mpsc::unbounded_channel::<String>();
     let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
     app.pending_mcp_auth = Some(PendingMcpAuth {
+        attempt_id: 1,
         server_name: "remote".to_string(),
         paste_tx: Some(paste_tx),
         cancel_tx: Some(cancel_tx),
@@ -696,7 +697,8 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
         &agent,
         &event_tx,
         &mut active_task,
-    );
+    )
+    .await;
 
     assert!(
         active_task.is_none(),
@@ -706,11 +708,12 @@ async fn tui_intercepts_pasted_oauth_callback_without_leaking_code_to_agent_or_h
         app.history.is_empty(),
         "secret authorization code must not enter input history"
     );
-    assert_eq!(paste_rx.await.unwrap(), callback_url);
+    assert_eq!(paste_rx.recv().await.as_deref(), Some(callback_url));
 
     handle_agent_event(
         &mut app,
         harness_agent::agent::AgentEvent::McpAuthFinished {
+            attempt_id: 1,
             name: "remote".to_string(),
             result: Ok(3),
         },
@@ -992,7 +995,10 @@ async fn double_esc_cancels_running_turn() {
         cancel_watch.cancelled().await;
         let _ = tx_watch.send(AgentEvent::TurnFinished);
     });
-    let mut active_task = Some(super::events::ActiveTask::Turn { cancel });
+    let mut active_task = Some(super::events::ActiveTask::Turn {
+        cancel,
+        track_snapshot: false,
+    });
     app.set_status(crate::state::AgentStatus::Thinking);
 
     // First Esc arms the double-press; the turn keeps running.
@@ -1063,7 +1069,10 @@ async fn stale_first_esc_does_not_cancel() {
     // A turn is running, so Esc arming applies; a stale first press re-arms
     // instead of cancelling.
     let cancel = CancelToken::new();
-    let mut active_task = Some(super::events::ActiveTask::Turn { cancel });
+    let mut active_task = Some(super::events::ActiveTask::Turn {
+        cancel,
+        track_snapshot: false,
+    });
 
     app.last_esc_at = Some(
         std::time::Instant::now()
@@ -1384,6 +1393,7 @@ async fn bang_shell_success_injects_and_persists_transcript() {
         AgentEvent::UserShellDone { success: true, .. }
     ));
     if let AgentEvent::UserShellDone {
+        task_gen,
         command,
         output,
         success,
@@ -1396,10 +1406,13 @@ async fn bang_shell_success_injects_and_persists_transcript() {
         assert!(
             super::events::handle_user_shell_done(
                 &mut app,
-                command,
-                output,
-                success,
-                duration_ms,
+                super::events::UserShellResult {
+                    task_gen,
+                    command,
+                    output,
+                    success,
+                    duration_ms,
+                },
                 &agent,
                 &mut active_task
             )
@@ -1444,6 +1457,7 @@ async fn bang_shell_failure_transcript_only_no_injection() {
         .unwrap()
         .unwrap();
     if let AgentEvent::UserShellDone {
+        task_gen,
         command,
         output,
         success,
@@ -1454,10 +1468,13 @@ async fn bang_shell_failure_transcript_only_no_injection() {
         assert_eq!(output.exit_code, Some(3));
         super::events::handle_user_shell_done(
             &mut app,
-            command,
-            output,
-            success,
-            duration_ms,
+            super::events::UserShellResult {
+                task_gen,
+                command,
+                output,
+                success,
+                duration_ms,
+            },
             &agent,
             &mut active_task,
         )
@@ -1491,6 +1508,7 @@ async fn bang_blocked_in_plan_mode_and_when_busy() {
     let (mut app2, agent2, tx2, _rx2) = bang_test_setup(ExecutionMode::Auto);
     let mut active_task2 = Some(super::events::ActiveTask::Turn {
         cancel: CancelToken::new(),
+        track_snapshot: false,
     });
     type_enter(&mut app2, "!ls");
     super::test_support::handle_key_event_for_test(
@@ -2091,4 +2109,498 @@ async fn mouse_slash_command_toggles_capture_and_clears_selection() {
         item,
         TranscriptItem::Error(msg) if msg.contains("Unknown argument 'bogus'")
     )));
+}
+
+#[tokio::test]
+async fn cancelling_background_shell_drains_queued_prompt_and_ignores_stale_done() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task: Option<super::events::ActiveTask> = None;
+
+    type_enter(&mut app, "!sleep 30");
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    let stale_gen = match active_task {
+        Some(super::events::ActiveTask::Background { task_gen, .. }) => task_gen,
+        _ => panic!("expected background active task"),
+    };
+
+    // Queue a prompt while the background shell is running.
+    type_enter(&mut app, "follow up prompt");
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.queued_messages.len(), 1);
+
+    // Ctrl+C cancels the background shell; draining queued prompts starts the Turn immediately.
+    let was_busy = active_task.is_some();
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(
+        super::drain_queued_after_key(was_busy, &mut app, &agent, &tx, &mut active_task).await,
+        "queued prompt must not be stranded after cancelling a background task"
+    );
+    assert!(app.queued_messages.is_empty());
+    assert!(matches!(
+        active_task,
+        Some(super::events::ActiveTask::Turn { .. })
+    ));
+
+    // A delayed UserShellDone from the cancelled background task must not hijack the new Turn.
+    let finished = super::events::handle_user_shell_done(
+        &mut app,
+        super::events::UserShellResult {
+            task_gen: stale_gen,
+            command: "sleep 30".to_string(),
+            output: ToolOutput {
+                exit_code: Some(0),
+                timed_out: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            success: true,
+            duration_ms: 10,
+        },
+        &agent,
+        &mut active_task,
+    )
+    .await;
+    assert!(!finished);
+    assert!(matches!(
+        active_task,
+        Some(super::events::ActiveTask::Turn { .. })
+    ));
+
+    if let Some(task) = active_task.take() {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn overlapping_approvals_queue_without_dropping_and_turn_finished_clears_zombies() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::oneshot;
+
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Confirm);
+    let mut active_task = Some(super::events::ActiveTask::Turn {
+        cancel: CancelToken::new(),
+        track_snapshot: false,
+    });
+    app.show_help_modal = true;
+
+    let (tx1, mut rx1) = oneshot::channel();
+    let (tx2, mut rx2) = oneshot::channel();
+    handle_agent_event(
+        &mut app,
+        AgentEvent::RequestApproval {
+            kind: ToolRoute::Builtin(ToolKind::Bash),
+            command: "echo one".to_string(),
+            timeout_secs: 30,
+            warning: None,
+            background: None,
+            reply: tx1,
+        },
+        &mut active_task,
+    );
+    assert!(
+        !app.show_help_modal,
+        "higher-priority approval must dismiss help overlay to keep render and key priority coherent"
+    );
+    handle_agent_event(
+        &mut app,
+        AgentEvent::RequestApproval {
+            kind: ToolRoute::Builtin(ToolKind::Bash),
+            command: "echo two".to_string(),
+            timeout_secs: 30,
+            warning: None,
+            background: None,
+            reply: tx2,
+        },
+        &mut active_task,
+    );
+    assert_eq!(app.approval_queue.len(), 1);
+    assert!(rx1.try_recv().is_err());
+    assert!(rx2.try_recv().is_err());
+
+    // Approving first advances queue to second without dropping either sender.
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(
+        rx1.try_recv().ok(),
+        Some(harness_agent::agent::ApprovalDecision::Approve)
+    );
+    assert!(app.pending_approval.is_some());
+    assert!(app.approval_queue.is_empty());
+
+    // TurnFinished clears any remaining approval modal and declines cleanly.
+    assert!(handle_agent_event(
+        &mut app,
+        AgentEvent::TurnFinished,
+        &mut active_task
+    ));
+    assert!(app.pending_approval.is_none());
+    assert!(app.approval_queue.is_empty());
+    assert!(matches!(app.status, crate::state::AgentStatus::Idle));
+    assert_eq!(
+        rx2.try_recv().ok(),
+        Some(harness_agent::agent::ApprovalDecision::Decline)
+    );
+}
+
+#[tokio::test]
+async fn form_elicitation_accepts_typing_and_paste_including_j_k_n_keys() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use harness_agent::mcp::types::{ElicitKind, ElicitReply, ElicitRequest};
+    use tokio::sync::oneshot;
+
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Auto);
+    let (reply_tx, mut reply_rx) = oneshot::channel::<ElicitReply>();
+    app.pending_elicitation = Some(crate::state::PendingElicitation {
+        server: "srv".to_string(),
+        tool: "form_tool".to_string(),
+        request: ElicitRequest {
+            kind: ElicitKind::Form,
+            message: None,
+            schema: None,
+            url: None,
+        },
+        reply: reply_tx,
+    });
+    let mut active_task = None;
+
+    // Paste JSON prefix and type keys including 'j', 'k', 'n' without scrolling/cancelling.
+    assert!(super::handle_paste_event(&mut app, "{\""));
+    for ch in ['j', 'k', 'n', '"', ':', '1', '}'] {
+        super::test_support::handle_key_event_for_test(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &agent,
+            &tx,
+            &mut active_task,
+        )
+        .await;
+    }
+    assert_eq!(app.input, "{\"jkn\":1}");
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    match reply_rx.try_recv() {
+        Ok(ElicitReply::Accept(val)) => assert_eq!(val, serde_json::json!({"jkn": 1})),
+        other => panic!("expected Accept, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn stale_auto_approve_does_not_overwrite_yolo_or_newer_mode_change() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::oneshot;
+
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Confirm);
+    app.agent = Some(agent.clone());
+    let mut active_task = None;
+
+    let (reply_tx, _reply_rx) = oneshot::channel();
+    app.pending_approval = Some(PendingApproval {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "ls".to_string(),
+        timeout_secs: 30,
+        warning: None,
+        background: None,
+        reply: reply_tx,
+    });
+
+    // User chooses ApproveAll ('a'), then immediately switches to /yolo before AutoApproveChanged arrives.
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    super::commands::handle_slash_command(&mut app, "/yolo on", &agent, &tx, &mut active_task)
+        .await;
+    assert_eq!(app.mode, ExecutionMode::Yolo);
+
+    handle_agent_event(
+        &mut app,
+        AgentEvent::AutoApproveChanged(true),
+        &mut active_task,
+    );
+    assert_eq!(app.mode, ExecutionMode::Yolo);
+}
+
+#[tokio::test]
+async fn manual_rename_sets_manual_title_source_and_resisting_generated_title() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let dir = temp_test_dir("manual_rename");
+    let store = harness_agent::session::SessionStore::in_dir(dir.join("sessions"));
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Auto);
+    app.session_store = Some(store.clone());
+    app.session_dirty = true;
+    app.persist_session(agent.snapshot().log);
+
+    app.rename_mode = Some(app.session.id.clone());
+    app.input = "My Custom Name".to_string();
+    app.cursor = app.input.chars().count();
+    let mut active_task = None;
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert_eq!(app.session.title, "My Custom Name");
+    assert_eq!(
+        app.session.title_source,
+        harness_agent::session::TitleSource::Manual
+    );
+    assert!(app.session.set_generated_title("Auto Title").is_none());
+    assert_eq!(app.session.title, "My Custom Name");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn oauth_redirect_pasted_while_turn_active_is_intercepted_not_queued_and_stale_finish_ignored(
+) {
+    use crate::state::PendingMcpAuth;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::{mpsc, oneshot};
+
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Auto);
+    let (paste_tx, mut paste_rx) = mpsc::unbounded_channel::<String>();
+    let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
+    app.pending_mcp_auth = Some(PendingMcpAuth {
+        attempt_id: 2,
+        server_name: "remote".to_string(),
+        paste_tx: Some(paste_tx),
+        cancel_tx: Some(cancel_tx),
+    });
+
+    let mut active_task = Some(super::events::ActiveTask::Turn {
+        cancel: CancelToken::new(),
+        track_snapshot: false,
+    });
+    let url = "http://127.0.0.1:4242/callback?code=secret&state=s1";
+    type_enter(&mut app, url);
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+    assert!(
+        app.queued_messages.is_empty(),
+        "OAuth callback URL must not enter queued_messages while a turn is active"
+    );
+    assert_eq!(paste_rx.try_recv().ok().as_deref(), Some(url));
+
+    // Stale McpAuthFinished from attempt 1 must not clear attempt 2.
+    handle_agent_event(
+        &mut app,
+        AgentEvent::McpAuthFinished {
+            attempt_id: 1,
+            name: "remote".to_string(),
+            result: Err("cancelled".to_string()),
+        },
+        &mut active_task,
+    );
+    assert!(app.pending_mcp_auth.is_some());
+}
+
+#[test]
+fn apply_loaded_session_and_relaunch_gate_enforce_clean_boundaries() {
+    let mut app = UiState::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    app.queued_messages.push_back(QueuedPrompt::text("old"));
+    app.streaming_content = "partial".to_string();
+    app.upgrade_pending = true;
+    assert!(!super::can_relaunch_for_upgrade(&app, &None));
+
+    let loaded =
+        harness_agent::session::Session::new("m".to_string(), std::path::PathBuf::from("/tmp"));
+    app.apply_loaded_session(loaded);
+    assert!(app.queued_messages.is_empty());
+    assert!(app.streaming_content.is_empty());
+    assert!(!app.session_dirty);
+    assert!(super::can_relaunch_for_upgrade(&app, &None));
+
+    app.show_help_modal = true;
+    assert!(!super::can_relaunch_for_upgrade(&app, &None));
+}
+
+#[tokio::test]
+async fn undo_rejected_while_turn_active() {
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Auto);
+    let mut active_task = Some(super::events::ActiveTask::Turn {
+        cancel: CancelToken::new(),
+        track_snapshot: true,
+    });
+    super::commands::handle_slash_command(&mut app, "/undo", &agent, &tx, &mut active_task).await;
+    assert!(app
+        .toast_stack
+        .iter()
+        .any(|t| t.message.contains("Wait for current turn")));
+}
+
+#[tokio::test]
+async fn oauth_redirect_is_swallowed_even_when_paste_rx_is_already_closed() {
+    use crate::state::PendingMcpAuth;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tokio::sync::{mpsc, oneshot};
+
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Auto);
+    let (paste_tx, paste_rx) = mpsc::unbounded_channel::<String>();
+    drop(paste_rx); // Simulate loopback listener already finishing and closing paste_rx.
+    let (cancel_tx, _cancel_rx) = oneshot::channel::<()>();
+    app.pending_mcp_auth = Some(PendingMcpAuth {
+        attempt_id: 1,
+        server_name: "remote".to_string(),
+        paste_tx: Some(paste_tx),
+        cancel_tx: Some(cancel_tx),
+    });
+
+    let mut active_task = None;
+    let url = "http://127.0.0.1:4321/callback?code=top_secret_code&state=xyz";
+    type_enter(&mut app, url);
+    super::test_support::handle_key_event_for_test(
+        &mut app,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &agent,
+        &tx,
+        &mut active_task,
+    )
+    .await;
+
+    assert!(active_task.is_none());
+    assert!(app.queued_messages.is_empty());
+    assert!(app.history.is_empty());
+    assert!(
+        !app.transcript
+            .iter()
+            .any(|i| matches!(i, TranscriptItem::User(s) if s.contains("top_secret_code"))),
+        "secret authorization code must never leak into transcript or LLM even after paste_rx closes"
+    );
+}
+
+#[test]
+fn paste_respects_higher_priority_modals_over_picker_filter() {
+    use tokio::sync::oneshot;
+
+    let mut app = UiState::new(
+        "m".to_string(),
+        "/tmp".to_string(),
+        false,
+        ExecutionMode::Confirm,
+        Theme::Ansi,
+    );
+    let mut sel = crate::state::ModelSelection::new(vec!["m".to_string()], "m".to_string());
+    sel.filter.active = true;
+    app.model_selection = Some(sel);
+
+    let (tx, _rx) = oneshot::channel();
+    app.pending_approval = Some(PendingApproval {
+        kind: ToolRoute::Builtin(ToolKind::Bash),
+        command: "ls".to_string(),
+        timeout_secs: 30,
+        warning: None,
+        background: None,
+        reply: tx,
+    });
+    assert!(!super::handle_paste_event(&mut app, "leaked"));
+    assert_eq!(
+        app.model_selection.as_ref().map(|s| s.filter.text.as_str()),
+        Some(""),
+        "paste must not leak into a background picker while an approval modal is open"
+    );
+}
+
+#[tokio::test]
+async fn jobs_cmd_uses_raw_list_and_retains_settled_finished_jobs() {
+    use harness_agent::tool::jobs::meta::{JobMeta, JobState};
+
+    let dir = temp_test_dir("jobs_cmd_settle");
+    let (mut app, agent, tx, _rx) = bang_test_setup(ExecutionMode::Auto);
+    app.jobs_dir = Some(dir.clone());
+
+    let meta = JobMeta {
+        id: 7,
+        pid: 999_999, // Dead PID; monitor writes Done(0) shortly after /jobs starts.
+        command: "echo done".to_string(),
+        started_at: 1,
+        finished_at: None,
+        timeout_secs: 60,
+        timeout: false,
+        state: JobState::Running { pid: 999_999 },
+        log_path: dir.join("job-7.log").to_string_lossy().into_owned(),
+    };
+    let meta_path = dir.join("job-7.json");
+    if let Ok(json) = serde_json::to_string_pretty(&meta) {
+        let _ = std::fs::write(&meta_path, json);
+    }
+
+    let meta_path_bg = meta_path.clone();
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let mut finished = meta;
+        finished.state = JobState::Done { exit_code: Some(0) };
+        finished.finished_at = Some(2);
+        if let Ok(json) = serde_json::to_string_pretty(&finished) {
+            let _ = std::fs::write(&meta_path_bg, json);
+        }
+    });
+
+    let mut active_task = None;
+    super::commands::handle_slash_command(&mut app, "/jobs", &agent, &tx, &mut active_task).await;
+    let _ = writer.await;
+
+    assert!(
+        app.transcript.iter().any(|item| matches!(
+            item,
+            TranscriptItem::System(text) if text.contains("echo done") && text.contains("done (exit 0)")
+        )),
+        "expected /jobs to display settled exit 0 job instead of clobbering or dropping it, transcript: {:?}",
+        app.transcript
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

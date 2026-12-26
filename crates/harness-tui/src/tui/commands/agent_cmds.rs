@@ -8,7 +8,7 @@ use harness_agent::agent::{AgentEvent, AgentHandle, CancelToken, ExecutionMode};
 use harness_agent::config::ReasoningEffort;
 use harness_agent::session::TranscriptItem;
 
-use super::super::events::ActiveTask;
+use super::super::events::{next_task_gen, ActiveTask};
 use super::{apply_model_switch_to_app, parse_context_tokens_arg};
 use crate::state::{AgentStatus, EffortSelection, ToastLevel, UiState};
 
@@ -39,20 +39,28 @@ pub(super) async fn plan_cmd(
             return;
         }
         app.enter_plan_mode();
+        app.session_dirty = true;
         app.turn_count += 1;
         app.turn_started_at = Some(std::time::Instant::now());
+        if let Some(prev) = app.pending_snapshot_finish.take() {
+            let _ = prev.await;
+        }
         if let Some(store) = app.snapshots.clone() {
             let label: String = format!("/plan {rest}").chars().take(200).collect();
-            tokio::task::spawn_blocking(move || {
+            let _ = tokio::task::spawn_blocking(move || {
                 store.checkpoint_turn(&label);
-            });
+            })
+            .await;
         }
         app.push_transcript(TranscriptItem::User(format!("/plan {rest}")));
         app.scroll_to_bottom();
         app.set_status(AgentStatus::Thinking);
 
         let cancel = agent.submit_turn(rest.to_string(), Vec::new());
-        *active_task = Some(ActiveTask::Turn { cancel });
+        *active_task = Some(ActiveTask::Turn {
+            cancel,
+            track_snapshot: true,
+        });
     }
 }
 
@@ -84,23 +92,31 @@ pub(super) async fn execute_cmd(
         app.tasks_enabled,
     );
     app.exit_plan_mode();
+    app.session_dirty = true;
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());
+    if let Some(prev) = app.pending_snapshot_finish.take() {
+        let _ = prev.await;
+    }
     if let Some(store) = app.snapshots.clone() {
         let label: String = format!("/execute {}", rest.trim())
             .chars()
             .take(200)
             .collect();
-        tokio::task::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             store.checkpoint_turn(&label);
-        });
+        })
+        .await;
     }
     app.push_transcript(TranscriptItem::User(format!("/execute {}", rest.trim())));
     app.scroll_to_bottom();
     app.set_status(AgentStatus::Thinking);
 
     let cancel = agent.submit_turn(prompt, Vec::new());
-    *active_task = Some(ActiveTask::Turn { cancel });
+    *active_task = Some(ActiveTask::Turn {
+        cancel,
+        track_snapshot: true,
+    });
 }
 
 pub(super) async fn goal_cmd(
@@ -134,11 +150,15 @@ pub(super) async fn goal_cmd(
     app.session_dirty = true;
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());
+    if let Some(prev) = app.pending_snapshot_finish.take() {
+        let _ = prev.await;
+    }
     if let Some(store) = app.snapshots.clone() {
         let label: String = format!("/goal {objective}").chars().take(200).collect();
-        tokio::task::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             store.checkpoint_turn(&label);
-        });
+        })
+        .await;
     }
     app.push_transcript(TranscriptItem::User(format!("/goal {objective}")));
     app.scroll_to_bottom();
@@ -152,7 +172,10 @@ pub(super) async fn goal_cmd(
         app.compact_tokens,
         app.compact_message_count,
     );
-    *active_task = Some(ActiveTask::Turn { cancel });
+    *active_task = Some(ActiveTask::Turn {
+        cancel,
+        track_snapshot: true,
+    });
 }
 
 pub(super) async fn model_cmd(
@@ -332,12 +355,15 @@ pub(super) async fn compact_cmd(
         return;
     }
     app.set_status(AgentStatus::Thinking);
+    let cancel = CancelToken::new();
+    let cancel_for_task = cancel.clone();
     let agent_clone = agent.clone();
     tokio::spawn(async move {
-        let _ = agent_clone.compact().await;
+        let _ = agent_clone.compact_with_cancel(cancel_for_task).await;
     });
     *active_task = Some(ActiveTask::Turn {
-        cancel: CancelToken::new(),
+        cancel,
+        track_snapshot: false,
     });
 }
 
@@ -410,6 +436,7 @@ pub(super) async fn upgrade_cmd(
         }
         app.set_status(AgentStatus::Thinking);
         let tx_clone = event_tx.clone();
+        let task_gen = next_task_gen();
         let handle = tokio::spawn(async move {
             let result = fetch_latest_version(4).await;
             match result {
@@ -432,9 +459,9 @@ pub(super) async fn upgrade_cmd(
                     )));
                 }
             }
-            let _ = tx_clone.send(AgentEvent::TurnFinished);
+            let _ = tx_clone.send(AgentEvent::BackgroundTaskFinished { task_gen });
         });
-        *active_task = Some(ActiveTask::Background { handle });
+        *active_task = Some(ActiveTask::Background { handle, task_gen });
     }
 }
 
@@ -508,11 +535,15 @@ pub(super) async fn skills_cmd(
     app.session_dirty = true;
     app.turn_count += 1;
     app.turn_started_at = Some(std::time::Instant::now());
+    if let Some(prev) = app.pending_snapshot_finish.take() {
+        let _ = prev.await;
+    }
     if let Some(store) = app.snapshots.clone() {
         let label: String = original_input.chars().take(200).collect();
-        tokio::task::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             store.checkpoint_turn(&label);
-        });
+        })
+        .await;
     }
 
     app.push_transcript(TranscriptItem::User(original_input));
@@ -524,5 +555,8 @@ pub(super) async fn skills_cmd(
     app.set_status(AgentStatus::Thinking);
 
     let cancel = agent.submit_turn(llm_prompt, Vec::new());
-    *active_task = Some(ActiveTask::Turn { cancel });
+    *active_task = Some(ActiveTask::Turn {
+        cancel,
+        track_snapshot: true,
+    });
 }

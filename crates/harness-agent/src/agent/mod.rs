@@ -38,7 +38,7 @@ use crate::tool::{
 };
 use compaction::{estimate_tools_tokens, CompactionMode};
 use harness_providers::Provider;
-use ipc_host::{AgentHostHandler, HostHandlerInit, HostTaskSync};
+use ipc_host::{AgentHostHandler, HostActiveTurn, HostHandlerInit, HostTaskSync};
 use progress::ProgressTracker;
 
 pub use actor::{AgentHandle, AgentSnapshot, CancelToken};
@@ -90,7 +90,7 @@ pub struct Agent<C: Provider> {
     pub(super) eager_mcp: bool,
     pub(super) consolidate_tools: bool,
     host_tasks_sync: Arc<tokio::sync::Mutex<HostTaskSync>>,
-    host_active_events: Arc<RwLock<Option<mpsc::UnboundedSender<AgentEvent>>>>,
+    host_active_turn: Arc<RwLock<Option<HostActiveTurn>>>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
     pub(super) warned_tool_schema_budget: bool,
     pub(super) progress: ProgressTracker,
@@ -144,7 +144,7 @@ impl<C: Provider> Agent<C> {
             context_tokens: 0,
         }));
         let (mode_tx, mode_rx) = watch::channel(mode);
-        let host_active_events = Arc::new(RwLock::new(None));
+        let host_active_turn = Arc::new(RwLock::new(None));
         let current_tool_definitions = if config.consolidate_tools {
             vec![
                 crate::tool::bash_tool_definition(),
@@ -199,7 +199,7 @@ impl<C: Provider> Agent<C> {
             eager_mcp: config.eager_mcp,
             consolidate_tools: config.consolidate_tools,
             host_tasks_sync,
-            host_active_events,
+            host_active_turn,
             current_tool_definitions,
             warned_tool_schema_budget: false,
             progress: ProgressTracker::new(),
@@ -225,7 +225,7 @@ impl<C: Provider> Agent<C> {
             default_timeout: self.default_timeout,
             max_output_bytes: self.budgets.max_output_bytes,
             tasks_state: Arc::clone(&self.host_tasks_sync),
-            active_events: Arc::clone(&self.host_active_events),
+            active_turn: Arc::clone(&self.host_active_turn),
         }));
         self.python.set_host_handler(handler);
     }
@@ -508,11 +508,12 @@ impl<C: Provider> Agent<C> {
         let prev_window = self.budgets.context_window;
         self.budgets = self.budgets_for_model(&self.model);
         if self.context_tokens == 0 && self.projected_messages().len() > 1 {
-            self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
-                + estimate_tools_tokens(&self.current_tool_definitions);
-            self.context_tokens_stale = false;
-            self.context_tokens_anchored = false;
-        } else if self.budgets.context_window != prev_window {
+            self.recompute_context_tokens();
+        } else if self.budgets.context_window < prev_window {
+            // Shrinking the context window (smaller model or learned limit) must
+            // immediately re-estimate tokens so proactive compaction is not suppressed.
+            self.recompute_context_tokens();
+        } else if self.budgets.context_window > prev_window {
             self.context_tokens_stale = true;
         }
         let exceeds_compact_threshold = self.budgets.compact_tokens > 0
@@ -661,6 +662,7 @@ impl<C: Provider> Agent<C> {
 
     pub(super) fn reset_expectations(&mut self) {
         self.pending_expectation_reminder = None;
+        self.observed_finished_jobs.clear();
         if let Some(expectations) = &mut self.expectations {
             expectations.reset();
         }

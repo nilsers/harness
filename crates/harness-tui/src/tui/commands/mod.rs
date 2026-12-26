@@ -111,7 +111,7 @@ pub(super) async fn handle_slash_command(
             notify_cmd(app, rest);
         }
         "/undo" => {
-            undo_cmd(app, rest);
+            undo_cmd(app, active_task, rest).await;
         }
         "/diff" => {
             diff_cmd(app, rest);

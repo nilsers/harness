@@ -148,7 +148,7 @@ impl Session {
     }
 
     pub fn set_title_from_prompt_if_default(&mut self, prompt: &str) {
-        if self.title == Self::DEFAULT_TITLE {
+        if self.title_source == TitleSource::None && self.title == Self::DEFAULT_TITLE {
             let trimmed = prompt.trim().lines().next().unwrap_or("").trim();
             if !trimmed.is_empty() {
                 let mut title: String = trimmed.chars().take(60).collect();
@@ -167,7 +167,7 @@ impl Session {
         images: &[ImageAttachment],
     ) {
         self.set_title_from_prompt_if_default(prompt);
-        if self.title == Self::DEFAULT_TITLE {
+        if self.title_source == TitleSource::None && self.title == Self::DEFAULT_TITLE {
             if let Some(first) = images.first() {
                 let label = format!("[Image] {}", first.label);
                 let mut title: String = label.chars().take(60).collect();
@@ -262,7 +262,6 @@ impl SessionStore {
         })
     }
 
-    #[cfg(test)]
     pub fn in_dir(dir: PathBuf) -> Self {
         Self {
             dir,
@@ -276,7 +275,12 @@ impl SessionStore {
         session.updated_at = unix_now();
 
         let final_path = self.session_path(&session.id);
-        let tmp_path = self.dir.join(format!("{}.jsonl.tmp", session.id));
+        let seq = SESSION_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = self.dir.join(format!(
+            "{}.jsonl.tmp.{}.{seq}",
+            session.id,
+            std::process::id()
+        ));
         let metadata = StoredSessionRecord::Metadata(SessionMetadata {
             id: session.id.clone(),
             title: session.title.clone(),
@@ -305,8 +309,15 @@ impl SessionStore {
         }
         fs::write(&tmp_path, text)
             .with_context(|| format!("Failed to write temp session {}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &final_path)
-            .with_context(|| format!("Failed to commit session {}", final_path.display()))?;
+        if let Err(err) = fs::rename(&tmp_path, &final_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err)
+                .with_context(|| format!("Failed to commit session {}", final_path.display()));
+        }
+        let legacy = self.legacy_session_path(&session.id);
+        if legacy.exists() {
+            let _ = fs::remove_file(&legacy);
+        }
         Ok(final_path)
     }
 
@@ -410,9 +421,28 @@ impl SessionStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
-        let path = self.stored_session_path(id);
-        fs::remove_file(&path)
-            .map_err(|e| format!("Failed to delete session {}: {e}", path.display()))?;
+        let jsonl = self.session_path(id);
+        let legacy = self.legacy_session_path(id);
+        let mut removed_any = false;
+        let mut last_err: Option<String> = None;
+        for path in [&jsonl, &legacy] {
+            match fs::remove_file(path) {
+                Ok(()) => removed_any = true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    last_err = Some(format!("Failed to delete session {}: {e}", path.display()));
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        if !removed_any {
+            return Err(format!(
+                "Failed to delete session {}: file not found",
+                jsonl.display()
+            ));
+        }
         if self.delete_tasks {
             if let Ok(store) = crate::tasks::TaskStore::global() {
                 let _ = store.delete(id);
@@ -438,6 +468,8 @@ impl SessionStore {
         }
     }
 }
+
+static SESSION_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Deserialize, Default)]
 struct LogMeta {
@@ -998,6 +1030,48 @@ mod tests {
         assert_eq!(projected_ui.len(), 2);
         let listed = store.list().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(listed[0].message_count, 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_and_deleting_upgraded_session_leaves_no_legacy_json_zombie() {
+        let dir = std::env::temp_dir().join(format!(
+            "harness_legacy_zombie_{}",
+            generate_session_id(unix_now())
+        ));
+        let store = SessionStore::in_dir(dir.clone());
+        let _ = fs::create_dir_all(&dir);
+        let legacy_path = dir.join("sess-z.json");
+        let legacy_json = serde_json::json!({
+            "id": "sess-z",
+            "title": "Old",
+            "created_at": 1_700_000_000u64,
+            "updated_at": 1_700_000_005u64,
+            "model": "gpt-4o",
+            "workdir": "/tmp/z",
+            "messages": [{"role": "user", "content": "hi"}],
+            "transcript": [],
+            "usage": {}
+        });
+        let _ = fs::write(
+            &legacy_path,
+            serde_json::to_string(&legacy_json).unwrap_or_default(),
+        );
+
+        let mut loaded = match store.load("sess-z") {
+            Ok(s) => s,
+            Err(e) => panic!("load legacy: {e}"),
+        };
+        assert!(store.save(&mut loaded).is_ok());
+        assert!(
+            !legacy_path.exists(),
+            "save must remove migrated legacy .json file"
+        );
+        assert!(store.delete("sess-z").is_ok());
+        assert!(
+            store.load("sess-z").is_err(),
+            "deleted session must not resurrect"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

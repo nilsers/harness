@@ -266,6 +266,9 @@ impl PythonSession {
 
     pub fn reset(&mut self) {
         self.worker = None;
+        if let Some(ref ipc) = self.ipc_server {
+            ipc.abort_connections();
+        }
     }
 
     fn ensure_worker(&mut self) -> Result<&mut PythonWorker> {
@@ -362,8 +365,16 @@ impl PythonSession {
                 Err(anyhow!("Persistent python3 worker exited unexpectedly"))
             }
             Ok(Ok(_)) => {
-                let parsed: WorkerReply = serde_json::from_str(reply_line.trim())
-                    .with_context(|| format!("Invalid worker reply: {reply_line}"))?;
+                let parsed: WorkerReply = match serde_json::from_str(reply_line.trim()) {
+                    Ok(parsed) => parsed,
+                    Err(err) => {
+                        // A malformed or interleaved stdout line desynchronizes the
+                        // NDJSON framing; drop the worker so the next call spawns clean.
+                        self.worker = None;
+                        return Err(err)
+                            .with_context(|| format!("Invalid worker reply: {reply_line}"));
+                    }
+                };
                 let stdout = finalize_python_stream(
                     &parsed.stdout,
                     parsed.stdout_spill_path.as_deref(),
@@ -393,6 +404,9 @@ impl PythonSession {
                 Err(err).context("Failed reading from persistent python3 worker")
             }
             Err(_) => {
+                if let Some(ref ipc) = self.ipc_server {
+                    ipc.abort_connections();
+                }
                 if let Some(mut w) = self.worker.take() {
                     kill_process_group(&mut w.child).await;
                 }

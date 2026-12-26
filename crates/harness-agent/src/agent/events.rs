@@ -100,11 +100,16 @@ pub enum AgentEvent {
         command: String,
     },
     McpAuthFinished {
+        attempt_id: u64,
         name: String,
         result: std::result::Result<usize, String>,
     },
+    BackgroundTaskFinished {
+        task_gen: u64,
+    },
     Error(String),
     UserShellDone {
+        task_gen: u64,
         command: String,
         output: ToolOutput,
         success: bool,

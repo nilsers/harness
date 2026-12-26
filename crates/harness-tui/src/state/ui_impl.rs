@@ -49,6 +49,8 @@ impl UiState {
             icon_mode: IconMode::default(),
             reasoning_effort: None,
             mode,
+            mode_epoch: 0,
+            pending_approve_all_epoch: None,
             agent: None,
             pre_plan_mode,
             debug_mode: false,
@@ -90,6 +92,7 @@ impl UiState {
             mcp: None,
             pending_mcp_auth: None,
             pending_elicitation: None,
+            elicitation_queue: VecDeque::new(),
             active_jobs: 0,
             slash_selected: 0,
             mention_selected: 0,
@@ -103,6 +106,7 @@ impl UiState {
             live_tool_partial: String::new(),
             spinner_tick: 0,
             pending_approval: None,
+            approval_queue: VecDeque::new(),
             approval_scroll: 0,
             rename_mode: None,
             session_selection: None,
@@ -157,6 +161,7 @@ impl UiState {
             upgrade_rx: None,
             model_list_rx: None,
             title_rx: None,
+            pending_snapshot_finish: None,
         }
     }
 
@@ -357,6 +362,55 @@ impl UiState {
         Ok(true)
     }
 
+    /// Clear all session-scoped transient UI state so nothing leaks across
+    /// `/resume`, sidebar session switching, or `/new`.
+    pub(crate) fn reset_transient_session_state(&mut self) {
+        self.queued_messages.clear();
+        self.streaming_content.clear();
+        self.streaming_reasoning.clear();
+        self.clear_live_tool_output();
+        self.pending_images.clear();
+        self.title_rx = None;
+        self.title_generating = false;
+        self.active_goal = None;
+        self.active_jobs = 0;
+        self.search = SearchState::default();
+        self.selection = None;
+        self.rename_mode = None;
+        self.input.clear();
+        self.cursor = 0;
+        self.history.clear();
+        self.history_idx = None;
+        self.history_draft = None;
+        self.turn_started_at = None;
+        self.tool_started_at = None;
+        self.reasoning_started_at = None;
+        self.stream_started_at = None;
+        self.pending_snapshot_finish = None;
+        self.approval_scroll = 0;
+        if let Some(pending) = self.pending_approval.take() {
+            let _ = pending
+                .reply
+                .send(harness_agent::agent::ApprovalDecision::Decline);
+        }
+        while let Some(pending) = self.approval_queue.pop_front() {
+            let _ = pending
+                .reply
+                .send(harness_agent::agent::ApprovalDecision::Decline);
+        }
+        if let Some(pending) = self.pending_elicitation.take() {
+            let _ = pending.reply.send(harness_agent::mcp::ElicitReply::Decline(
+                "session switched".to_string(),
+            ));
+        }
+        while let Some(pending) = self.elicitation_queue.pop_front() {
+            let _ = pending.reply.send(harness_agent::mcp::ElicitReply::Decline(
+                "session switched".to_string(),
+            ));
+        }
+        self.set_status(AgentStatus::Idle);
+    }
+
     pub fn apply_loaded_session(&mut self, session: Session) {
         self.prompt_tokens = session.usage.prompt_tokens;
         self.completion_tokens = session.usage.completion_tokens;
@@ -380,9 +434,12 @@ impl UiState {
             })
             .count();
         self.expanded_items.clear();
+        self.reset_transient_session_state();
+        self.snapshots = harness_agent::snapshots::SnapshotStore::for_workdir(&session.workdir)
+            .or_else(|| harness_agent::snapshots::SnapshotStore::for_workdir(&self.workdir));
         let label = format!("Resumed #{} — {}", session.id, session.title);
         self.session = session;
-        self.session_dirty = true;
+        self.session_dirty = false;
         self.session_persisted = true;
         self.show_toast(label, ToastLevel::Info);
         self.scroll_to_bottom();
@@ -424,7 +481,8 @@ impl UiState {
             .unwrap_or_default();
     }
 
-    pub(crate) fn sync_mode(&self) {
+    pub(crate) fn sync_mode(&mut self) {
+        self.mode_epoch = self.mode_epoch.saturating_add(1);
         if let Some(ref handle) = self.agent {
             handle.set_mode(self.mode);
         }
@@ -526,6 +584,7 @@ impl UiState {
             )));
         } else {
             self.session_persisted = true;
+            self.session_dirty = false;
             self.refresh_recent_sessions();
         }
     }

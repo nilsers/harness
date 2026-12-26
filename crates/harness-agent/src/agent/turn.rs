@@ -91,11 +91,19 @@ async fn run_turn_inner_with_expectations<C: Provider>(
         expectations.clear_pending();
     }
     agent.refresh_snapshot();
-    if agent.projected_messages().is_empty() {
-        agent
-            .hooks
-            .run_event(&HookEvent::SessionStart, &agent.workdir)
-            .await;
+    if !agent
+        .projected_messages()
+        .iter()
+        .any(|m| m.role != MessageRole::System)
+    {
+        let cancel = agent.cancel.clone();
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                return TurnOutcome::Aborted("Execution cancelled by user.".to_string());
+            }
+            _ = agent.hooks.run_event(&HookEvent::SessionStart, &agent.workdir) => {}
+        }
     }
     debug_log::log_block(
         "agent.turn",
@@ -312,11 +320,11 @@ async fn run_turn_inner_with_expectations<C: Provider>(
         }
 
         if (turn_idx + 1).is_multiple_of(CHECKPOINT_EVERY_ROUNDS) {
+            agent.refresh_snapshot();
             let _ = events.send(AgentEvent::Checkpoint {
                 turn_idx: turn_idx + 1,
                 context_tokens: agent.context_tokens,
             });
-            agent.refresh_snapshot();
         }
 
         match max_turns {
@@ -377,22 +385,30 @@ pub(super) async fn run_llm_round<C: Provider>(
                         }
                     }
                     Ok(harness_providers::ProviderEvent::ToolCallStart { id, name }) => {
-                        calls.push(crate::llm::ToolCall {
-                            id,
-                            kind: "function".to_string(),
-                            function: crate::llm::FunctionCall {
-                                name,
-                                arguments: String::new(),
-                            },
-                        });
+                        if let Some(existing) = calls.iter_mut().find(|call| call.id == id) {
+                            existing.function.name.push_str(&name);
+                        } else {
+                            calls.push(crate::llm::ToolCall {
+                                id,
+                                kind: "function".to_string(),
+                                function: crate::llm::FunctionCall {
+                                    name,
+                                    arguments: String::new(),
+                                },
+                            });
+                        }
                     }
-                    Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(arguments)) => {
-                        if let Some(call) = calls.last_mut() {
-                            call.function.arguments.push_str(&arguments);
+                    Ok(harness_providers::ProviderEvent::ToolCallArgsDelta { id, delta }) => {
+                        if let Some(call) = calls.iter_mut().find(|call| call.id == id) {
+                            call.function.arguments.push_str(&delta);
+                        } else {
+                            return Err(anyhow::anyhow!(
+                                "provider emitted tool call arguments for unknown tool call id '{id}'"
+                            ));
                         }
                     }
                     Ok(harness_providers::ProviderEvent::Usage(value)) => usage = Some(value),
-                    Ok(harness_providers::ProviderEvent::Done(_)) => {}
+                    Ok(harness_providers::ProviderEvent::Done(_)) => break,
                     Err(error) => return Err(anyhow::anyhow!(error.to_string())),
                 }
             }
@@ -423,9 +439,11 @@ pub(super) async fn run_llm_round<C: Provider>(
 
         match res {
             Ok(resp) => {
-                if let Some(mut reminder) = agent.pending_expectation_reminder.take() {
-                    if let Some(expectations) = &mut agent.expectations {
-                        expectations.commit_reminder(&mut reminder);
+                if !resp.choices.is_empty() {
+                    if let Some(mut reminder) = agent.pending_expectation_reminder.take() {
+                        if let Some(expectations) = &mut agent.expectations {
+                            expectations.commit_reminder(&mut reminder);
+                        }
                     }
                 }
                 break (resp, saw_reasoning_flag.load(Ordering::Relaxed));
@@ -648,13 +666,14 @@ pub(super) async fn run_tool_calls<C: Provider>(
                 check_pre_tool_hooks(agent, &route_name, &call.function.arguments, events).await
             {
                 tools_used_this_round = true;
+                let mut msg = format!("Blocked by a user hook: {reason}");
                 apply_loop_action(
                     loop_detector.record(&route_name, &call.function.arguments, true),
-                    &mut format!("Blocked by a user hook: {reason}"),
+                    &mut msg,
                     events,
                     &mut *doom_loop_reason,
                 );
-                push_tool_message(agent, call.id, format!("Blocked by a user hook: {reason}"));
+                push_tool_message(agent, call.id, msg);
                 continue;
             }
             let mcp_info = agent.resolve_mcp_info(&route);
@@ -664,14 +683,26 @@ pub(super) async fn run_tool_calls<C: Provider>(
 
             if agent.execution_mode().is_plan() {
                 if is_read_only {
-                    let (mut formatted, failed, images) = execute_tool_call(
-                        agent,
-                        route.clone(),
-                        &call.function.arguments,
-                        mcp_timeout,
-                        events,
-                    )
-                    .await;
+                    let cancel = agent.cancel.clone();
+                    let (mut formatted, failed, images) = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            push_tool_message(agent, call.id, "Execution cancelled by user.");
+                            for rem in calls_iter {
+                                push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                            }
+                            return Err(TurnOutcome::Aborted(
+                                "Execution cancelled by user.".to_string(),
+                            ));
+                        }
+                        res = execute_tool_call(
+                            agent,
+                            route.clone(),
+                            &call.function.arguments,
+                            mcp_timeout,
+                            events,
+                        ) => res,
+                    };
                     agent.observe_tool_expectation(&route, &call.function.arguments, failed);
                     append_round_images(&mut round_images, images);
                     tools_used_this_round = true;
@@ -859,13 +890,14 @@ pub(super) async fn run_tool_calls<C: Provider>(
 
         if let Some(reason) = check_pre_tool_hooks(agent, kind.name(), &payload, events).await {
             tools_used_this_round = true;
+            let mut msg = format!("Blocked by a user hook: {reason}");
             apply_loop_action(
                 loop_detector.record(kind.name(), &payload, true),
-                &mut format!("Blocked by a user hook: {reason}"),
+                &mut msg,
                 events,
                 &mut *doom_loop_reason,
             );
-            push_tool_message(agent, call.id, format!("Blocked by a user hook: {reason}"));
+            push_tool_message(agent, call.id, msg);
             continue;
         }
 
@@ -896,23 +928,27 @@ pub(super) async fn run_tool_calls<C: Provider>(
                 && (risk_warning.is_some() || !agent.execution_mode().is_auto());
             if needs_approval {
                 debug_log::log(
-                "guardrail.approval",
-                &format!(
-                    "requesting approval kind={} background=true risk={risk_warning:?} cmd={payload}",
-                    kind.name()
-                ),
-            );
-                match request_approval(
-                    agent,
-                    ToolRoute::Builtin(kind),
-                    &payload,
-                    job_timeout,
-                    risk_warning,
-                    Some(job_timeout),
-                    events,
-                )
-                .await
-                {
+                    "guardrail.approval",
+                    &format!(
+                        "requesting approval kind={} background=true risk={risk_warning:?} cmd={payload}",
+                        kind.name()
+                    ),
+                );
+                let cancel = agent.cancel.clone();
+                let appr = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => ApprovalOutcome::Aborted,
+                    res = request_approval(
+                        agent,
+                        ToolRoute::Builtin(kind),
+                        &payload,
+                        job_timeout,
+                        risk_warning,
+                        Some(job_timeout),
+                        events,
+                    ) => res,
+                };
+                match appr {
                     ApprovalOutcome::Proceed => {
                         debug_log::log("guardrail.approval", "decision=approve");
                     }
@@ -984,14 +1020,26 @@ pub(super) async fn run_tool_calls<C: Provider>(
             };
             match decision {
                 PlanModeDecision::AllowReadOnly => {
-                    let (mut formatted, failed, images) = execute_tool_call(
-                        agent,
-                        ToolRoute::Builtin(kind),
-                        &payload,
-                        timeout,
-                        events,
-                    )
-                    .await;
+                    let cancel = agent.cancel.clone();
+                    let (mut formatted, failed, images) = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            push_tool_message(agent, call.id, "Execution cancelled by user.");
+                            for rem in calls_iter {
+                                push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                            }
+                            return Err(TurnOutcome::Aborted(
+                                "Execution cancelled by user.".to_string(),
+                            ));
+                        }
+                        res = execute_tool_call(
+                            agent,
+                            ToolRoute::Builtin(kind),
+                            &payload,
+                            timeout,
+                            events,
+                        ) => res,
+                    };
                     agent.observe_tool_expectation(
                         &ToolRoute::Builtin(kind),
                         &call.function.arguments,
@@ -1096,6 +1144,9 @@ pub(super) async fn run_tool_calls<C: Provider>(
             _ = cancel.cancelled() => {
                 if kind == ToolKind::ExecuteCode {
                     agent.python.reset();
+                    let sync = agent.host_tasks_sync.lock().await;
+                    agent.tasks = sync.tasks.clone();
+                    agent.task_file_stamp = sync.task_file_stamp.clone();
                 }
                 push_tool_message(agent, call.id, "Execution cancelled by user.");
                 for rem in calls_iter {
@@ -1295,7 +1346,7 @@ async fn handle_tasks_tool_call<C: Provider>(
     if let TaskActionOutcome::Mutated { cleared } = outcome {
         if let (Some(store), Some(session_id)) = (&agent.task_store, &agent.task_session_id) {
             if cleared {
-                if let Err(err) = store.delete(session_id) {
+                if let Err(err) = store.delete_checked(session_id, expected_stamp.as_ref()) {
                     let mut msg = format!("Error: failed to clear task store: {err:#}");
                     apply_loop_action(
                         loop_detector.record(ToolKind::Tasks.name(), raw_arguments, true),
@@ -1371,10 +1422,28 @@ pub(super) async fn request_approval<C: Provider>(
         reply: reply_tx,
     });
     match reply_rx.await {
-        Ok(ApprovalDecision::Approve) => ApprovalOutcome::Proceed,
+        Ok(ApprovalDecision::Approve) => {
+            if agent.execution_mode().is_plan() {
+                let _ = events.send(AgentEvent::ToolDeclined {
+                    kind: kind.clone(),
+                    command: payload.to_string(),
+                });
+                return ApprovalOutcome::Declined;
+            }
+            ApprovalOutcome::Proceed
+        }
         Ok(ApprovalDecision::ApproveAll) => {
-            agent.set_execution_mode(ExecutionMode::Auto);
-            let _ = events.send(AgentEvent::AutoApproveChanged(true));
+            if agent.execution_mode().is_plan() {
+                let _ = events.send(AgentEvent::ToolDeclined {
+                    kind: kind.clone(),
+                    command: payload.to_string(),
+                });
+                return ApprovalOutcome::Declined;
+            }
+            if matches!(agent.execution_mode(), ExecutionMode::Confirm) {
+                agent.set_execution_mode(ExecutionMode::Auto);
+                let _ = events.send(AgentEvent::AutoApproveChanged(true));
+            }
             ApprovalOutcome::Proceed
         }
         Ok(ApprovalDecision::Decline) => {
@@ -1440,5 +1509,6 @@ pub async fn run_turn_with_images<C: Provider>(
         events,
     )
     .await;
+    agent.refresh_snapshot();
     let _ = events.send(AgentEvent::TurnFinished);
 }

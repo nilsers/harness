@@ -105,6 +105,7 @@ enum AgentCommand {
         reply: oneshot::Sender<crate::goal::GoalOutcome>,
     },
     Compact {
+        cancel: CancelToken,
         reply: oneshot::Sender<bool>,
     },
     SwitchModel {
@@ -211,14 +212,27 @@ impl AgentHandle {
                         agent.refresh_snapshot();
                         let _ = reply.send(outcome);
                     }
-                    AgentCommand::Compact { reply } => {
-                        let compacted = agent.compact_conversation(&events).await;
-                        if !compacted {
-                            let _ = events.send(AgentEvent::Error(
-                                "Nothing to compact yet (need more conversation history)."
-                                    .to_string(),
-                            ));
-                        }
+                    AgentCommand::Compact { cancel, reply } => {
+                        agent.cancel = cancel.clone();
+                        let compacted = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => {
+                                let _ = events.send(AgentEvent::Error(
+                                    "Compaction cancelled by user.".to_string(),
+                                ));
+                                false
+                            }
+                            res = agent.compact_conversation(&events) => {
+                                if !res {
+                                    let _ = events.send(AgentEvent::Error(
+                                        "Nothing to compact yet (need more conversation history)."
+                                            .to_string(),
+                                    ));
+                                }
+                                res
+                            }
+                        };
+                        agent.cancel = CancelToken::new();
                         agent.refresh_snapshot();
                         let _ = events.send(AgentEvent::TurnFinished);
                         let _ = reply.send(compacted);
@@ -349,8 +363,12 @@ impl AgentHandle {
     }
 
     pub async fn compact(&self) -> bool {
+        self.compact_with_cancel(CancelToken::new()).await
+    }
+
+    pub async fn compact_with_cancel(&self, cancel: CancelToken) -> bool {
         let (reply, rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(AgentCommand::Compact { reply });
+        let _ = self.cmd_tx.send(AgentCommand::Compact { cancel, reply });
         rx.await.unwrap_or(false)
     }
 

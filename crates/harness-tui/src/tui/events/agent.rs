@@ -46,9 +46,11 @@ pub(crate) fn handle_agent_event(
         }
         AgentEvent::AssistantMessageDone => {
             app.flush_streaming();
+            app.session_dirty = true;
         }
         AgentEvent::AssistantMessage(text) => {
             app.push_transcript(TranscriptItem::Assistant(text));
+            app.session_dirty = true;
             app.mark_unread_if_manual();
         }
         AgentEvent::RequestApproval {
@@ -59,16 +61,23 @@ pub(crate) fn handle_agent_event(
             background,
             reply,
         } => {
+            app.show_help_modal = false;
+            app.show_system_prompt_modal = false;
             app.set_status(AgentStatus::AwaitingApproval);
-            app.approval_scroll = 0;
-            app.pending_approval = Some(PendingApproval {
+            let pending = PendingApproval {
                 kind,
                 command,
                 timeout_secs,
                 warning,
                 background,
                 reply,
-            });
+            };
+            if app.pending_approval.is_some() {
+                app.approval_queue.push_back(pending);
+            } else {
+                app.approval_scroll = 0;
+                app.pending_approval = Some(pending);
+            }
         }
         AgentEvent::RequestElicitation {
             server,
@@ -76,13 +85,21 @@ pub(crate) fn handle_agent_event(
             request,
             reply,
         } => {
+            app.show_help_modal = false;
+            app.show_system_prompt_modal = false;
             app.set_status(AgentStatus::AwaitingApproval);
-            app.pending_elicitation = Some(PendingElicitation {
+            let pending = PendingElicitation {
                 server,
                 tool,
                 request,
                 reply,
-            });
+            };
+            if app.pending_elicitation.is_some() {
+                app.elicitation_queue.push_back(pending);
+            } else {
+                app.approval_scroll = 0;
+                app.pending_elicitation = Some(pending);
+            }
         }
         AgentEvent::Executing { kind, command } => {
             app.tool_started_at = Some(Instant::now());
@@ -117,6 +134,7 @@ pub(crate) fn handle_agent_event(
                 duration_ms,
                 images,
             });
+            app.session_dirty = true;
             app.mark_unread_if_manual();
         }
         AgentEvent::ToolDeclined { kind, command } => {
@@ -158,7 +176,15 @@ pub(crate) fn handle_agent_event(
             app.context_tokens = context_tokens;
         }
         AgentEvent::AutoApproveChanged(is_auto) => {
-            if app.mode != ExecutionMode::Plan {
+            let stale_approve_all = app
+                .pending_approve_all_epoch
+                .take()
+                .is_some_and(|ep| ep != app.mode_epoch);
+            if matches!(app.mode, ExecutionMode::Plan | ExecutionMode::Yolo) || stale_approve_all {
+                // Keep authoritative user mode and re-sync the agent in case an
+                // in-flight ApproveAll raced with a user mode switch.
+                app.sync_mode();
+            } else {
                 app.mode = if is_auto {
                     ExecutionMode::Auto
                 } else {
@@ -193,6 +219,7 @@ pub(crate) fn handle_agent_event(
         }
         AgentEvent::ContextCompacted { before, after } => {
             app.push_transcript(TranscriptItem::Compacted { before, after });
+            app.session_dirty = true;
             app.mark_unread_if_manual();
         }
         AgentEvent::ProgressNudge { reminder, sent } => {
@@ -223,12 +250,14 @@ pub(crate) fn handle_agent_event(
                 "Goal completed: {}",
                 harness_agent::goal::display_summary(&summary)
             )));
+            app.session_dirty = true;
             app.mark_unread_if_manual();
         }
         AgentEvent::GoalBlocked(reason) => {
             app.set_status(AgentStatus::Idle);
             app.active_goal = None;
             app.push_transcript(TranscriptItem::Error(format!("Goal blocked: {reason}")));
+            app.session_dirty = true;
             app.mark_unread_if_manual();
         }
         AgentEvent::UpgradeAvailable { current, latest } => {
@@ -254,15 +283,29 @@ Press Enter or 'u' in the popup to upgrade.",
         AgentEvent::JobFinished { .. } => {
             app.active_jobs = app.active_jobs.saturating_sub(1);
         }
-        AgentEvent::McpAuthFinished { name, result } => {
-            if app
+        AgentEvent::McpAuthFinished {
+            attempt_id,
+            name,
+            result,
+        } => {
+            let matches_active = app
                 .pending_mcp_auth
                 .as_ref()
-                .is_some_and(|p| p.server_name == name)
-            {
+                .is_some_and(|p| p.attempt_id == attempt_id);
+            let superseded_by_newer = app
+                .pending_mcp_auth
+                .as_ref()
+                .is_some_and(|p| p.attempt_id != attempt_id);
+            if matches_active {
                 app.pending_mcp_auth = None;
-            }
-            if let Some(ref mut sel) = app.mcp_selection {
+                if let Some(ref mut sel) = app.mcp_selection {
+                    if sel.active_sign_in.as_deref() == Some(name.as_str()) {
+                        sel.active_sign_in = None;
+                    }
+                }
+            } else if superseded_by_newer {
+                return false;
+            } else if let Some(ref mut sel) = app.mcp_selection {
                 if sel.active_sign_in.as_deref() == Some(name.as_str()) {
                     sel.active_sign_in = None;
                 }
@@ -289,12 +332,44 @@ Press Enter or 'u' in the popup to upgrade.",
             app.mark_unread_if_manual();
         }
         AgentEvent::TurnFinished => {
-            if let Some(store) = app.snapshots.clone() {
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn_blocking(move || {
-                        store.finish_turn();
-                    });
+            let track_snapshot = matches!(
+                active_task,
+                Some(ActiveTask::Turn {
+                    track_snapshot: true,
+                    ..
+                })
+            );
+            if track_snapshot {
+                if let Some(store) = app.snapshots.clone() {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        app.pending_snapshot_finish = Some(handle.spawn_blocking(move || {
+                            store.finish_turn();
+                        }));
+                    }
                 }
+            }
+            // Clear any stranded approval/elicitation modals so the UI never
+            // stays trapped in a zombie modal once the turn is idle.
+            app.approval_scroll = 0;
+            if let Some(pending) = app.pending_approval.take() {
+                let _ = pending
+                    .reply
+                    .send(harness_agent::agent::ApprovalDecision::Decline);
+            }
+            while let Some(pending) = app.approval_queue.pop_front() {
+                let _ = pending
+                    .reply
+                    .send(harness_agent::agent::ApprovalDecision::Decline);
+            }
+            if let Some(pending) = app.pending_elicitation.take() {
+                let _ = pending.reply.send(harness_agent::mcp::ElicitReply::Decline(
+                    "turn finished".to_string(),
+                ));
+            }
+            while let Some(pending) = app.elicitation_queue.pop_front() {
+                let _ = pending.reply.send(harness_agent::mcp::ElicitReply::Decline(
+                    "turn finished".to_string(),
+                ));
             }
             notify_turn_finished(app);
             app.set_status(AgentStatus::Idle);
@@ -305,12 +380,36 @@ Press Enter or 'u' in the popup to upgrade.",
             active_task.take();
             return true;
         }
+        AgentEvent::BackgroundTaskFinished { task_gen } => {
+            let matches_bg = matches!(
+                active_task,
+                Some(ActiveTask::Background { task_gen: g, .. }) if *g == task_gen
+            );
+            if !matches_bg {
+                return false;
+            }
+            app.set_status(AgentStatus::Idle);
+            app.tool_started_at = None;
+            app.clear_live_tool_output();
+            active_task.take();
+            return true;
+        }
         AgentEvent::UserShellDone {
+            task_gen,
             command,
             output,
             success: _,
             duration_ms,
         } => {
+            // Ignore stale completions from previously cancelled background shells.
+            if task_gen != 0
+                && !matches!(
+                    active_task,
+                    Some(ActiveTask::Background { task_gen: g, .. }) if *g == task_gen
+                )
+            {
+                return false;
+            }
             // Fallback for callers without agent access (tests): transcript only.
             // The main loop intercepts UserShellDone and injects on success.
             active_task.take();
@@ -402,15 +501,35 @@ fn notify_turn_finished(app: &mut UiState) {
     }
 }
 
+pub(crate) struct UserShellResult {
+    pub(crate) task_gen: u64,
+    pub(crate) command: String,
+    pub(crate) output: harness_agent::tool::ToolOutput,
+    pub(crate) success: bool,
+    pub(crate) duration_ms: u64,
+}
+
 pub(crate) async fn handle_user_shell_done(
     app: &mut UiState,
-    command: String,
-    output: harness_agent::tool::ToolOutput,
-    success: bool,
-    duration_ms: u64,
+    result: UserShellResult,
     agent: &AgentHandle,
     active_task: &mut Option<ActiveTask>,
 ) -> bool {
+    let UserShellResult {
+        task_gen,
+        command,
+        output,
+        success,
+        duration_ms,
+    } = result;
+    if task_gen != 0
+        && !matches!(
+            active_task,
+            Some(ActiveTask::Background { task_gen: g, .. }) if *g == task_gen
+        )
+    {
+        return false;
+    }
     active_task.take();
     app.set_status(AgentStatus::Idle);
     app.tool_started_at = None;

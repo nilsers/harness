@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::stdio::{format_error_with_stderr, stdio_send_request};
+use super::super::stdio::stdio_send_request;
 use super::super::types::{
     ElicitExchange, ElicitKind, ElicitReply, ElicitRequest, McpImageContent, McpServerStatus,
-    McpToolCallResult, RpcError, ServerHealth,
+    McpToolCallResult, RpcError,
 };
 use super::lifecycle::{McpServer, TransportState};
 
@@ -50,77 +50,87 @@ fn resource_content_text(result: &Value) -> String {
 impl McpServer {
     pub async fn read_resource(&self, uri: &str) -> Result<String> {
         let timeout = Duration::from_secs(self.config.timeout_secs);
-        if !self.is_trusted().await {
-            bail!(
-                "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its resources are unavailable",
-                self.config.name,
-                self.config.name
-            );
-        }
-        let mut state = self.state.lock().await;
-        let Some(transport) = state.as_mut() else {
-            bail!(
-                "MCP server '{}' is not connected; its resources are unavailable",
-                self.config.name
-            );
-        };
-        if !self.is_up() {
-            bail!(
-                "MCP server '{}' is not connected; its resources are unavailable",
-                self.config.name
-            );
-        }
-        let params = json!({ "uri": uri });
-        let result = match transport {
-            TransportState::Stdio(conn) => {
-                stdio_send_request(conn, "resources/read", params, timeout).await
+        let (result, call_gen, is_stdio) = {
+            let mut state = self.state.lock().await;
+            if !self.is_trusted().await {
+                bail!(
+                    "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its resources are unavailable",
+                    self.config.name,
+                    self.config.name
+                );
             }
-            TransportState::Http(conn) => {
-                self.http_request_with_session_recovery(conn, "resources/read", params)
-                    .await
+            if !self.is_up() {
+                bail!(
+                    "MCP server '{}' is not connected; its resources are unavailable",
+                    self.config.name
+                );
             }
+            let Some(transport) = state.as_mut() else {
+                bail!(
+                    "MCP server '{}' is not connected; its resources are unavailable",
+                    self.config.name
+                );
+            };
+            let call_gen = self.conn_gen.load(Ordering::Acquire);
+            let is_stdio = matches!(transport, TransportState::Stdio(_));
+            let params = json!({ "uri": uri });
+            let result = match transport {
+                TransportState::Stdio(conn) => {
+                    stdio_send_request(conn, "resources/read", params, timeout).await
+                }
+                TransportState::Http(conn) => {
+                    self.http_request_with_session_recovery(conn, "resources/read", params)
+                        .await
+                }
+            };
+            (result, call_gen, is_stdio)
         };
         match result {
             Ok(value) => Ok(resource_content_text(&value)),
-            Err(err) => Err(anyhow!("{err:?}")),
+            Err(err) => Err(self.handle_rpc_error_for_gen(call_gen, err, is_stdio).await),
         }
     }
 
     pub async fn get_prompt(&self, name: &str) -> Result<Value> {
         let timeout = Duration::from_secs(self.config.timeout_secs);
-        if !self.is_trusted().await {
-            bail!(
-                "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its prompts are unavailable",
-                self.config.name,
-                self.config.name
-            );
-        }
-        let mut state = self.state.lock().await;
-        let Some(transport) = state.as_mut() else {
-            bail!(
-                "MCP server '{}' is not connected; its prompts are unavailable",
-                self.config.name
-            );
-        };
-        if !self.is_up() {
-            bail!(
-                "MCP server '{}' is not connected; its prompts are unavailable",
-                self.config.name
-            );
-        }
-        let params = json!({ "name": name });
-        let result = match transport {
-            TransportState::Stdio(conn) => {
-                stdio_send_request(conn, "prompts/get", params, timeout).await
+        let (result, call_gen, is_stdio) = {
+            let mut state = self.state.lock().await;
+            if !self.is_trusted().await {
+                bail!(
+                    "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its prompts are unavailable",
+                    self.config.name,
+                    self.config.name
+                );
             }
-            TransportState::Http(conn) => {
-                self.http_request_with_session_recovery(conn, "prompts/get", params)
-                    .await
+            if !self.is_up() {
+                bail!(
+                    "MCP server '{}' is not connected; its prompts are unavailable",
+                    self.config.name
+                );
             }
+            let Some(transport) = state.as_mut() else {
+                bail!(
+                    "MCP server '{}' is not connected; its prompts are unavailable",
+                    self.config.name
+                );
+            };
+            let call_gen = self.conn_gen.load(Ordering::Acquire);
+            let is_stdio = matches!(transport, TransportState::Stdio(_));
+            let params = json!({ "name": name });
+            let result = match transport {
+                TransportState::Stdio(conn) => {
+                    stdio_send_request(conn, "prompts/get", params, timeout).await
+                }
+                TransportState::Http(conn) => {
+                    self.http_request_with_session_recovery(conn, "prompts/get", params)
+                        .await
+                }
+            };
+            (result, call_gen, is_stdio)
         };
         match result {
             Ok(value) => Ok(value),
-            Err(err) => Err(anyhow!("{err:?}")),
+            Err(err) => Err(self.handle_rpc_error_for_gen(call_gen, err, is_stdio).await),
         }
     }
 
@@ -132,40 +142,14 @@ impl McpServer {
     ) -> Result<McpToolCallResult> {
         let timeout = Duration::from_secs(self.config.timeout_secs);
         let mut elicit_tx = elicit_tx;
-        let mut state = self.state.lock().await;
-        if !self.is_trusted().await {
-            drop(state);
-            bail!(
-                "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its tools are unavailable",
-                self.config.name,
-                self.config.name
-            );
-        }
-        if !self.is_up() || state.is_none() {
-            return match self.status() {
-                McpServerStatus::NeedsSignIn { reason } => Err(anyhow!(
-                    "MCP server '{}' needs sign-in ({reason}); its tools are unavailable",
-                    self.config.name
-                )),
-                McpServerStatus::AwaitingTrust { reason } => Err(anyhow!(
-                    "MCP server '{}' is not trusted ({reason}); its tools are unavailable",
-                    self.config.name
-                )),
-                McpServerStatus::Down { error } => Err(anyhow!(
-                    "MCP server '{}' is down ({error}); its tools are unavailable",
-                    self.config.name
-                )),
-                McpServerStatus::Up { .. } => Err(anyhow!(
-                    "MCP server '{}' is not connected",
-                    self.config.name
-                )),
-            };
-        }
+        let start_kill_epoch = self.kill_epoch.load(Ordering::Acquire);
 
         let mut base = json!({"name": tool, "arguments": args});
         let mut request_state: Option<Value> = None;
         let mut input_responses: Option<Value> = None;
         let mut rounds = 0;
+        let mut call_gen: Option<u64> = None;
+        let mut is_stdio = false;
 
         let result = loop {
             rounds += 1;
@@ -182,30 +166,95 @@ impl McpServer {
             if let Some(responses) = input_responses.take() {
                 base["inputResponses"] = responses;
             }
-            let result = match state.as_mut().expect("checked is_some") {
-                TransportState::Stdio(conn) => {
-                    stdio_send_request(conn, "tools/call", base.clone(), timeout).await
+
+            // Hold `self.state` only around the JSON-RPC round-trip, never across
+            // interactive user elicitation waits so `kill()`/`shutdown()` cannot deadlock.
+            let round_result = {
+                let mut state = self.state.lock().await;
+                if !self.is_trusted().await {
+                    drop(state);
+                    bail!(
+                        "MCP server '{}' is not trusted (approve with `/mcp trust {}`); its tools are unavailable",
+                        self.config.name,
+                        self.config.name
+                    );
                 }
-                TransportState::Http(conn) => {
-                    self.http_request_with_session_recovery(conn, "tools/call", base.clone())
-                        .await
+                if !self.is_up() || state.is_none() {
+                    drop(state);
+                    return match self.status() {
+                        McpServerStatus::NeedsSignIn { reason } => Err(anyhow!(
+                            "MCP server '{}' needs sign-in ({reason}); its tools are unavailable",
+                            self.config.name
+                        )),
+                        McpServerStatus::AwaitingTrust { reason } => Err(anyhow!(
+                            "MCP server '{}' is not trusted ({reason}); its tools are unavailable",
+                            self.config.name
+                        )),
+                        McpServerStatus::Down { error } => Err(anyhow!(
+                            "MCP server '{}' is down ({error}); its tools are unavailable",
+                            self.config.name
+                        )),
+                        McpServerStatus::Up { .. } => Err(anyhow!(
+                            "MCP server '{}' is not connected",
+                            self.config.name
+                        )),
+                    };
+                }
+                let current_gen = self.conn_gen.load(Ordering::Acquire);
+                match call_gen {
+                    None => call_gen = Some(current_gen),
+                    Some(expected) if expected != current_gen => {
+                        break Err(RpcError::Transport(anyhow!(
+                            "MCP server '{}' reconnected or stopped during tool call",
+                            self.config.name
+                        )));
+                    }
+                    Some(_) => {}
+                }
+                let transport = match state.as_mut() {
+                    Some(t) => t,
+                    None => {
+                        break Err(RpcError::Transport(anyhow!(
+                            "MCP server '{}' is not connected",
+                            self.config.name
+                        )));
+                    }
+                };
+                is_stdio = matches!(transport, TransportState::Stdio(_));
+                match transport {
+                    TransportState::Stdio(conn) => {
+                        stdio_send_request(conn, "tools/call", base.clone(), timeout).await
+                    }
+                    TransportState::Http(conn) => {
+                        self.http_request_with_session_recovery(conn, "tools/call", base.clone())
+                            .await
+                    }
                 }
             };
-            match result {
+
+            match round_result {
                 Ok(value) => match mrtr_action(&value) {
                     MrtrAction::Complete => break Ok(value),
                     MrtrAction::InputRequired {
                         input_requests,
                         state: next_state,
                     } => {
-                        match collect_input_responses(
-                            &input_requests,
-                            &next_state,
-                            &mut elicit_tx,
-                            timeout,
-                        )
-                        .await
-                        {
+                        let elicit_outcome = tokio::select! {
+                            biased;
+                            () = self.wait_killed(start_kill_epoch) => {
+                                Err(RpcError::Transport(anyhow!(
+                                    "MCP server '{}' stopped while awaiting elicitation",
+                                    self.config.name
+                                )))
+                            }
+                            res = collect_input_responses(
+                                &input_requests,
+                                &next_state,
+                                &mut elicit_tx,
+                                timeout,
+                            ) => res,
+                        };
+                        match elicit_outcome {
                             Ok(Some(responses)) => {
                                 request_state = Some(next_state);
                                 input_responses = Some(responses);
@@ -217,7 +266,7 @@ impl McpServer {
                                     data: None,
                                 })
                             }
-                            Err(err) => break Err(RpcError::Transport(err)),
+                            Err(err) => break Err(err),
                         }
                     }
                     MrtrAction::Invalid => {
@@ -232,44 +281,12 @@ impl McpServer {
             }
         };
 
+        let effective_gen = call_gen.unwrap_or_else(|| self.conn_gen.load(Ordering::Acquire));
         match result {
             Ok(value) => Ok(parse_call_result(&value)),
-            Err(RpcError::Protocol {
-                code,
-                message,
-                data,
-            }) => Err(RpcError::Protocol {
-                code,
-                message,
-                data,
-            }
-            .into_anyhow(&self.config.name)),
-            Err(RpcError::NeedsSignIn(reason)) => {
-                drop(state);
-                self.alive.store(false, Ordering::Release);
-                *self.tools.lock().await = Vec::new();
-                *self.state.lock().await = None;
-                if let Ok(mut h) = self.health.lock() {
-                    *h = ServerHealth::NeedsSignIn(reason.clone());
-                }
-                Err(RpcError::NeedsSignIn(reason).into_anyhow(&self.config.name))
-            }
-            Err(RpcError::Transport(err)) => {
-                let is_stdio = matches!(state.as_ref(), Some(TransportState::Stdio(_)));
-                drop(state);
-                if is_stdio {
-                    let msg = format_error_with_stderr(&format!("{err:#}"), &self.stderr_tail);
-                    if let Ok(mut h) = self.health.lock() {
-                        *h = ServerHealth::Down(msg);
-                    }
-                    self.kill().await;
-                }
-                Err(err)
-            }
-            Err(RpcError::HttpStatus { status, message }) => {
-                drop(state);
-                Err(RpcError::HttpStatus { status, message }.into_anyhow(&self.config.name))
-            }
+            Err(err) => Err(self
+                .handle_rpc_error_for_gen(effective_gen, err, is_stdio)
+                .await),
         }
     }
 }
@@ -408,7 +425,7 @@ async fn collect_input_responses(
     request_state: &Value,
     elicit_tx: &mut Option<mpsc::Sender<ElicitExchange>>,
     timeout: Duration,
-) -> Result<Option<Value>> {
+) -> std::result::Result<Option<Value>, RpcError> {
     let mut responses = serde_json::Map::new();
     for (name, request) in input_requests {
         let Some(kind) = input_request_kind(request) else {
@@ -422,7 +439,11 @@ async fn collect_input_responses(
             continue;
         };
         let Some(elicit_tx) = elicit_tx.as_mut() else {
-            bail!("MCP server requires elicitation input, but no user channel is available; decline the call or run interactively");
+            return Err(RpcError::Protocol {
+                code: None,
+                message: "MCP server requires elicitation input, but no user channel is available; decline the call or run interactively".to_string(),
+                data: None,
+            });
         };
         let elicit = ElicitRequest::parse(kind, request);
         let (reply_tx, reply_rx) = oneshot::channel();

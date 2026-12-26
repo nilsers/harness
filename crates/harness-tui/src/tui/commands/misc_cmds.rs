@@ -357,8 +357,8 @@ pub(super) async fn mcp_cmd(
                 app.scroll_to_bottom();
                 return;
             }
-            let (server_name, tx_opt) = match app.pending_mcp_auth.as_mut() {
-                Some(pending) => (pending.server_name.clone(), pending.paste_tx.take()),
+            let (server_name, tx_opt) = match app.pending_mcp_auth.as_ref() {
+                Some(pending) => (pending.server_name.clone(), pending.paste_tx.clone()),
                 None => {
                     app.push_transcript(TranscriptItem::Error(
                         "No MCP OAuth sign-in is currently waiting for a callback.".to_string(),
@@ -368,13 +368,19 @@ pub(super) async fn mcp_cmd(
                 }
             };
             if let Some(tx) = tx_opt {
-                let _ = tx.send(sub_arg.to_string());
-                app.push_transcript(TranscriptItem::System(format!(
-                    "Submitted OAuth callback URL for '{server_name}'…"
-                )));
+                if tx.send(sub_arg.to_string()).is_ok() {
+                    app.push_transcript(TranscriptItem::System(format!(
+                        "Submitted OAuth callback URL for '{server_name}'…"
+                    )));
+                } else {
+                    app.push_transcript(TranscriptItem::Error(
+                        "The active MCP OAuth sign-in is no longer waiting for a callback."
+                            .to_string(),
+                    ));
+                }
             } else {
                 app.push_transcript(TranscriptItem::Error(
-                    "Callback URL was already submitted for the active sign-in.".to_string(),
+                    "The active MCP OAuth sign-in is no longer waiting for a callback.".to_string(),
                 ));
             }
             app.scroll_to_bottom();
@@ -664,15 +670,17 @@ pub(super) async fn jobs_cmd(app: &mut UiState, rest: &str) {
     let arg = rest.trim();
     let result = if arg.is_empty() || arg == "list" {
         let dir = app.jobs_dir.clone().unwrap_or_else(jobs::jobs_dir);
-        let mut jobs = jobs::list_jobs_in(&dir);
-        jobs.retain(|j| {
-            if j.state.is_running() {
-                let settled = jobs::refresh_job_meta_settled(&dir, j.clone());
-                settled.state == j.state
+        let raw_jobs = jobs::list_jobs_raw_in(&dir);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut jobs = Vec::with_capacity(raw_jobs.len());
+        for job in raw_jobs {
+            if job.state.is_running() {
+                let settled = jobs::refresh_job_meta_settled_async(&dir, job, deadline).await;
+                jobs.push(settled);
             } else {
-                true
+                jobs.push(job);
             }
-        });
+        }
         let list = jobs::format_list(&jobs);
         if list.is_empty() {
             "No background jobs.".to_string()

@@ -38,6 +38,7 @@ pub struct HostIpcServer {
     socket_path: PathBuf,
     token: String,
     task: JoinHandle<()>,
+    conn_tasks: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl HostIpcServer {
@@ -62,6 +63,9 @@ impl HostIpcServer {
 
         let token = generate_ipc_token();
         let expected_token = token.clone();
+        let conn_tasks: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let conn_tasks_bg = Arc::clone(&conn_tasks);
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -69,7 +73,7 @@ impl HostIpcServer {
                 };
                 let handler = Arc::clone(&handler);
                 let expected = expected_token.clone();
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     let (read_half, mut write_half) = stream.into_split();
                     let mut reader = BufReader::new(read_half);
                     let mut line = String::new();
@@ -91,6 +95,9 @@ impl HostIpcServer {
                         }
                     }
                 });
+                let mut tasks = conn_tasks_bg.lock().unwrap_or_else(|e| e.into_inner());
+                tasks.retain(|h| !h.is_finished());
+                tasks.push(handle);
             }
         });
 
@@ -98,7 +105,15 @@ impl HostIpcServer {
             socket_path,
             token,
             task,
+            conn_tasks,
         })
+    }
+
+    pub fn abort_connections(&self) {
+        let mut tasks = self.conn_tasks.lock().unwrap_or_else(|e| e.into_inner());
+        for handle in tasks.drain(..) {
+            handle.abort();
+        }
     }
 
     pub fn socket_path(&self) -> &Path {
@@ -113,6 +128,7 @@ impl HostIpcServer {
 impl Drop for HostIpcServer {
     fn drop(&mut self) {
         self.task.abort();
+        self.abort_connections();
         let _ = std::fs::remove_file(&self.socket_path);
     }
 }

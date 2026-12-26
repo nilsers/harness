@@ -105,6 +105,7 @@ pub struct McpManager {
     skipped: Vec<SkippedMcpServer>,
     env_filter: Option<String>,
     index: RwLock<ToolIndex>,
+    index_rebuild_lock: tokio::sync::Mutex<()>,
 }
 
 impl McpManager {
@@ -197,6 +198,7 @@ impl McpManager {
             skipped: Vec::new(),
             env_filter: None,
             index: RwLock::new(ToolIndex::default()),
+            index_rebuild_lock: tokio::sync::Mutex::new(()),
         };
         manager.rebuild_index().await;
         manager
@@ -208,10 +210,12 @@ impl McpManager {
             skipped: Vec::new(),
             env_filter: None,
             index: RwLock::new(ToolIndex::default()),
+            index_rebuild_lock: tokio::sync::Mutex::new(()),
         }
     }
 
     pub async fn rebuild_index(&self) {
+        let _rebuild_guard = self.index_rebuild_lock.lock().await;
         let mut by_wire = HashMap::new();
         let mut server_wire_tools = HashMap::new();
         let mut used: HashSet<String> =
@@ -250,7 +254,7 @@ impl McpManager {
         open_browser: bool,
         callback_timeout: Duration,
         progress_tx: Option<mpsc::UnboundedSender<String>>,
-        paste_rx: Option<oneshot::Receiver<String>>,
+        paste_rx: Option<mpsc::UnboundedReceiver<String>>,
         cancel_rx: Option<oneshot::Receiver<()>>,
     ) -> Result<usize> {
         let server = self.find_server(server_name)?;
@@ -284,10 +288,13 @@ impl McpManager {
         Ok(count)
     }
 
-    /// Remove the stored trust record for a server entry.
+    /// Remove the stored trust record for a server entry, stop any live
+    /// connection, and refresh the tool index.
     pub async fn untrust_server(&self, server_name: &str) -> Result<bool> {
         let server = self.find_server(server_name)?;
-        server.untrust().await
+        let existed = server.untrust().await?;
+        self.rebuild_index().await;
+        Ok(existed)
     }
 
     /// Reconnect a trusted server and refresh the tool index.
@@ -451,9 +458,7 @@ impl McpManager {
             self.rebuild_index().await;
         }
         let res = server.call(&info.tool, args, elicit_tx).await;
-        if server.needs_sign_in()
-            || matches!(server.status(), McpServerStatus::AwaitingTrust { .. })
-        {
+        if !server.is_up() {
             self.rebuild_index().await;
         }
         res
@@ -465,6 +470,7 @@ impl McpManager {
         };
         if let Some(server) = self.servers.iter().find(|s| s.name() == info.server) {
             server.kill().await;
+            self.rebuild_index().await;
         }
     }
 

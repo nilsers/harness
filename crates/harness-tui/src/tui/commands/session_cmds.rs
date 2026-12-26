@@ -84,14 +84,15 @@ pub(super) async fn new_cmd(
     app.transcript.clear();
     app.transcript_timestamps.clear();
     app.expanded_items.clear();
-    app.selection = None;
-    app.search = Default::default();
+    app.reset_transient_session_state();
+    app.snapshots = harness_agent::snapshots::SnapshotStore::for_workdir(&app.workdir);
     app.scroll_to_bottom();
     app.prompt_tokens = 0;
     app.completion_tokens = 0;
     app.total_tokens = 0;
     app.context_tokens = 0;
     app.session_cost = 0.0;
+    app.turn_count = 0;
     app.refresh_recent_sessions();
     app.push_transcript(TranscriptItem::System(format!(
         "Started new session {}.",
@@ -187,8 +188,15 @@ pub(super) fn history_cmd(app: &mut UiState, rest: &str) {
     app.scroll_to_bottom();
 }
 
-pub(super) fn undo_cmd(app: &mut UiState, rest: &str) {
-    let Some(store) = app.snapshots.as_ref() else {
+pub(super) async fn undo_cmd(app: &mut UiState, active_task: &Option<ActiveTask>, rest: &str) {
+    if active_task.is_some() {
+        app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+        return;
+    }
+    if let Some(pending) = app.pending_snapshot_finish.take() {
+        let _ = pending.await;
+    }
+    let Some(store) = app.snapshots.clone() else {
         app.push_transcript(TranscriptItem::Error(
             "Snapshot store is unavailable for this folder.".to_string(),
         ));
@@ -196,7 +204,14 @@ pub(super) fn undo_cmd(app: &mut UiState, rest: &str) {
         return;
     };
     let n: usize = rest.trim().parse().ok().filter(|&n| n > 0).unwrap_or(1);
-    match store.undo_last_turns(n) {
+    let outcome = tokio::task::spawn_blocking(move || store.undo_last_turns(n)).await;
+    let outcome = match outcome {
+        Ok(res) => res,
+        Err(err) => Err(harness_agent::snapshots::RestoreError::GitFailed(format!(
+            "undo task failed: {err}"
+        ))),
+    };
+    match outcome {
         Ok(outcome) => {
             if outcome.changes.is_empty() {
                 app.push_transcript(TranscriptItem::System(

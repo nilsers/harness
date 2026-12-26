@@ -46,10 +46,18 @@ impl SeqGenerator {
     }
 }
 
+#[derive(Default)]
+struct DeliveryState {
+    last_submitted: Option<HerdrSnapshot>,
+    last_delivered: Option<HerdrSnapshot>,
+    in_flight: bool,
+}
+
 struct SharedWorkerState {
     env: HerdrEnv,
     seq: SeqGenerator,
     pending_tx: watch::Sender<Option<HerdrSnapshot>>,
+    delivery: std::sync::Mutex<DeliveryState>,
     report_timeout: Duration,
     release_timeout: Duration,
 }
@@ -57,7 +65,6 @@ struct SharedWorkerState {
 struct ActiveReporter {
     shared: Arc<SharedWorkerState>,
     worker: JoinHandle<()>,
-    last_submitted: Option<HerdrSnapshot>,
 }
 
 pub struct HerdrReporter {
@@ -82,6 +89,7 @@ impl HerdrReporter {
             env,
             seq: SeqGenerator::new(),
             pending_tx,
+            delivery: std::sync::Mutex::new(DeliveryState::default()),
             report_timeout,
             release_timeout,
         });
@@ -90,11 +98,7 @@ impl HerdrReporter {
             run_worker(worker_shared, pending_rx).await;
         });
         Self {
-            active: Some(ActiveReporter {
-                shared,
-                worker,
-                last_submitted: None,
-            }),
+            active: Some(ActiveReporter { shared, worker }),
         }
     }
 
@@ -102,10 +106,22 @@ impl HerdrReporter {
         let Some(ref mut active) = self.active else {
             return;
         };
-        if active.last_submitted.as_ref() == Some(&snapshot) {
-            return;
+        {
+            let mut guard = active
+                .shared
+                .delivery
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Only deduplicate when the exact snapshot was ALREADY delivered,
+            // is the latest submitted value, and no report is in flight.
+            if !guard.in_flight
+                && guard.last_delivered.as_ref() == Some(&snapshot)
+                && guard.last_submitted.as_ref() == Some(&snapshot)
+            {
+                return;
+            }
+            guard.last_submitted = Some(snapshot.clone());
         }
-        active.last_submitted = Some(snapshot.clone());
         let _ = active.shared.pending_tx.send(Some(snapshot));
     }
 
@@ -119,7 +135,7 @@ impl HerdrReporter {
 
         let seq = active.shared.seq.next();
         let args = build_release_args(&active.shared.env.pane_id, seq);
-        run_herdr_command(&active.shared.env, &args, active.shared.release_timeout).await;
+        let _ = run_herdr_command(&active.shared.env, &args, active.shared.release_timeout).await;
     }
 }
 
@@ -142,9 +158,24 @@ async fn run_worker(
         let Some(snapshot) = pending_rx.borrow_and_update().clone() else {
             continue;
         };
+        {
+            let mut guard = shared.delivery.lock().unwrap_or_else(|e| e.into_inner());
+            guard.in_flight = true;
+        }
         let seq = shared.seq.next();
         let args = build_report_args(&shared.env.pane_id, seq, &snapshot);
-        run_herdr_command(&shared.env, &args, shared.report_timeout).await;
+        let ok = run_herdr_command(&shared.env, &args, shared.report_timeout).await;
+        {
+            let mut guard = shared.delivery.lock().unwrap_or_else(|e| e.into_inner());
+            guard.in_flight = false;
+            if ok {
+                guard.last_delivered = Some(snapshot);
+            } else {
+                // Clear dedup state on transient failure so the next `report()` retries.
+                guard.last_delivered = None;
+                guard.last_submitted = None;
+            }
+        }
     }
 }
 
@@ -195,7 +226,7 @@ fn build_release_args(pane_id: &str, seq: u64) -> Vec<String> {
     ]
 }
 
-async fn run_herdr_command(env: &HerdrEnv, args: &[String], timeout: Duration) {
+async fn run_herdr_command(env: &HerdrEnv, args: &[String], timeout: Duration) -> bool {
     let mut cmd = Command::new(&env.bin_path);
     cmd.args(args)
         .env_remove("OSC7577_TOKEN")
@@ -212,16 +243,19 @@ async fn run_herdr_command(env: &HerdrEnv, args: &[String], timeout: Duration) {
                     &format!("herdr {:?} exited with {status}", args.get(1)),
                 );
             }
+            status.success()
         }
         Ok(Err(err)) => {
             if debug_log::is_enabled() {
                 debug_log::log("herdr", &format!("failed to spawn herdr: {err}"));
             }
+            false
         }
         Err(_) => {
             if debug_log::is_enabled() {
                 debug_log::log("herdr", "herdr command timed out");
             }
+            false
         }
     }
 }

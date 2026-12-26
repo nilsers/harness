@@ -205,12 +205,18 @@ impl HookRegistry {
             return None;
         }
         let body = event.payload(&self.session_id, workdir).to_string();
+        let can_block = matches!(event, HookEvent::PreToolUse { .. });
         for spec in list {
             let outcome = run_hook(spec, &body, workdir).await;
             match classify(&outcome, spec.timeout_secs) {
                 HookVerdict::Ok => {}
                 HookVerdict::Warn(reason) => warn(event.name(), &reason),
-                HookVerdict::Block(reason) => return Some(reason),
+                HookVerdict::Block(reason) => {
+                    if can_block {
+                        return Some(reason);
+                    }
+                    warn(event.name(), &reason);
+                }
             }
         }
         None
@@ -246,32 +252,55 @@ fn warn(event: &str, reason: &str) {
 }
 
 async fn run_hook(spec: &HookSpec, body: &str, workdir: &Path) -> HookOutcome {
-    let mut child = match Command::new("sh")
-        .arg("-c")
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
         .arg(&spec.command)
         .current_dir(workdir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
+        .kill_on_drop(true);
+    #[cfg(unix)]
     {
+        cmd.process_group(0);
+    }
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(err) => return HookOutcome::SpawnFailed(err.to_string()),
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(body.as_bytes()).await;
-    }
+    let mut pg_guard = harness_code::process::ProcessGroupKillGuard::new(child.id());
+    let mut stdin = child.stdin.take();
+    let body_bytes = body.as_bytes().to_vec();
     let timeout = Duration::from_secs(spec.timeout_secs.max(MIN_HOOK_TIMEOUT_SECS));
-    let outcome = tokio::time::timeout(timeout, child.wait_with_output()).await;
-    match outcome {
-        Ok(Ok(output)) => HookOutcome::Exit {
-            code: output.status.code().unwrap_or(-1),
-            stdout: bounded_string(&output.stdout),
-            stderr: bounded_string(&output.stderr),
-        },
-        Ok(Err(err)) => HookOutcome::SpawnFailed(err.to_string()),
-        Err(_) => HookOutcome::Timeout,
+
+    let run_fut = async {
+        if let Some(mut pipe) = stdin.take() {
+            let _ = pipe.write_all(&body_bytes).await;
+            let _ = pipe.shutdown().await;
+            drop(pipe);
+        }
+        child.wait_with_output().await
+    };
+
+    match tokio::time::timeout(timeout, run_fut).await {
+        Ok(Ok(output)) => {
+            pg_guard.disarm();
+            HookOutcome::Exit {
+                code: output.status.code().unwrap_or(-1),
+                stdout: bounded_string(&output.stdout),
+                stderr: bounded_string(&output.stderr),
+            }
+        }
+        Ok(Err(err)) => {
+            pg_guard.disarm();
+            HookOutcome::SpawnFailed(err.to_string())
+        }
+        Err(_) => {
+            // Dropping `pg_guard` synchronously kills the entire process group
+            // including any grandchildren spawned by the shell hook.
+            drop(pg_guard);
+            HookOutcome::Timeout
+        }
     }
 }
 
@@ -334,12 +363,24 @@ struct HookEntry {
 
 fn normalize_specs(value: &serde_json::Value) -> Vec<HookSpec> {
     let items: Vec<serde_json::Value> = match value {
-        serde_json::Value::String(s) if !s.trim().is_empty() => vec![serde_json::json!(s)],
+        serde_json::Value::String(s) if !s.trim().is_empty() => {
+            vec![serde_json::Value::String(s.clone())]
+        }
         serde_json::Value::Array(list) => list.clone(),
         _ => Vec::new(),
     };
     let mut out = Vec::new();
     for item in items {
+        if let Some(cmd) = item.as_str() {
+            let trimmed = cmd.trim();
+            if !trimmed.is_empty() {
+                out.push(HookSpec {
+                    command: trimmed.to_string(),
+                    timeout_secs: DEFAULT_HOOK_TIMEOUT_SECS,
+                });
+            }
+            continue;
+        }
         let entry: HookEntry = match serde_json::from_value(item) {
             Ok(entry) => entry,
             Err(_) => continue,
@@ -535,6 +576,52 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(seen["hook_event_name"], "SessionStart");
         assert_eq!(seen["session_id"], "test-session");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn string_shorthand_hooks_parse_and_observational_exit_2_does_not_short_circuit() {
+        let specs = normalize_specs(&serde_json::json!(["echo one", {"command": "echo two"}]));
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].command, "echo one");
+        assert_eq!(specs[1].command, "echo two");
+
+        let tmp = tmp_dir("obs_exit2");
+        let marker = tmp.join("second_ran");
+        let first = script(&tmp, "first.sh", "#!/bin/sh\ncat > /dev/null\nexit 2\n");
+        let second = script(
+            &tmp,
+            "second.sh",
+            &format!("#!/bin/sh\ncat > /dev/null\ntouch {}\n", marker.display()),
+        );
+        let reg = HookRegistry {
+            specs: BTreeMap::from([(
+                "PostToolUse",
+                vec![
+                    HookSpec {
+                        command: first,
+                        timeout_secs: 5,
+                    },
+                    HookSpec {
+                        command: second,
+                        timeout_secs: 5,
+                    },
+                ],
+            )]),
+            session_id: "sid".into(),
+        };
+        let event = HookEvent::PostToolUse {
+            tool_name: "bash".into(),
+            tool_input: "{}".into(),
+            tool_response: "ok".into(),
+            exit_code: Some(0),
+            duration_ms: 1,
+        };
+        assert!(reg.run_event(&event, &tmp).await.is_none());
+        assert!(
+            marker.exists(),
+            "second observational hook must still run when first exits 2"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

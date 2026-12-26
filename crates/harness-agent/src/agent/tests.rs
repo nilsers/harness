@@ -132,17 +132,32 @@ impl harness_providers::Provider for MockProvider {
                     text.into_owned(),
                 )));
             }
+            let mut has_tool_calls = false;
             if let Some(calls) = &choice.message.tool_calls {
+                has_tool_calls = !calls.is_empty();
                 for call in calls {
                     events.push(Ok(harness_providers::ProviderEvent::ToolCallStart {
                         id: call.id.clone(),
                         name: call.function.name.clone(),
                     }));
-                    events.push(Ok(harness_providers::ProviderEvent::ToolCallArgsDelta(
-                        call.function.arguments.clone(),
-                    )));
+                    if !call.function.arguments.is_empty() {
+                        events.push(Ok(harness_providers::ProviderEvent::ToolCallArgsDelta {
+                            id: call.id.clone(),
+                            delta: call.function.arguments.clone(),
+                        }));
+                    }
                 }
             }
+            if let Some(usage) = response.usage {
+                events.push(Ok(harness_providers::ProviderEvent::Usage(usage)));
+            }
+            let stop_reason = if has_tool_calls {
+                harness_providers::StopReason::ToolCalls
+            } else {
+                harness_providers::StopReason::EndTurn
+            };
+            events.push(Ok(harness_providers::ProviderEvent::Done(stop_reason)));
+            return Ok(Box::pin(futures_util::stream::iter(events)));
         }
         if let Some(usage) = response.usage {
             events.push(Ok(harness_providers::ProviderEvent::Usage(usage)));
@@ -3465,4 +3480,335 @@ fn event_projection_matches_current_history_for_turns_and_compaction() {
     assert_eq!(projected.len(), 4);
     assert_eq!(projected[3].tool_call_id.as_deref(), Some("call"));
     assert_eq!(projected[3].text_lossy(), "masked");
+}
+
+#[tokio::test]
+async fn tier1_offload_returns_offloaded_and_did_compact_true() {
+    let client = Arc::new(MockProvider::new(vec![]));
+    let mut cfg = test_config();
+    cfg.context_window = Some(64_000);
+    cfg.compact_tokens = Some(14_000);
+    cfg.max_output_bytes = Some(64_000);
+    cfg.compact_message_count = 0;
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+
+    let big = "x".repeat(56_000);
+    agent.load_messages(vec![
+        Message::system("sys".to_string()),
+        Message::user("Task"),
+        Message {
+            role: MessageRole::Assistant,
+            content: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "old_call".to_string(),
+                kind: "function".to_string(),
+                function: FunctionCall {
+                    name: "bash".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            }]),
+            tool_call_id: None,
+        },
+        Message::tool("old_call", &big),
+        Message::assistant("Earlier progress note."),
+        Message::user("Continue"),
+    ]);
+    agent.recompute_context_tokens();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let outcome = agent
+        .compact_with_mode(super::compaction::CompactionMode::BetweenTurns, false, &tx)
+        .await;
+    assert_eq!(outcome, super::compaction::CompactionOutcome::Offloaded);
+    assert!(outcome.did_compact());
+}
+
+#[test]
+fn recent_group_messages_omits_system_and_multi_tool_aged_limit_masks_earlier_groups() {
+    let client = Arc::new(MockProvider::new(vec![]));
+    let mut cfg = test_config();
+    cfg.context_window = Some(32_000);
+    cfg.compact_tokens = Some(10_000);
+    cfg.compact_message_count = 0;
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+
+    let big = "y".repeat(6000);
+    // Group 0: system
+    // Group 1: user + assistant(2 calls) + 2 tools (total 4 msgs in group 1!)
+    // Groups 2..7: 6 recent user+assistant pairs so group 1 is aged.
+    let mut msgs = vec![
+        Message::system("sys"),
+        Message::user("turn 0"),
+        Message {
+            role: MessageRole::Assistant,
+            content: None,
+            tool_calls: Some(vec![
+                ToolCall {
+                    id: "c1".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                },
+                ToolCall {
+                    id: "c2".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "bash".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                },
+            ]),
+            tool_call_id: None,
+        },
+        Message::tool("c1", &big),
+        Message::tool("c2", &big),
+    ];
+    for i in 1..=6 {
+        msgs.push(Message::user(format!("u{i}")));
+        msgs.push(Message::assistant(format!("a{i}")));
+    }
+    agent.load_messages(msgs);
+    let mut current = agent.messages();
+    let (changed, saved) = super::compaction::mask_aged_tool_observations(&mut current, "test");
+    assert!(
+        changed && saved > 0,
+        "both tool outputs in aged multi-tool group must be masked"
+    );
+    let masked_count = current
+        .iter()
+        .filter(|m| {
+            m.role == MessageRole::Tool
+                && m.text()
+                    .is_some_and(|t| t.starts_with("[tool output masked:"))
+        })
+        .count();
+    assert_eq!(masked_count, 2);
+
+    // Ensure cache-aligned summary preserves single leading system message and avoids empty stubs.
+    let recent = super::compaction::recent_group_messages(&current, 3);
+    assert!(
+        recent.iter().all(|m| m.role != MessageRole::System),
+        "recent_group_messages must never duplicate the leading System prompt"
+    );
+}
+
+#[test]
+fn shrinking_context_window_immediately_recomputes_context_tokens() {
+    let client = Arc::new(MockProvider::new(vec![]));
+    let mut cfg = test_config();
+    cfg.context_window = None;
+    cfg.model = Some("gpt-4o".to_string());
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+    assert!(agent.budgets().context_window >= 128_000);
+    agent.load_messages(vec![
+        Message::system("sys"),
+        Message::user("a".repeat(20_000)),
+    ]);
+    // Simulate stale low API-reported tokens from an earlier turn.
+    agent.context_tokens = 10;
+    agent.context_tokens_stale = false;
+
+    let outcome = agent.set_model_context_pref(Some(16_384));
+    assert_eq!(outcome.budgets.context_window, 16_384);
+    assert!(
+        agent.context_tokens > 1_000,
+        "shrinking context window must recompute context_tokens immediately, got {}",
+        agent.context_tokens
+    );
+    assert!(!agent.context_tokens_stale);
+}
+
+#[tokio::test]
+async fn approve_all_refused_if_user_switched_to_plan_mode_before_reply() {
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("call_plan", "echo mutate", 50),
+        text_response("ok", 50),
+    ]));
+    let cfg = test_config();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Confirm), tx);
+
+    let _cancel = handle.submit_turn("run echo".to_string(), Vec::new());
+
+    let mut saw_declined = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await {
+            Ok(Some(AgentEvent::RequestApproval { reply, .. })) => {
+                // Switch to Plan Mode BEFORE sending ApproveAll.
+                handle.set_mode(ExecutionMode::Plan);
+                // Let the watch update become visible before sending the reply.
+                tokio::task::yield_now().await;
+                let _ = reply.send(super::ApprovalDecision::ApproveAll);
+            }
+            Ok(Some(AgentEvent::ToolDeclined { .. })) => {
+                saw_declined = true;
+            }
+            Ok(Some(AgentEvent::TurnFinished)) => break,
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+    assert!(
+        saw_declined,
+        "ApproveAll arriving after switching to Plan Mode must decline instead of mutating"
+    );
+}
+
+#[tokio::test]
+async fn compact_with_cancel_returns_promptly_when_cancelled() {
+    struct HangingProvider;
+    #[async_trait::async_trait]
+    impl super::Provider for HangingProvider {
+        async fn chat_completion(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+        ) -> anyhow::Result<ChatCompletionResponse> {
+            std::future::pending().await
+        }
+    }
+
+    let cfg = test_config();
+    let mut agent = Agent::new(Arc::new(HangingProvider), &cfg, ExecutionMode::Auto);
+    let mut msgs = vec![Message::system("sys")];
+    for i in 0..10 {
+        msgs.push(Message::user(format!("msg {i}")));
+        msgs.push(Message::assistant(format!("reply {i}")));
+    }
+    agent.load_messages(msgs);
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let handle = AgentHandle::spawn(agent, tx);
+    let cancel = super::CancelToken::new();
+    let cancel_trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        cancel_trigger.cancel();
+    });
+
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        handle.compact_with_cancel(cancel),
+    )
+    .await;
+    assert!(
+        res.is_ok(),
+        "compact_with_cancel must wake promptly on CancelToken"
+    );
+}
+
+#[tokio::test]
+async fn snapshot_reflects_turn_messages_before_turn_finished_is_observed() {
+    let client = Arc::new(MockProvider::new(vec![text_response("final answer", 120)]));
+    let cfg = test_config();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx);
+
+    let _cancel = handle.submit_turn("hello snapshot".to_string(), Vec::new());
+    while let Some(ev) = rx.recv().await {
+        if matches!(ev, AgentEvent::TurnFinished) {
+            let snap = handle.snapshot();
+            assert!(
+                snap.messages
+                    .iter()
+                    .any(|m| m.text().is_some_and(|t| t.contains("final answer"))),
+                "snapshot must already include the final answer when TurnFinished arrives"
+            );
+            break;
+        }
+    }
+}
+
+#[test]
+fn task_store_delete_checked_rejects_external_modification() {
+    let dir = std::env::temp_dir().join(format!(
+        "harness_task_del_checked_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    ));
+    let store = crate::tasks::TaskStore::in_dir(dir.clone());
+    let mut list = crate::tasks::TaskList::default();
+    let _ = list.apply_action(crate::tool::TasksArgs {
+        action: crate::tool::TaskAction::Plan,
+        steps: Some(vec!["Step 1".to_string()]),
+        id: None,
+        next_id: None,
+        note: None,
+    });
+    let saved_rev = match store.save_checked("sess1", &list, None) {
+        Ok(rev) => rev,
+        Err(e) => panic!("save_checked failed: {e}"),
+    };
+    // External editor modifies the task file on disk.
+    let path = dir.join("sess1.md");
+    if let Err(e) = std::fs::write(&path, "# Tasks\n\n- [ ] External edit\n") {
+        panic!("write external edit: {e}");
+    }
+    let del_res = store.delete_checked("sess1", Some(&saved_rev));
+    assert!(
+        del_res.is_err(),
+        "delete_checked must refuse to delete a file modified externally"
+    );
+    assert!(
+        path.exists(),
+        "externally edited task file must remain on disk"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn cancelling_execute_code_syncs_committed_tasks_back_to_agent_snapshot() {
+    let script = concat!(
+        "import time\n",
+        "h.tasks.plan(['committed before cancel'])\n",
+        "time.sleep(30)\n"
+    );
+    let client = Arc::new(MockProvider::new(vec![Ok(ChatCompletionResponse {
+        choices: vec![Choice {
+            message: Message {
+                role: MessageRole::Assistant,
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "call_py_tasks".to_string(),
+                    kind: "function".to_string(),
+                    function: FunctionCall {
+                        name: "execute_code".to_string(),
+                        arguments: serde_json::json!({ "code": script }).to_string(),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+        }],
+        usage: None,
+    })]));
+
+    let cfg = test_config();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = AgentHandle::spawn(Agent::new(client, &cfg, ExecutionMode::Auto), tx);
+    let cancel = handle.submit_turn("plan and sleep".to_string(), Vec::new());
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await {
+            Ok(Some(AgentEvent::TasksUpdated(list))) if list.total() == 1 => {
+                cancel.cancel();
+            }
+            Ok(Some(AgentEvent::TurnFinished)) => break,
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => break,
+        }
+    }
+
+    let snap = handle.snapshot();
+    assert_eq!(
+        snap.tasks.total(),
+        1,
+        "tasks committed via IPC before execute_code cancellation must sync back to agent.tasks"
+    );
+    assert_eq!(snap.tasks.items[0].title, "committed before cancel");
 }

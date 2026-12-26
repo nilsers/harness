@@ -9,8 +9,8 @@ pub use job_log::{
     DEFAULT_JOB_TIMEOUT_SECS,
 };
 pub use meta::{
-    jobs_dir, list_jobs_in, refresh_job_meta, refresh_job_meta_settled, JobCommand, JobState,
-    MAX_JOB_TIMEOUT_SECS,
+    jobs_dir, list_jobs_in, list_jobs_raw_in, refresh_job_meta, refresh_job_meta_settled_async,
+    JobCommand, JobState, MAX_JOB_TIMEOUT_SECS,
 };
 pub use registry::JobRegistry;
 
@@ -194,6 +194,74 @@ mod tests {
         let path = log_path_of_in(&dir, spawned.id).unwrap();
         let text = tail_bytes(&path, 4096).unwrap();
         assert!(text.contains("hello-from-job"), "got: {text}");
+
+        registry.cleanup_all();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn job_state_serde_distinguishes_killed_and_timed_out() {
+        let killed_json = match serde_json::to_string(&JobState::Killed) {
+            Ok(s) => s,
+            Err(e) => panic!("serialize killed: {e}"),
+        };
+        let timeout_json = match serde_json::to_string(&JobState::TimedOut) {
+            Ok(s) => s,
+            Err(e) => panic!("serialize timed out: {e}"),
+        };
+        assert_ne!(killed_json, timeout_json);
+        let killed: JobState = match serde_json::from_str(&killed_json) {
+            Ok(s) => s,
+            Err(e) => panic!("deserialize killed: {e}"),
+        };
+        let timed_out: JobState = match serde_json::from_str(&timeout_json) {
+            Ok(s) => s,
+            Err(e) => panic!("deserialize timed out: {e}"),
+        };
+        assert_eq!(killed, JobState::Killed);
+        assert_eq!(timed_out, JobState::TimedOut);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn registry_reconciles_disk_emits_once_and_preserves_external_kill() {
+        let dir = tmp_dir("reconcile");
+        let mut registry = JobRegistry::with_dir(dir.clone());
+        let fast = match registry
+            .spawn("echo ok", std::env::temp_dir().as_path(), 30)
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => panic!("spawn fast: {e}"),
+        };
+        let waited = wait_job_in(&dir, fast.id, Duration::from_secs(10)).await;
+        assert!(matches!(
+            waited,
+            Ok(ref m) if m.state == JobState::Done { exit_code: Some(0) }
+        ));
+
+        let finished_1 = registry.take_newly_finished();
+        assert_eq!(finished_1.len(), 1);
+        assert_eq!(finished_1[0].state, JobState::Done { exit_code: Some(0) });
+        assert!(!registry.has_running());
+        // Second call must emit nothing (at-most-once notification).
+        assert!(registry.take_newly_finished().is_empty());
+
+        // External kill must remain JobState::Killed (never clobbered by monitor).
+        let slow = match registry
+            .spawn("sleep 30", std::env::temp_dir().as_path(), 30)
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => panic!("spawn slow: {e}"),
+        };
+        assert!(kill_job_in(&dir, slow.id).await.is_ok());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let reloaded = load_meta_in(&dir, slow.id);
+        assert!(matches!(
+            reloaded,
+            Some(ref m) if m.state == JobState::Killed
+        ));
 
         registry.cleanup_all();
         std::fs::remove_dir_all(&dir).ok();

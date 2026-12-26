@@ -2,15 +2,14 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use reqwest::Client;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::debug_log;
 
 use crate::sse::SseAccumulator;
-use crate::Provider;
 use crate::{
     ChatCompletionRequest, ChatCompletionResponse, ContentPart, Message, MessageContent,
     ModelEntry, ModelsResponse, ReasoningEffort, StreamChunk, StreamOptions, ToolDefinition,
@@ -20,14 +19,18 @@ const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_READ_TIMEOUT_SECS: u64 = 120;
 const MODELS_FETCH_TIMEOUT_SECS: u64 = 15;
 
+struct ModelConfig {
+    model: String,
+    reasoning_efforts_by_model: BTreeMap<String, Option<ReasoningEffort>>,
+}
+
 pub struct OpenAiClient {
     http: Client,
     base_url: String,
     api_key: Option<String>,
-    model: RwLock<String>,
     initial_model: String,
     initial_reasoning_effort: Option<ReasoningEffort>,
-    reasoning_efforts_by_model: RwLock<BTreeMap<String, Option<ReasoningEffort>>>,
+    model_config: RwLock<ModelConfig>,
     model_context_windows: RwLock<BTreeMap<String, u64>>,
     model_reasoning_efforts: RwLock<BTreeMap<String, Vec<ReasoningEffort>>>,
 }
@@ -49,20 +52,33 @@ impl OpenAiClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
             initial_model: model.clone(),
-            model: RwLock::new(model),
             initial_reasoning_effort: reasoning_effort,
-            reasoning_efforts_by_model: RwLock::new(BTreeMap::new()),
+            model_config: RwLock::new(ModelConfig {
+                model,
+                reasoning_efforts_by_model: BTreeMap::new(),
+            }),
             model_context_windows: RwLock::new(BTreeMap::new()),
             model_reasoning_efforts: RwLock::new(BTreeMap::new()),
         }
     }
 
     pub fn seed_reasoning_effort_prefs(&self, entries: BTreeMap<String, Option<ReasoningEffort>>) {
-        let mut guard = self
+        let mut guard = self.model_config.write().unwrap_or_else(|e| e.into_inner());
+        guard.reasoning_efforts_by_model.extend(entries);
+    }
+
+    pub fn snapshot_model_and_effort(&self) -> (String, Option<ReasoningEffort>) {
+        let guard = self.model_config.read().unwrap_or_else(|e| e.into_inner());
+        let effort = guard
             .reasoning_efforts_by_model
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        guard.extend(entries);
+            .get(guard.model.trim())
+            .copied()
+            .unwrap_or_else(|| {
+                (guard.model.trim() == self.initial_model.trim())
+                    .then_some(self.initial_reasoning_effort)
+                    .flatten()
+            });
+        (guard.model.clone(), effort)
     }
 
     pub fn seed_reported_reasoning_efforts(&self, entries: &[ModelEntry]) {
@@ -169,45 +185,354 @@ impl OpenAiClient {
     }
 
     pub fn current_model(&self) -> String {
-        self.model.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.model_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .clone()
     }
 
     pub async fn provider_stream(
         &self,
         request: crate::CanonicalRequest,
     ) -> Result<crate::ProviderStream, crate::ProviderError> {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let messages = request.messages.clone();
-        let tools = request.tools.clone();
-        let response = self
-            .chat_completion_stream(&messages, &tools, tx)
-            .await
-            .map_err(|error| crate::ProviderError::Request(error.to_string()))?;
-        let mut events = Vec::new();
-        while let Some(chunk) = rx.recv().await {
-            events.push(Ok(match chunk {
-                StreamChunk::TextDelta(text) => crate::ProviderEvent::TextDelta(text),
-                StreamChunk::ReasoningDelta(text) => crate::ProviderEvent::ReasoningDelta(text),
-            }));
+        let (_tx, cancel) = watch::channel(false);
+        self.provider_stream_with_cancel(request, cancel).await
+    }
+
+    pub async fn provider_stream_with_cancel(
+        &self,
+        request: crate::CanonicalRequest,
+        mut cancel: crate::CancelToken,
+    ) -> Result<crate::ProviderStream, crate::ProviderError> {
+        if *cancel.borrow() {
+            return Ok(Box::pin(futures_util::stream::once(async {
+                Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled))
+            })));
         }
-        if let Some(choice) = response.choices.first() {
-            if let Some(calls) = &choice.message.tool_calls {
-                for call in calls {
-                    events.push(Ok(crate::ProviderEvent::ToolCallStart {
-                        id: call.id.clone(),
-                        name: call.function.name.clone(),
-                    }));
-                    events.push(Ok(crate::ProviderEvent::ToolCallArgsDelta(
-                        call.function.arguments.clone(),
-                    )));
+
+        let url = format!("{}/chat/completions", self.base_url);
+        let prepared = crate::sanitize::prepare_outbound_messages(&request.messages);
+        let (fallback_model, fallback_effort) = self.snapshot_model_and_effort();
+        let (model, reasoning_effort) = if request.model.trim().is_empty() {
+            (fallback_model, request.reasoning_effort.or(fallback_effort))
+        } else {
+            (request.model, request.reasoning_effort)
+        };
+        let payload = ChatCompletionRequest {
+            model,
+            messages: &prepared,
+            tools: &request.tools,
+            stream: Some(true),
+            stream_options: Some(StreamOptions {
+                include_usage: true,
+            }),
+            reasoning_effort,
+        };
+
+        let started = Instant::now();
+        if debug_log::is_enabled() {
+            let json_body = redact_request_json_for_debug(&payload);
+            debug_log::log_block(
+                "llm.request",
+                &format!(
+                    "POST {url} (stream=true, model={}, messages={}, tools={})",
+                    payload.model,
+                    payload.messages.len(),
+                    payload.tools.len()
+                ),
+                &json_body,
+            );
+        }
+
+        let resp = tokio::select! {
+            biased;
+            _ = crate::wait_until_cancelled(&mut cancel) => {
+                return Ok(Box::pin(futures_util::stream::once(async {
+                    Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled))
+                })));
+            }
+            res = self.post_completions(&payload).send() => {
+                res.map_err(|err| {
+                    crate::ProviderError::Request(format!("HTTP request to {url} failed: {err}"))
+                })?
+            }
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = tokio::select! {
+                biased;
+                _ = crate::wait_until_cancelled(&mut cancel) => {
+                    return Ok(Box::pin(futures_util::stream::once(async {
+                        Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled))
+                    })));
+                }
+                body = resp.text() => body.unwrap_or_default(),
+            };
+            debug_log::log_block(
+                "llm.error",
+                &format!(
+                    "status={status} elapsed={}ms",
+                    started.elapsed().as_millis()
+                ),
+                &body,
+            );
+            return Err(crate::ProviderError::Request(format!(
+                "API error ({status}): {body}"
+            )));
+        }
+
+        let is_json = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.contains("application/json"))
+            .unwrap_or(false);
+
+        if is_json {
+            let body = tokio::select! {
+                biased;
+                _ = crate::wait_until_cancelled(&mut cancel) => {
+                    return Ok(Box::pin(futures_util::stream::once(async {
+                        Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled))
+                    })));
+                }
+                res = resp.text() => {
+                    res.map_err(|err| {
+                        crate::ProviderError::Request(format!("Failed to read JSON body: {err}"))
+                    })?
+                }
+            };
+            debug_log::log_block(
+                "llm.response",
+                &format!(
+                    "status={status} (non-stream JSON fallback) elapsed={}ms bytes={}",
+                    started.elapsed().as_millis(),
+                    body.len()
+                ),
+                &body,
+            );
+            let parsed: ChatCompletionResponse = serde_json::from_str(&body).map_err(|err| {
+                crate::ProviderError::InvalidEvent(format!(
+                    "Failed to parse ChatCompletionResponse: {err}: {body}"
+                ))
+            })?;
+            let mut events = Vec::new();
+            let mut has_tool_calls = false;
+            if let Some(choice) = parsed.choices.first() {
+                let text = choice.message.text_lossy();
+                if !text.is_empty() {
+                    events.push(Ok(crate::ProviderEvent::TextDelta(text.into_owned())));
+                }
+                if let Some(calls) = &choice.message.tool_calls {
+                    has_tool_calls = !calls.is_empty();
+                    for call in calls {
+                        events.push(Ok(crate::ProviderEvent::ToolCallStart {
+                            id: call.id.clone(),
+                            name: call.function.name.clone(),
+                        }));
+                        if !call.function.arguments.is_empty() {
+                            events.push(Ok(crate::ProviderEvent::ToolCallArgsDelta {
+                                id: call.id.clone(),
+                                delta: call.function.arguments.clone(),
+                            }));
+                        }
+                    }
                 }
             }
+            if let Some(usage) = parsed.usage {
+                events.push(Ok(crate::ProviderEvent::Usage(usage)));
+            }
+            let stop_reason = if has_tool_calls {
+                crate::StopReason::ToolCalls
+            } else {
+                crate::StopReason::EndTurn
+            };
+            events.push(Ok(crate::ProviderEvent::Done(stop_reason)));
+            return Ok(Box::pin(futures_util::stream::iter(events)));
         }
-        if let Some(usage) = response.usage {
-            events.push(Ok(crate::ProviderEvent::Usage(usage)));
+
+        struct SseStreamState<S> {
+            byte_stream: S,
+            cancel: crate::CancelToken,
+            raw_buf: Vec<u8>,
+            acc: Option<SseAccumulator>,
+            pending: VecDeque<Result<crate::ProviderEvent, crate::ProviderError>>,
+            finished: bool,
+            started: Instant,
+            status: reqwest::StatusCode,
         }
-        events.push(Ok(crate::ProviderEvent::Done(crate::StopReason::EndTurn)));
-        Ok(Box::pin(futures_util::stream::iter(events)))
+
+        let state = SseStreamState {
+            byte_stream: resp.bytes_stream(),
+            cancel,
+            raw_buf: Vec::new(),
+            acc: Some(SseAccumulator::new()),
+            pending: VecDeque::new(),
+            finished: false,
+            started,
+            status,
+        };
+
+        let stream = futures_util::stream::unfold(state, |mut st| async move {
+            loop {
+                if let Some(item) = st.pending.pop_front() {
+                    return Some((item, st));
+                }
+                if st.finished {
+                    return None;
+                }
+                if *st.cancel.borrow() {
+                    st.finished = true;
+                    return Some((
+                        Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled)),
+                        st,
+                    ));
+                }
+
+                let next_chunk = tokio::select! {
+                    biased;
+                    _ = crate::wait_until_cancelled(&mut st.cancel) => {
+                        st.finished = true;
+                        return Some((
+                            Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled)),
+                            st,
+                        ));
+                    }
+                    item = st.byte_stream.next() => item,
+                };
+
+                match next_chunk {
+                    Some(Ok(bytes)) => {
+                        st.raw_buf.extend_from_slice(&bytes);
+                        let mut cursor = 0;
+                        let mut parse_error: Option<crate::ProviderError> = None;
+                        while let Some(rel_nl) =
+                            st.raw_buf[cursor..].iter().position(|&b| b == b'\n')
+                        {
+                            let line_end = cursor + rel_nl;
+                            let line = String::from_utf8_lossy(&st.raw_buf[cursor..line_end]);
+                            if debug_log::is_enabled() && !line.trim().is_empty() {
+                                debug_log::log("llm.sse", line.trim_end());
+                            }
+                            if let Some(acc) = st.acc.as_mut() {
+                                match acc.feed_line_events(&line) {
+                                    Ok(events) => {
+                                        for event in events {
+                                            st.pending.push_back(Ok(event));
+                                        }
+                                        if acc.is_done() {
+                                            cursor = line_end + 1;
+                                            break;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        parse_error = Some(crate::ProviderError::InvalidEvent(
+                                            err.to_string(),
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
+                            cursor = line_end + 1;
+                        }
+                        if cursor > 0 {
+                            st.raw_buf.drain(..cursor);
+                        }
+                        if let Some(err) = parse_error {
+                            st.finished = true;
+                            st.pending.push_back(Err(err));
+                        } else if st.acc.as_ref().is_some_and(SseAccumulator::is_done) {
+                            st.finished = true;
+                            st.raw_buf.clear();
+                            if let Some(acc) = st.acc.take() {
+                                let stop_reason = acc.stop_reason();
+                                let usage = acc.usage();
+                                let assembled = acc.finish();
+                                if debug_log::is_enabled() {
+                                    let assembled_json = serde_json::to_string_pretty(&assembled)
+                                        .unwrap_or_default();
+                                    debug_log::log_block(
+                                        "llm.response",
+                                        &format!(
+                                            "status={} (SSE assembled) elapsed={}ms",
+                                            st.status,
+                                            st.started.elapsed().as_millis()
+                                        ),
+                                        &assembled_json,
+                                    );
+                                }
+                                if let Some(usage) = usage {
+                                    st.pending.push_back(Ok(crate::ProviderEvent::Usage(usage)));
+                                }
+                                st.pending
+                                    .push_back(Ok(crate::ProviderEvent::Done(stop_reason)));
+                            }
+                        }
+                    }
+                    Some(Err(err)) => {
+                        st.finished = true;
+                        st.pending
+                            .push_back(Err(crate::ProviderError::Request(format!(
+                                "Error reading SSE stream chunk: {err}"
+                            ))));
+                    }
+                    None => {
+                        st.finished = true;
+                        if !st.raw_buf.is_empty() {
+                            let line = String::from_utf8_lossy(&st.raw_buf);
+                            if !line.trim().is_empty() {
+                                if debug_log::is_enabled() {
+                                    debug_log::log("llm.sse", line.trim_end());
+                                }
+                                if let Some(acc) = st.acc.as_mut() {
+                                    match acc.feed_line_events(&line) {
+                                        Ok(events) => {
+                                            for event in events {
+                                                st.pending.push_back(Ok(event));
+                                            }
+                                        }
+                                        Err(err) => {
+                                            st.pending.push_back(Err(
+                                                crate::ProviderError::InvalidEvent(err.to_string()),
+                                            ));
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                            st.raw_buf.clear();
+                        }
+                        if let Some(acc) = st.acc.take() {
+                            let stop_reason = acc.stop_reason();
+                            let usage = acc.usage();
+                            let assembled = acc.finish();
+                            if debug_log::is_enabled() {
+                                let assembled_json =
+                                    serde_json::to_string_pretty(&assembled).unwrap_or_default();
+                                debug_log::log_block(
+                                    "llm.response",
+                                    &format!(
+                                        "status={} (SSE assembled) elapsed={}ms",
+                                        st.status,
+                                        st.started.elapsed().as_millis()
+                                    ),
+                                    &assembled_json,
+                                );
+                            }
+                            if let Some(usage) = usage {
+                                st.pending.push_back(Ok(crate::ProviderEvent::Usage(usage)));
+                            }
+                            st.pending
+                                .push_back(Ok(crate::ProviderEvent::Done(stop_reason)));
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Box::pin(stream))
     }
 
     fn post_completions(&self, payload: &ChatCompletionRequest<'_>) -> reqwest::RequestBuilder {
@@ -229,33 +554,23 @@ impl crate::Provider for OpenAiClient {
     }
 
     fn reasoning_effort(&self) -> Option<ReasoningEffort> {
-        let model = self.current_model();
-        self.reasoning_efforts_by_model
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(model.trim())
-            .copied()
-            .unwrap_or_else(|| {
-                (model.trim() == self.initial_model.trim())
-                    .then_some(self.initial_reasoning_effort)
-                    .flatten()
-            })
+        self.snapshot_model_and_effort().1
     }
 
     fn set_reasoning_effort(&self, effort: Option<ReasoningEffort>) {
-        let model = self.current_model();
-        let key = model.trim();
+        let mut guard = self.model_config.write().unwrap_or_else(|e| e.into_inner());
+        let key = guard.model.trim().to_string();
         if key.is_empty() {
             return;
         }
-        self.reasoning_efforts_by_model
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.to_string(), effort);
+        guard.reasoning_efforts_by_model.insert(key, effort);
     }
 
     fn set_model(&self, model: String) {
-        *self.model.write().unwrap_or_else(|e| e.into_inner()) = model;
+        self.model_config
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .model = model;
     }
 
     fn reported_reasoning_efforts(&self, model: &str) -> Option<Vec<ReasoningEffort>> {
@@ -293,13 +608,14 @@ impl crate::Provider for OpenAiClient {
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
         let prepared = crate::sanitize::prepare_outbound_messages(messages);
+        let (model, reasoning_effort) = self.snapshot_model_and_effort();
         let payload = ChatCompletionRequest {
-            model: self.current_model(),
+            model,
             messages: &prepared,
             tools,
             stream: None,
             stream_options: None,
-            reasoning_effort: self.reasoning_effort(),
+            reasoning_effort,
         };
 
         let started = Instant::now();
@@ -347,9 +663,9 @@ impl crate::Provider for OpenAiClient {
     async fn stream(
         &self,
         request: crate::CanonicalRequest,
-        _cancel: crate::CancelToken,
+        cancel: crate::CancelToken,
     ) -> Result<crate::ProviderStream, crate::ProviderError> {
-        self.provider_stream(request).await
+        self.provider_stream_with_cancel(request, cancel).await
     }
 
     async fn chat_completion_stream(
@@ -360,15 +676,16 @@ impl crate::Provider for OpenAiClient {
     ) -> Result<ChatCompletionResponse> {
         let url = format!("{}/chat/completions", self.base_url);
         let prepared = crate::sanitize::prepare_outbound_messages(messages);
+        let (model, reasoning_effort) = self.snapshot_model_and_effort();
         let payload = ChatCompletionRequest {
-            model: self.current_model(),
+            model,
             messages: &prepared,
             tools,
             stream: Some(true),
             stream_options: Some(StreamOptions {
                 include_usage: true,
             }),
-            reasoning_effort: self.reasoning_effort(),
+            reasoning_effort,
         };
 
         let started = Instant::now();

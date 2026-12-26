@@ -91,6 +91,9 @@ pub(super) async fn handle_main_key(
                 dispatch_user_shell(app, command, agent, event_tx, active_task).await;
                 return;
             }
+            if super::try_intercept_oauth_callback_paste(app, &input) {
+                return;
+            }
             if active_task.is_some() || !matches!(app.status, AgentStatus::Idle) {
                 app.queued_messages.push_back(QueuedPrompt {
                     text: input,
@@ -99,7 +102,7 @@ pub(super) async fn handle_main_key(
                 return;
             }
             if let SubmitKind::Prompt { text, .. } = submission {
-                dispatch_user_prompt(app, text, images, agent, event_tx, active_task);
+                dispatch_user_prompt(app, text, images, agent, event_tx, active_task).await;
             }
         }
         KeyCode::Esc if app.vim_mode == Some(VimMode::Insert) => {

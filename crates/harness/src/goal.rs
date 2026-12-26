@@ -134,7 +134,9 @@ pub async fn run_headless_goal<C: Provider + 'static>(
         }
 
         match ev {
-            AgentEvent::UserShellDone { .. } | AgentEvent::RequestElicitation { .. } => {}
+            AgentEvent::UserShellDone { .. }
+            | AgentEvent::BackgroundTaskFinished { .. }
+            | AgentEvent::RequestElicitation { .. } => {}
             AgentEvent::GoalStarted {
                 objective,
                 max_iterations,
@@ -255,25 +257,34 @@ pub async fn run_headless_goal<C: Provider + 'static>(
                 print!("Approve? [y/N/a(ll)]: ");
                 let _ = io::stdout().flush();
                 let wait_dur = std::time::Duration::from_secs(timeout_secs.max(1));
-                let read_res = tokio::time::timeout(
+                let read_fut = tokio::time::timeout(
                     wait_dur,
                     tokio::task::spawn_blocking(|| {
                         let mut line = String::new();
                         io::stdin().read_line(&mut line).map(|_| line)
                     }),
-                )
-                .await;
-                let decision = match read_res {
-                    Ok(Ok(Ok(line))) => match line.trim().to_ascii_lowercase().as_str() {
-                        "y" | "yes" => ApprovalDecision::Approve,
-                        "a" | "all" => ApprovalDecision::ApproveAll,
+                );
+                let decision = tokio::select! {
+                    biased;
+                    _ = &mut ctrl_c => {
+                        interrupted = true;
+                        cancel.cancel();
+                        let _ = reply.send(ApprovalDecision::Decline);
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), &mut goal_rx).await;
+                        break;
+                    }
+                    read_res = read_fut => match read_res {
+                        Ok(Ok(Ok(line))) => match line.trim().to_ascii_lowercase().as_str() {
+                            "y" | "yes" => ApprovalDecision::Approve,
+                            "a" | "all" => ApprovalDecision::ApproveAll,
+                            _ => ApprovalDecision::Decline,
+                        },
+                        Err(_) => {
+                            eprintln!("\n[approval] Timed out after {timeout_secs}s; declining.");
+                            ApprovalDecision::Decline
+                        }
                         _ => ApprovalDecision::Decline,
                     },
-                    Err(_) => {
-                        eprintln!("\n[approval] Timed out after {timeout_secs}s; declining.");
-                        ApprovalDecision::Decline
-                    }
-                    _ => ApprovalDecision::Decline,
                 };
                 herdr.report(HerdrSnapshot::state_only(HerdrState::Working));
                 osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
@@ -461,6 +472,8 @@ pub async fn run_headless_goal<C: Provider + 'static>(
         return 130;
     }
 
+    let goal_result = goal_rx.await;
+
     maybe_generate_headless_title(&mut active_session, &session_store, objective, &actor).await;
 
     if !json_output {
@@ -470,7 +483,7 @@ pub async fn run_headless_goal<C: Provider + 'static>(
         print!("{}", harness_agent::goal::format_goal_trail(&entries));
     }
 
-    let exit_code = match goal_rx.await {
+    let exit_code = match goal_result {
         Ok(GoalOutcome::Completed(summary)) => {
             osc_status.report(&mut io::stdout(), OscStatus::Done { msg: Some(summary) });
             0

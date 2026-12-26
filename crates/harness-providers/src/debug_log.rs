@@ -43,12 +43,12 @@ pub fn enable(custom_path: Option<PathBuf>) -> Result<PathBuf> {
     let need_open = match (&*guard, &custom_path) {
         (Some(existing), None) => {
             let p = existing.path.clone();
-            ENABLED.store(true, Ordering::Relaxed);
+            ENABLED.store(true, Ordering::Release);
             return Ok(p);
         }
         (Some(existing), Some(new_path)) if existing.path == *new_path => {
             let p = existing.path.clone();
-            ENABLED.store(true, Ordering::Relaxed);
+            ENABLED.store(true, Ordering::Release);
             return Ok(p);
         }
         (_, Some(new_path)) => new_path.clone(),
@@ -74,29 +74,34 @@ pub fn enable(custom_path: Option<PathBuf>) -> Result<PathBuf> {
         path: need_open.clone(),
         writer: BufWriter::new(file),
     });
-    ENABLED.store(true, Ordering::Relaxed);
+    ENABLED.store(true, Ordering::Release);
     Ok(need_open)
 }
 
 pub fn disable() {
-    if is_enabled() {
-        log("debug", "Debug mode disabled");
+    let mut guard = logger_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if ENABLED.load(Ordering::Acquire) {
+        if let Some(ref mut logger) = *guard {
+            write_entry(&mut logger.writer, "debug", "Debug mode disabled", None);
+        }
     }
-    ENABLED.store(false, Ordering::Relaxed);
+    ENABLED.store(false, Ordering::Release);
+    *guard = None;
 }
 
 pub fn is_enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    ENABLED.load(Ordering::Acquire)
 }
 
 pub fn log_path() -> Option<PathBuf> {
     if !is_enabled() {
         return None;
     }
-    logger_slot()
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|l| l.path.clone()))
+    let guard = logger_slot().lock().ok()?;
+    if !ENABLED.load(Ordering::Acquire) {
+        return None;
+    }
+    guard.as_ref().map(|l| l.path.clone())
 }
 
 pub fn log(category: &str, message: &str) {
@@ -104,6 +109,9 @@ pub fn log(category: &str, message: &str) {
         return;
     }
     if let Ok(mut guard) = logger_slot().lock() {
+        if !ENABLED.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(ref mut logger) = *guard {
             write_entry(&mut logger.writer, category, message, None);
         }
@@ -115,6 +123,9 @@ pub fn log_block(category: &str, header: &str, body: &str) {
         return;
     }
     if let Ok(mut guard) = logger_slot().lock() {
+        if !ENABLED.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(ref mut logger) = *guard {
             write_entry(&mut logger.writer, category, header, Some(body));
         }

@@ -409,13 +409,20 @@ async fn main() -> Result<()> {
 
     let mut initial_images = Vec::new();
     if !config.images.is_empty() {
-        let store = harness_agent::image::AttachmentStore::global()?;
+        let store = match harness_agent::image::AttachmentStore::global() {
+            Ok(store) => store,
+            Err(err) => {
+                mcp_manager.shutdown().await;
+                return Err(err);
+            }
+        };
         for path in &config.images {
             match store.ingest_file(path, &workdir) {
                 Ok(att) => initial_images.push(att),
                 Err(err) => {
                     if config.goal.is_some() {
                         eprintln!("Failed to load --image '{}': {err:#}", path.display());
+                        mcp_manager.shutdown().await;
                         std::process::exit(2);
                     }
                     startup_warnings.push(format!(
@@ -478,7 +485,7 @@ async fn main() -> Result<()> {
     let initial_mode = agent.execution_mode();
     let initial_budgets = agent.budgets();
     let herdr_resume_defaults = HerdrResumeDefaults::from_config(&config);
-    harness_tui::tui::run(
+    let tui_res = harness_tui::tui::run(
         agent,
         harness_tui::tui::TuiOptions {
             mcp: Arc::clone(&mcp_manager),
@@ -504,7 +511,8 @@ async fn main() -> Result<()> {
             initial_images,
         },
     )
-    .await?;
+    .await;
     mcp_manager.shutdown().await;
+    tui_res?;
     Ok(())
 }

@@ -11,13 +11,29 @@
 //! private store borrows its object store via `objects/info/alternates` (and a
 //! separate index file), so already-committed files are not stored again.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::session::unix_now;
+
+static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static SNAPSHOT_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn lock_for_store(index_path: &Path) -> Arc<Mutex<()>> {
+    let map = SNAPSHOT_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(index_path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const NON_GIT_MAX_ENTRIES: usize = 2_000;
@@ -158,6 +174,8 @@ impl SnapshotStore {
     }
 
     pub fn checkpoints(&self) -> Vec<Checkpoint> {
+        let lock = lock_for_store(&self.index_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         self.load_index().checkpoints
     }
 
@@ -177,13 +195,17 @@ impl SnapshotStore {
             ..index.clone()
         };
         if let Ok(json) = serde_json::to_string_pretty(&index) {
-            let tmp = self.index_path.with_extension("json.tmp");
-            let _ = fs::write(&tmp, json);
-            let _ = fs::rename(&tmp, &self.index_path);
+            let seq = SNAPSHOT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = self
+                .index_path
+                .with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
+            if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, &self.index_path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
 
-    fn git(&self, args: &[&str]) -> Result<String, String> {
+    fn git_bytes(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let build = |args: &[&str]| {
             let mut cmd = Command::new("git");
             cmd.env_remove("GIT_DIR")
@@ -202,7 +224,12 @@ impl SnapshotStore {
                 .args(args);
             cmd
         };
-        run_git_with_retry(&build, args, GIT_CMD_TIMEOUT)
+        run_git_bytes_with_retry(&build, args, GIT_CMD_TIMEOUT)
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        self.git_bytes(args)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn ensure_repo(&self) -> Result<(), String> {
@@ -304,6 +331,8 @@ impl SnapshotStore {
     /// Commit the working tree before a turn starts. Returns the checkpoint to
     /// record for this turn.
     pub fn checkpoint_turn(&self, label: &str) -> Option<()> {
+        let lock = lock_for_store(&self.index_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let label: String = label.chars().take(200).collect();
         match self.commit_all(&format!("before: {label}")) {
             Ok(commit) => {
@@ -313,6 +342,11 @@ impl SnapshotStore {
                     time: unix_now(),
                 };
                 let mut index = self.load_index();
+                // Keep checkpoints and turn_ends strictly aligned if a prior turn
+                // never completed cleanly.
+                if index.checkpoints.len() > index.turn_ends.len() {
+                    index.checkpoints.truncate(index.turn_ends.len());
+                }
                 index.checkpoints.push(checkpoint);
                 self.save_index(&index);
                 Some(())
@@ -325,13 +359,23 @@ impl SnapshotStore {
     }
 
     /// Record the end of the most recent turn so `/undo` can attribute its edits.
-    /// Returns false when the end-of-turn commit could not be recorded.
+    /// Returns false when no open checkpoint exists or the commit fails.
     pub fn finish_turn(&self) -> bool {
+        let lock = lock_for_store(&self.index_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.load_index();
+        if index.turn_ends.len() >= index.checkpoints.len() {
+            return false;
+        }
         let commit = match self.current_commit() {
             Ok(commit) => commit,
-            Err(_) => return false,
+            Err(_) => {
+                // Drop the unmatched open checkpoint so index stays aligned.
+                index.checkpoints.truncate(index.turn_ends.len());
+                self.save_index(&index);
+                return false;
+            }
         };
-        let mut index = self.load_index();
         index.turn_ends.push(commit);
         self.save_index(&index);
         true
@@ -339,6 +383,8 @@ impl SnapshotStore {
 
     /// Unified diff between a checkpoint commit and the current files.
     pub fn diff_since(&self, commit: &str, path: Option<&str>) -> Result<Diff, RestoreError> {
+        let lock = lock_for_store(&self.index_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.current_commit().map_err(RestoreError::GitFailed)?;
         let mut status_args = vec!["diff", "--name-status", "--no-renames", commit, &now, "--"];
         if let Some(path) = path {
@@ -375,25 +421,30 @@ impl SnapshotStore {
         })
     }
 
-    /// Restore the files to the state before the last N turns.
+    /// Restore the files to the state before the last N turns (all-or-nothing).
     ///
-    /// Each undone turn contributes the files it changed, identified by
-    /// diffing its checkpoint commit (state before the turn) against its
-    /// end-of-turn commit. Restoring writes the checkpoint blob back to the
-    /// working tree, or deletes the file when it did not exist at checkpoint
-    /// time. When a file was modified after the turn ended and no longer
-    /// matches the end-of-turn content, the file is reported in
-    /// `overwritten` and left untouched.
+    /// Checks every owned file against the latest turn-end commit BEFORE writing
+    /// or deleting any file on disk. Any mismatch (modification, post-turn
+    /// deletion, or post-turn re-creation) aborts the entire restore with
+    /// `RestoreError::Conflict` leaving the working tree completely untouched.
     pub fn undo_last_turns(&self, n: usize) -> Result<RestoreOutcome, RestoreError> {
-        let index = self.load_index();
+        let lock = lock_for_store(&self.index_path);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.load_index();
         if index.checkpoints.is_empty() {
             return Err(RestoreError::NoCheckpoints);
         }
-        let n = n.min(index.checkpoints.len());
-        let keep = index.checkpoints.len() - n;
+        let completed = index.checkpoints.len().min(index.turn_ends.len());
+        if completed == 0 {
+            return Err(RestoreError::GitFailed(
+                "missing end-of-turn snapshot".to_string(),
+            ));
+        }
+        let n = n.min(completed);
+        let keep = completed - n;
 
         let mut owned: Vec<(String, FileStatus)> = Vec::new();
-        for i in keep..index.checkpoints.len() {
+        for i in keep..completed {
             let turn = &index.checkpoints[i];
             let Some(end_commit) = index.turn_ends.get(i) else {
                 return Err(RestoreError::GitFailed(
@@ -418,51 +469,51 @@ impl SnapshotStore {
         }
 
         let base_commit = index.checkpoints[keep].commit.clone();
+        let latest_end_commit = index.turn_ends[completed - 1].clone();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut changes: Vec<FileChange> = Vec::new();
+        let mut plan: Vec<(String, Option<Vec<u8>>)> = Vec::new();
         let mut overwritten: Vec<String> = Vec::new();
 
+        // Phase 1: check every owned file for post-turn user edits/deletions/recreations.
         for (path, _status) in &owned {
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let before = self.file_blob_of_commit(&base_commit, path);
             let current = self.read_workdir_file(path);
-            let end_bytes = index
-                .turn_ends
-                .get(keep)
-                .and_then(|end| self.file_blob_of_commit(end, path));
-            let changed_after_turn = match (end_bytes, current.as_ref()) {
-                (Some(end_bytes), Some(current_bytes)) => *current_bytes != end_bytes,
-                _ => false,
-            };
-            if changed_after_turn {
+            let end_bytes = self.file_blob_of_commit(&latest_end_commit, path);
+            if current != end_bytes {
                 overwritten.push(path.clone());
                 continue;
             }
-            match before {
-                Some(bytes) => {
-                    self.write_workdir_file(path, Some(&bytes));
-                    changes.push(FileChange {
-                        status: FileStatus::Modified,
-                        path: path.clone(),
-                    });
-                }
-                None => {
-                    let _ = fs::remove_file(self.workdir.join(path));
-                    changes.push(FileChange {
-                        status: FileStatus::Deleted,
-                        path: path.clone(),
-                    });
-                }
-            }
+            let before = self.file_blob_of_commit(&base_commit, path);
+            plan.push((path.clone(), before));
         }
 
         if !overwritten.is_empty() {
             return Err(RestoreError::Conflict(overwritten));
         }
 
-        let mut index = self.load_index();
+        // Phase 2: conflict-free -> apply all restores atomically per file.
+        let mut changes: Vec<FileChange> = Vec::new();
+        for (path, before) in plan {
+            match before {
+                Some(bytes) => {
+                    self.write_workdir_file(&path, Some(&bytes));
+                    changes.push(FileChange {
+                        status: FileStatus::Modified,
+                        path,
+                    });
+                }
+                None => {
+                    let _ = fs::remove_file(self.workdir.join(&path));
+                    changes.push(FileChange {
+                        status: FileStatus::Deleted,
+                        path,
+                    });
+                }
+            }
+        }
+
         index.checkpoints.truncate(keep);
         index.turn_ends.truncate(keep);
         self.save_index(&index);
@@ -474,9 +525,7 @@ impl SnapshotStore {
     }
 
     fn file_blob_of_commit(&self, commit: &str, path: &str) -> Option<Vec<u8>> {
-        self.git(&["show", &format!("{commit}:{path}")])
-            .ok()
-            .map(String::into_bytes)
+        self.git_bytes(&["show", &format!("{commit}:{path}")]).ok()
     }
 
     fn read_workdir_file(&self, path: &str) -> Option<Vec<u8>> {
@@ -519,25 +568,34 @@ fn parse_name_status(out: &str) -> Vec<FileChange> {
     changes
 }
 
-fn run_git_with_retry(
+fn run_git_bytes_with_retry(
     build: &dyn Fn(&[&str]) -> Command,
     args: &[&str],
     timeout: Duration,
-) -> Result<String, String> {
-    match run_git_with_timeout(build(args), timeout) {
+) -> Result<Vec<u8>, String> {
+    match run_git_bytes_with_timeout(build(args), timeout) {
         Err(first) => {
             crate::debug_log::log(
                 "snapshots",
                 &format!("git command failed: {first}; retrying"),
             );
-            run_git_with_timeout(build(args), timeout)
+            run_git_bytes_with_timeout(build(args), timeout)
                 .map_err(|second| format!("{first}; retry failed: {second}"))
         }
         result => result,
     }
 }
 
-fn run_git_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String, String> {
+fn run_git_with_retry(
+    build: &dyn Fn(&[&str]) -> Command,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
+    run_git_bytes_with_retry(build, args, timeout)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn run_git_bytes_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
@@ -582,7 +640,7 @@ fn run_git_with_timeout(mut cmd: Command, timeout: Duration) -> Result<String, S
     let stderr_bytes = err_handle.join().unwrap_or_default();
     let status = status?;
     if status.success() {
-        Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
+        Ok(stdout_bytes)
     } else {
         Err(String::from_utf8_lossy(&stderr_bytes).trim().to_string())
     }
@@ -749,6 +807,68 @@ mod tests {
         let _ = fs::create_dir_all(workdir.join(".git"));
         assert!(!is_perforce_or_large_non_git(&workdir));
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn undo_is_all_or_nothing_detects_post_turn_deletions_and_multi_turn_edits() {
+        let tmp = tmp_root("all_or_nothing");
+        let workdir = tmp.join("proj");
+        let home = tmp.join("home");
+        if let Err(e) = fs::write(workdir.join("a.txt"), "a1\n") {
+            panic!("write a1: {e}");
+        }
+        if let Err(e) = fs::write(workdir.join("b.txt"), "b1\n") {
+            panic!("write b1: {e}");
+        }
+
+        let store = match SnapshotStore::at(&workdir, &home) {
+            Some(s) => s,
+            None => panic!("store"),
+        };
+
+        // Turn 1 modifies a.txt and b.txt
+        assert!(store.checkpoint_turn("turn 1").is_some());
+        let _ = fs::write(workdir.join("a.txt"), "a2\n");
+        let _ = fs::write(workdir.join("b.txt"), "b2\n");
+        assert!(store.finish_turn());
+
+        // Turn 2 modifies a.txt again
+        assert!(store.checkpoint_turn("turn 2").is_some());
+        let _ = fs::write(workdir.join("a.txt"), "a3\n");
+        assert!(store.finish_turn());
+
+        // User deletes b.txt after turn 2 -> multi-turn undo(2) must detect conflict on b.txt
+        // AND must NOT partially restore a.txt!
+        let _ = fs::remove_file(workdir.join("b.txt"));
+        let res = store.undo_last_turns(2);
+        match res {
+            Err(RestoreError::Conflict(paths)) => {
+                assert!(paths.contains(&"b.txt".to_string()), "got {paths:?}");
+            }
+            other => panic!("expected Conflict on deleted b.txt, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(workdir.join("a.txt")).ok().as_deref(),
+            Some("a3\n"),
+            "a.txt must remain untouched when undo aborts due to conflict on b.txt"
+        );
+
+        // Restore b.txt to end-of-turn-2 state -> now undo(2) must cleanly restore both to turn 1 base!
+        let _ = fs::write(workdir.join("b.txt"), "b2\n");
+        let ok = store.undo_last_turns(2);
+        assert!(ok.is_ok(), "clean multi-turn undo failed: {ok:?}");
+        assert_eq!(
+            fs::read_to_string(workdir.join("a.txt")).ok().as_deref(),
+            Some("a1\n")
+        );
+        assert_eq!(
+            fs::read_to_string(workdir.join("b.txt")).ok().as_deref(),
+            Some("b1\n")
+        );
+
+        // Stray finish_turn without checkpoint must return false without desyncing index.
+        assert!(!store.finish_turn());
         let _ = fs::remove_dir_all(&tmp);
     }
 }

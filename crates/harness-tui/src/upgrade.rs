@@ -196,14 +196,20 @@ fn load_cache(path: &Path) -> Option<UpdateCheckCache> {
     serde_json::from_str(&raw).ok()
 }
 
+static UPGRADE_CACHE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn save_cache(path: &Path, cache: &UpdateCheckCache) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let seq = UPGRADE_CACHE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
     let json = serde_json::to_string_pretty(cache)?;
     fs::write(&tmp, json)?;
-    fs::rename(&tmp, path)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
