@@ -289,39 +289,138 @@ fn fallback_walk(workdir: &Path, scope: Option<&str>, max_files: usize) -> Resul
     Ok(files)
 }
 
+const MAX_CAPTURED_PIPE_BYTES: usize = 16 * 1024 * 1024;
+const PIPE_JOIN_GRACE: Duration = Duration::from_millis(250);
+
+fn drain_pipe_bounded<R: Read>(mut pipe: R, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < max_bytes {
+                    let keep = n.min(max_bytes - out.len());
+                    out.extend_from_slice(&chunk[..keep]);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Run a command with captured output and a wall-clock deadline.
+///
+/// Drains stdout and stderr concurrently on dedicated threads so children that
+/// write more than the OS pipe buffer (~64 KiB) never deadlock before exiting.
 fn run_captured(mut cmd: Command, timeout: Duration) -> Option<std::process::Output> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().ok()?;
+    let child_pid = child.id();
+    let stdout_done = Arc::new(AtomicBool::new(false));
+    let stderr_done = Arc::new(AtomicBool::new(false));
+    let stdout_handle = child.stdout.take().map(|pipe| {
+        let done = Arc::clone(&stdout_done);
+        std::thread::spawn(move || {
+            let bytes = drain_pipe_bounded(pipe, MAX_CAPTURED_PIPE_BYTES);
+            done.store(true, Ordering::Release);
+            bytes
+        })
+    });
+    if stdout_handle.is_none() {
+        stdout_done.store(true, Ordering::Release);
+    }
+    let stderr_handle = child.stderr.take().map(|pipe| {
+        let done = Arc::clone(&stderr_done);
+        std::thread::spawn(move || {
+            let bytes = drain_pipe_bounded(pipe, MAX_CAPTURED_PIPE_BYTES);
+            done.store(true, Ordering::Release);
+            bytes
+        })
+    });
+    if stderr_handle.is_none() {
+        stderr_done.store(true, Ordering::Release);
+    }
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stdout = child.stdout.take().and_then(|mut pipe| {
-                    let mut buf = Vec::new();
-                    pipe.read_to_end(&mut buf).ok()?;
-                    Some(buf)
-                });
-                let stderr = child.stderr.take().and_then(|mut pipe| {
-                    let mut buf = Vec::new();
-                    pipe.read_to_end(&mut buf).ok()?;
-                    Some(buf)
-                });
+                let grace_deadline = Instant::now() + PIPE_JOIN_GRACE;
+                while !(stdout_done.load(Ordering::Acquire) && stderr_done.load(Ordering::Acquire))
+                {
+                    if Instant::now() >= grace_deadline {
+                        // A background grandchild kept stdout/stderr open after
+                        // the direct child exited; tear down the process group so
+                        // pipe reader threads always finish promptly.
+                        crate::process::kill_process_group_sync(child_pid);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let stdout = stdout_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
+                let stderr = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
                 return Some(std::process::Output {
                     status,
-                    stdout: stdout.unwrap_or_default(),
-                    stderr: stderr.unwrap_or_default(),
+                    stdout,
+                    stderr,
                 });
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    crate::process::kill_process_group_sync(child_pid);
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(_) => return None,
+            Err(_) => {
+                crate::process::kill_process_group_sync(child_pid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_captured_drains_large_stdout_and_stderr_without_deadlock() {
+        let mut cmd = Command::new("python3");
+        cmd.args([
+            "-c",
+            "import sys; sys.stdout.write('a'*140000); sys.stderr.write('b'*140000)",
+        ]);
+        let output = match run_captured(cmd, Duration::from_secs(5)) {
+            Some(out) => out,
+            None => panic!("run_captured timed out or failed on large pipe output"),
+        };
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 140_000);
+        assert_eq!(output.stderr.len(), 140_000);
     }
 }

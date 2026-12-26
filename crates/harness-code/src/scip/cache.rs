@@ -5,7 +5,9 @@
 //! version mismatches, and corruption silently fall back to decoding the
 //! source `.scip` file; the cache never fails a user query.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::model::{
     decode_index, PositionEncoding, ScipDocument, ScipIndex, ScipMetadata, ScipOccurrence,
@@ -14,10 +16,12 @@ use super::model::{
 };
 use crate::crypto::sha256_bytes;
 
+static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Magic prefix plus format version marker.
 pub const SIDECAR_MAGIC: &[u8; 8] = b"HSCIP01\0";
 /// Sidecar cache format version; bump when the payload layout changes.
-pub const SIDECAR_VERSION: u32 = 2;
+pub const SIDECAR_VERSION: u32 = 3;
 /// Minimum source `.scip` size that justifies a sidecar cache.
 pub const SIDECAR_CACHE_MIN_BYTES: u64 = 2 * 1024 * 1024;
 /// Fixed header size: magic (8) + version (4) + len (8) + mtime secs (8) +
@@ -39,11 +43,11 @@ fn write_str(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(value.as_bytes());
 }
 
-fn write_u32_opt(out: &mut Vec<u8>, value: Option<u32>) {
+fn write_range_opt(out: &mut Vec<u8>, value: Option<&ScipRange>) {
     match value {
-        Some(value) => {
+        Some(range) => {
             out.push(1);
-            write_u32(out, value);
+            write_range(out, range);
         }
         None => out.push(0),
     }
@@ -63,12 +67,12 @@ fn read_str(bytes: &[u8], pos: &mut usize) -> Option<String> {
     Some(value.to_string())
 }
 
-fn read_u32_opt(bytes: &[u8], pos: &mut usize) -> Option<Option<u32>> {
+fn read_range_opt(bytes: &[u8], pos: &mut usize) -> Option<Option<ScipRange>> {
     let present = *bytes.get(*pos)?;
     *pos += 1;
     match present {
         0 => Some(None),
-        1 => Some(Some(read_u32(bytes, pos)?)),
+        1 => Some(Some(read_range(bytes, pos)?)),
         _ => None,
     }
 }
@@ -254,7 +258,7 @@ pub fn encode_sidecar(index: &ScipIndex) -> Vec<u8> {
             write_u64(&mut out, id);
             write_u32(&mut out, occ.roles.0);
             write_u32(&mut out, occ.syntax_kind);
-            write_u32_opt(&mut out, occ.enclosing_range.map(|range| range.start_line));
+            write_range_opt(&mut out, occ.enclosing_range.as_ref());
         }
         write_u64(&mut out, doc.symbols.len() as u64);
         for info in &doc.symbols {
@@ -313,7 +317,7 @@ struct RawOccurrence {
     symbol_id: u64,
     roles: SymbolRoles,
     syntax_kind: u32,
-    enclosing_start_line: Option<u32>,
+    enclosing_range: Option<ScipRange>,
 }
 
 struct RawRelationship {
@@ -392,13 +396,13 @@ pub fn decode_sidecar(bytes: &[u8]) -> Option<ScipIndex> {
             let symbol_id = read_u64(bytes, &mut pos)?;
             let roles = SymbolRoles(read_u32(bytes, &mut pos)?);
             let syntax_kind = read_u32(bytes, &mut pos)?;
-            let enclosing = read_u32_opt(bytes, &mut pos)?;
+            let enclosing_range = read_range_opt(bytes, &mut pos)?;
             occurrences.push(RawOccurrence {
                 range,
                 symbol_id,
                 roles,
                 syntax_kind,
-                enclosing_start_line: enclosing,
+                enclosing_range,
             });
         }
 
@@ -479,20 +483,13 @@ pub fn decode_sidecar(bytes: &[u8]) -> Option<ScipIndex> {
                 symbol_id,
                 roles,
                 syntax_kind,
-                enclosing_start_line,
+                enclosing_range,
             } in occurrences
             {
-                let enclosing = enclosing_start_line;
                 let symbol = match resolve(symbol_id) {
                     Some(symbol) => symbol,
                     None => return None,
                 };
-                let enclosing_range = enclosing.map(|start_line| ScipRange {
-                    start_line,
-                    start_col: 0,
-                    end_line: start_line,
-                    end_col: 0,
-                });
                 resolved_occurrences.push(ScipOccurrence {
                     range,
                     symbol,
@@ -583,6 +580,16 @@ pub fn sidecar_path(source: &Path) -> PathBuf {
 
 /// Encode, checksum, and atomically write the sidecar cache for a source file.
 pub fn write_sidecar(source: &Path, mtime: std::time::SystemTime, index: &ScipIndex) -> bool {
+    let source_len = source.metadata().map(|m| m.len()).unwrap_or(0);
+    write_sidecar_with_meta(source, source_len, mtime, index)
+}
+
+fn write_sidecar_with_meta(
+    source: &Path,
+    source_len: u64,
+    mtime: std::time::SystemTime,
+    index: &ScipIndex,
+) -> bool {
     let payload = encode_sidecar(index);
     let checksum = sha256_bytes(&payload);
     let (secs, nanos) = mtime_parts(mtime);
@@ -590,14 +597,20 @@ pub fn write_sidecar(source: &Path, mtime: std::time::SystemTime, index: &ScipIn
     let mut file = Vec::with_capacity(HEADER_LEN + payload.len());
     file.extend_from_slice(SIDECAR_MAGIC);
     write_u32(&mut file, SIDECAR_VERSION);
-    write_u64(&mut file, source.metadata().map(|m| m.len()).unwrap_or(0));
+    write_u64(&mut file, source_len);
     write_u64(&mut file, secs);
     write_u32(&mut file, nanos);
     file.extend_from_slice(&checksum);
     file.extend_from_slice(&payload);
 
     let target = sidecar_path(source);
-    let tmp = target.with_extension(format!("tmp.{}.{}", std::process::id(), SIDECAR_EXT));
+    let seq = SIDECAR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_extension(format!(
+        "tmp.{}.{}.{}",
+        std::process::id(),
+        seq,
+        SIDECAR_EXT
+    ));
     if std::fs::write(&tmp, &file).is_err() {
         return false;
     }
@@ -608,10 +621,11 @@ pub fn write_sidecar(source: &Path, mtime: std::time::SystemTime, index: &ScipIn
     true
 }
 
-/// Load a cached index when the source is large enough and the cache is a
-/// valid, current hit. Corruption, truncation, and stale metadata return
-/// `None` so callers can decode the source and rewrite the cache.
-pub fn load_sidecar(source: &Path) -> Option<ScipIndex> {
+fn load_sidecar_matching(
+    source: &Path,
+    expected_len: u64,
+    expected_mtime: std::time::SystemTime,
+) -> Option<ScipIndex> {
     let raw = std::fs::read(sidecar_path(source)).ok()?;
     if raw.len() < HEADER_LEN {
         return None;
@@ -633,38 +647,59 @@ pub fn load_sidecar(source: &Path) -> Option<ScipIndex> {
     let checksum = &raw[pos..pos + 32];
     pos += 32;
 
+    if expected_len != source_len || expected_mtime != mtime_from_parts(secs, nanos) {
+        return None;
+    }
+
     let payload = &raw[pos..];
     if sha256_bytes(payload) != *checksum {
         return None;
     }
 
-    let source_meta = std::fs::metadata(source).ok()?;
-    if source_meta.len() != source_len {
-        return None;
-    }
-    let source_mtime = source_meta.modified().ok()?;
-    if source_mtime != mtime_from_parts(secs, nanos) {
-        return None;
-    }
+    decode_sidecar(payload)
+}
 
-    let index = decode_sidecar(payload)?;
-    Some(index)
+/// Load a cached index when the source is large enough and the cache is a
+/// valid, current hit. Corruption, truncation, and stale metadata return
+/// `None` so callers can decode the source and rewrite the cache.
+pub fn load_sidecar(source: &Path) -> Option<ScipIndex> {
+    let source_meta = std::fs::metadata(source).ok()?;
+    let source_mtime = source_meta.modified().ok()?;
+    load_sidecar_matching(source, source_meta.len(), source_mtime)
 }
 
 /// Try the sidecar cache for one discovered index file; fall back to decoding
-/// the source, rewriting the cache when the source is large enough.
+/// the source from a single open file descriptor so the sidecar header always
+/// matches the exact decoded payload bytes.
 pub fn load_index_with_cache(source: &Path) -> Option<ScipIndex> {
-    let meta = std::fs::metadata(source).ok()?;
-    if meta.len() >= SIDECAR_CACHE_MIN_BYTES {
-        if let Some(index) = load_sidecar(source) {
-            return Some(index);
+    let mut file = std::fs::File::open(source).ok()?;
+    let meta = file.metadata().ok()?;
+    let len = meta.len();
+    let mtime = meta.modified().ok();
+    if len >= SIDECAR_CACHE_MIN_BYTES {
+        if let Some(mtime) = mtime {
+            if let Some(index) = load_sidecar_matching(source, len, mtime) {
+                return Some(index);
+            }
         }
     }
-    let bytes = std::fs::read(source).ok()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.read_to_end(&mut bytes).ok()?;
     let index = decode_index(&bytes).ok()?;
-    if meta.len() >= SIDECAR_CACHE_MIN_BYTES {
-        if let Ok(mtime) = meta.modified() {
-            write_sidecar(source, mtime, &index);
+    if bytes.len() as u64 == len && len >= SIDECAR_CACHE_MIN_BYTES {
+        if let Some(mtime) = mtime {
+            let path_unchanged = std::fs::metadata(source)
+                .ok()
+                .and_then(|cur| Some((cur.len(), cur.modified().ok()?)))
+                == Some((len, mtime));
+            let fd_unchanged = file
+                .metadata()
+                .ok()
+                .and_then(|cur| Some((cur.len(), cur.modified().ok()?)))
+                == Some((len, mtime));
+            if path_unchanged && fd_unchanged {
+                write_sidecar_with_meta(source, len, mtime, &index);
+            }
         }
     }
     Some(index)

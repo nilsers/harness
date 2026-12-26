@@ -57,6 +57,46 @@ pub fn configure_sandboxed_command(cmd: &mut Command) {
     }
 }
 
+pub fn kill_process_group_sync(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
+}
+
+/// Kills a subprocess's process group synchronously if the owning future is dropped
+/// before the child exits or completes explicit teardown.
+pub struct ProcessGroupKillGuard {
+    pid: Option<u32>,
+}
+
+impl ProcessGroupKillGuard {
+    pub fn new(pid: Option<u32>) -> Self {
+        Self { pid }
+    }
+
+    pub fn disarm(&mut self) {
+        self.pid = None;
+    }
+}
+
+impl Drop for ProcessGroupKillGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_process_group_sync(pid);
+        }
+    }
+}
+
 pub async fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {

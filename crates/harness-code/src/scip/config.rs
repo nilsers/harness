@@ -285,21 +285,20 @@ pub fn discover_index_files(
         }
     }
 
-    let mut deduped = found;
-
     for name in [".harness/scip", "."] {
         let dir = workdir.join(name);
         let mut local: Vec<DiscoveredScipIndex> = Vec::new();
         scan_dir_for_scip(&dir, &mut local);
+        local.sort_by(|a, b| a.path.cmp(&b.path));
         for item in local {
             if name == "." && item.path.file_name().is_some_and(|f| f != "index.scip") {
                 continue;
             }
-            deduped.push(item);
+            push_unique(item, &mut found, &mut seen);
         }
     }
 
-    Ok(deduped)
+    Ok(found)
 }
 
 /// Load the SCIP workspace for `workdir`, or `None` when no index exists.

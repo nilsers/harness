@@ -6,16 +6,22 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 
 use super::config::default_cache_dir;
 use super::manifest::{
-    build_indexer_manifest, freshness_of, load_manifest, write_manifest, Manifest,
+    build_indexer_manifest, freshness_of, load_manifest, merge_and_write_manifest, IndexerManifest,
+    Manifest,
 };
 use super::model::decode_index;
 use crate::process::MAX_TIMEOUT_SECS;
+
+static INDEXER_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_INDEXER_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const PIPE_DRAIN_GRACE_MS: u64 = 250;
 
 /// Default indexer timeout in seconds.
 pub const DEFAULT_INDEX_TIMEOUT_SECS: u64 = 120;
@@ -116,8 +122,16 @@ fn builtin_indexers() -> Vec<DetectedIndexer> {
 }
 
 fn marker_exists(workdir: &Path, marker: &str) -> bool {
-    if marker.ends_with('*') {
-        let prefix = marker.trim_end_matches('*');
+    if let Some(suffix) = marker.strip_prefix('*') {
+        return match std::fs::read_dir(workdir) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .any(|name| name.ends_with(suffix) && entry_is_file(workdir, &name)),
+            Err(_) => false,
+        };
+    }
+    if let Some(prefix) = marker.strip_suffix('*') {
         return match std::fs::read_dir(workdir) {
             Ok(entries) => entries
                 .filter_map(Result::ok)
@@ -262,6 +276,45 @@ impl IndexRunReport {
     }
 }
 
+fn safe_output_stem(language: &str) -> String {
+    let is_simple = !language.is_empty()
+        && !language.contains('/')
+        && !language.contains('\\')
+        && !language.contains("..")
+        && language
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if is_simple {
+        return language.to_string();
+    }
+    let stem = Path::new(language)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("custom");
+    let sanitized: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let prefix = if sanitized.is_empty() {
+        "custom"
+    } else {
+        sanitized.as_str()
+    };
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in language.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{prefix}-{hash:016x}")
+}
+
 /// Resolve the output path for one indexer run.
 fn resolve_output(
     workdir: &Path,
@@ -274,7 +327,8 @@ fn resolve_output(
             let dir = default_cache_dir(workdir)?;
             std::fs::create_dir_all(&dir)
                 .with_context(|| format!("failed to create cache dir {}", dir.display()))?;
-            dir.join(format!("{language}.scip"))
+            let stem = safe_output_stem(language);
+            dir.join(format!("{stem}.scip"))
         }
     };
     let parent = match target.parent() {
@@ -285,11 +339,76 @@ fn resolve_output(
         std::fs::create_dir_all(&parent)
             .with_context(|| format!("failed to create output dir {}", parent.display()))?;
     }
-    let tmp = target.with_extension(format!("tmp.{}.scip", std::process::id()));
+    let seq = INDEXER_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("index.scip");
+    let tmp = parent.join(format!("{file_name}.tmp.{}.{}", std::process::id(), seq));
     Ok((target, tmp))
 }
 
+struct AbortTaskOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+
+impl<T> AbortTaskOnDrop<T> {
+    fn new(handle: tokio::task::JoinHandle<T>) -> Self {
+        Self(Some(handle))
+    }
+
+    async fn join_with_grace(mut self, grace: Duration) -> Option<T> {
+        let handle = self.0.as_mut()?;
+        match tokio::time::timeout(grace, handle).await {
+            Ok(Ok(val)) => {
+                self.0 = None;
+                Some(val)
+            }
+            Ok(Err(_)) => {
+                self.0 = None;
+                None
+            }
+            Err(_) => {
+                if let Some(h) = self.0.take() {
+                    h.abort();
+                }
+                None
+            }
+        }
+    }
+}
+
+impl<T> Drop for AbortTaskOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+async fn drain_async_pipe_bounded<R>(mut pipe: R, max_bytes: usize) -> String
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match tokio::io::AsyncReadExt::read(&mut pipe, &mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if out.len() < max_bytes {
+                    let keep = n.min(max_bytes - out.len());
+                    out.extend_from_slice(&buf[..keep]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Run the sandboxed indexer command; returns exit code and any output text.
+///
+/// Drains stdout and stderr concurrently so chatty indexers never block on
+/// full OS pipe buffers, and tears down the entire process group if the
+/// command times out or the future is cancelled.
 async fn run_indexer_command(
     command: &str,
     args: &[String],
@@ -302,62 +421,82 @@ async fn run_indexer_command(
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     crate::process::configure_sandboxed_command(&mut cmd);
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to spawn indexer `{command}`"))?;
+    let mut pg_guard = crate::process::ProcessGroupKillGuard::new(child.id());
+
+    let stdout_task = child.stdout.take().map(|stdout| {
+        AbortTaskOnDrop::new(tokio::spawn(drain_async_pipe_bounded(
+            stdout,
+            MAX_INDEXER_OUTPUT_BYTES,
+        )))
+    });
+    let stderr_task = child.stderr.take().map(|stderr| {
+        AbortTaskOnDrop::new(tokio::spawn(drain_async_pipe_bounded(
+            stderr,
+            MAX_INDEXER_OUTPUT_BYTES,
+        )))
+    });
+
     let wait = tokio::time::timeout(Duration::from_secs(clamped), child.wait()).await;
     let status = match wait {
-        Ok(Ok(status)) => status,
+        Ok(Ok(status)) => {
+            pg_guard.disarm();
+            status
+        }
         Ok(Err(err)) => {
             crate::process::kill_process_group(&mut child).await;
+            pg_guard.disarm();
             return Err(err).context("indexer failed to start or produce output");
         }
         Err(_) => {
             crate::process::kill_process_group(&mut child).await;
+            pg_guard.disarm();
             anyhow::bail!(
                 "indexer `{command}` timed out after {clamped}s and its process group was killed"
             );
         }
     };
+    let grace = Duration::from_millis(PIPE_DRAIN_GRACE_MS);
     let mut text = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = tokio::io::AsyncReadExt::read_to_string(&mut stdout, &mut text).await;
+    if let Some(task) = stdout_task {
+        if let Some(out) = task.join_with_grace(grace).await {
+            text.push_str(&out);
+        }
     }
-    if let Some(mut stderr) = child.stderr.take() {
-        let mut err_text = String::new();
-        let _ = tokio::io::AsyncReadExt::read_to_string(&mut stderr, &mut err_text).await;
-        text.push_str(&err_text);
+    if let Some(task) = stderr_task {
+        if let Some(err_text) = task.join_with_grace(grace).await {
+            text.push_str(&err_text);
+        }
     }
     Ok((status.code(), text))
 }
 
-/// Refresh the source manifest entry for one indexer after a successful run.
+/// Snapshot the workspace source manifest for one indexer BEFORE it runs.
 /// Only cache-dir outputs update the manifest; explicit `--out` runs leave
 /// the previous state untouched so freshness is not falsely claimed.
-fn refresh_manifest(
+fn snapshot_pre_run_manifest(
     workdir: &Path,
-    name: &str,
     target: &Path,
     cache_dir: Option<&Path>,
-    manifest: &mut Manifest,
-) {
-    let Some(cache_dir) = cache_dir else {
-        return;
-    };
-    let index_rel = match rel_to_cache_dir(target, cache_dir) {
-        Some(rel) => rel,
-        None => return,
-    };
-    let index = manifest.indexers.entry(name.to_string()).or_default();
-    index.index = Some(index_rel);
+    previous: Option<&IndexerManifest>,
+) -> Option<IndexerManifest> {
+    let cache_dir = cache_dir?;
+    let index_rel = rel_to_cache_dir(target, cache_dir)?;
     let extra_skips = match super::config::ScipConfig::load(workdir) {
         Ok(config) => config.skip_dirs,
         Err(_) => Vec::new(),
     };
-    index.sources =
-        build_indexer_manifest(workdir, index.index.as_deref(), &extra_skips, None).sources;
+    Some(build_indexer_manifest(
+        workdir,
+        Some(&index_rel),
+        &extra_skips,
+        previous,
+    ))
 }
 
 /// Cache-dir-relative path of `target`, when it lives inside `cache_dir`.
@@ -391,6 +530,7 @@ struct RunContext<'a> {
     opts: &'a IndexRunOptions,
     cache_dir: Option<&'a Path>,
     manifest: &'a mut Manifest,
+    updated_indexers: &'a mut Vec<(String, IndexerManifest)>,
 }
 
 async fn run_one(
@@ -414,6 +554,12 @@ async fn run_one(
             };
         }
     };
+    let pre_run_manifest = snapshot_pre_run_manifest(
+        ctx.workdir,
+        &target,
+        ctx.cache_dir,
+        ctx.manifest.indexers.get(name),
+    );
     let args: Vec<String> = args_template
         .iter()
         .map(|arg| {
@@ -499,7 +645,12 @@ async fn run_one(
         "{}.error.log",
         target.extension().and_then(|ext| ext.to_str()).unwrap_or("scip")
     )));
-    refresh_manifest(ctx.workdir, name, &target, ctx.cache_dir, ctx.manifest);
+    if let Some(entry) = pre_run_manifest {
+        ctx.manifest
+            .indexers
+            .insert(name.to_string(), entry.clone());
+        ctx.updated_indexers.push((name.to_string(), entry));
+    }
     IndexerRunOutcome {
         name: name.to_string(),
         success: true,
@@ -562,6 +713,7 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
         Some(dir) => load_manifest(dir),
         None => Manifest::new(),
     };
+    let mut updated_indexers: Vec<(String, IndexerManifest)> = Vec::new();
 
     let filter = opts.indexer.as_deref();
     for indexer in &detected {
@@ -581,6 +733,7 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
             opts: &opts,
             cache_dir: cache_dir.as_deref(),
             manifest: &mut manifest,
+            updated_indexers: &mut updated_indexers,
         };
         if may_skip(&ctx, indexer.language) {
             report.outcomes.push(skipped_fresh(indexer.language));
@@ -604,6 +757,7 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
             opts: &opts,
             cache_dir: cache_dir.as_deref(),
             manifest: &mut manifest,
+            updated_indexers: &mut updated_indexers,
         };
         if may_skip(&ctx, &custom.name) {
             report.outcomes.push(skipped_fresh(&custom.name));
@@ -624,9 +778,13 @@ pub async fn run_indexers(workdir: &Path, opts: IndexRunOptions) -> Result<Index
         report.outcomes.push(outcome);
     }
 
-    if report.outcomes.iter().any(|outcome| outcome.success) {
-        if let Some(dir) = &cache_dir {
-            report.manifest_updated = write_manifest(dir, &manifest);
+    if !updated_indexers.is_empty() {
+        if let Some(dir) = cache_dir {
+            report.manifest_updated = tokio::task::spawn_blocking(move || {
+                merge_and_write_manifest(&dir, &updated_indexers)
+            })
+            .await
+            .unwrap_or(false);
         }
     }
 
@@ -686,7 +844,7 @@ pub fn cache_needs_rebuild(workdir: &Path) -> bool {
         return true;
     }
     let newest = indexes[0].mtime;
-    if sources_newer_than(workdir, &indexes) {
+    if sources_newer_than(workdir) {
         return true;
     }
     match head_commit_time(workdir) {
@@ -696,14 +854,10 @@ pub fn cache_needs_rebuild(workdir: &Path) -> bool {
 }
 
 /// Whether any indexed document's source file is newer than its index file.
-fn sources_newer_than(workdir: &Path, indexes: &[CacheIndexInfo]) -> bool {
+fn sources_newer_than(workdir: &Path) -> bool {
     let ws = crate::CodeWorkspace::new(workdir.to_path_buf());
     match ws.scip_workspace() {
-        Ok(Some(ws)) => ws
-            .status()
-            .stale_documents
-            .iter()
-            .any(|doc| !indexes.iter().any(|index| doc.starts_with(&index.language))),
+        Ok(Some(ws)) => !ws.status().stale_documents.is_empty(),
         _ => false,
     }
 }

@@ -3878,4 +3878,442 @@ mod code_graph_enhancements_tests {
             rust_callees.warnings
         );
     }
+
+    #[test]
+    fn sidecar_round_trip_preserves_full_enclosing_range() {
+        use crate::scip::cache::{decode_sidecar, encode_sidecar};
+        use crate::scip::model::{
+            PositionEncoding, ScipDocument, ScipIndex, ScipMetadata, ScipOccurrence, ScipRange,
+            SymbolRoles,
+        };
+
+        let expected_enclosing = ScipRange {
+            start_line: 10,
+            start_col: 4,
+            end_line: 25,
+            end_col: 1,
+        };
+        let index = ScipIndex {
+            metadata: ScipMetadata {
+                version: 0,
+                tool: None,
+                project_root: "file:///repo".to_string(),
+                text_document_encoding: PositionEncoding::Utf8,
+            },
+            documents: vec![ScipDocument {
+                relative_path: "src/lib.rs".to_string(),
+                language: "rust".to_string(),
+                position_encoding: PositionEncoding::Utf8,
+                occurrences: vec![ScipOccurrence {
+                    range: ScipRange {
+                        start_line: 10,
+                        start_col: 7,
+                        end_line: 10,
+                        end_col: 12,
+                    },
+                    symbol: "rust-analyzer cargo app 0.1.0 alpha().".to_string(),
+                    roles: SymbolRoles(SymbolRoles::DEFINITION),
+                    syntax_kind: 0,
+                    enclosing_range: Some(expected_enclosing),
+                }],
+                symbols: vec![],
+            }],
+            external_symbols: vec![],
+        };
+
+        let encoded = encode_sidecar(&index);
+        let decoded = match decode_sidecar(&encoded) {
+            Some(d) => d,
+            None => panic!("decode_sidecar returned None"),
+        };
+        assert_eq!(
+            decoded.documents[0].occurrences[0].enclosing_range,
+            Some(expected_enclosing)
+        );
+    }
+
+    fn minimal_scip_bytes(rel: &str, sym: &str) -> Vec<u8> {
+        use crate::scip::model::{
+            PositionEncoding, ScipDocument, ScipIndex, ScipMetadata, ScipOccurrence, ScipRange,
+            SymbolRoles,
+        };
+        let index = ScipIndex {
+            metadata: ScipMetadata {
+                version: 0,
+                tool: None,
+                project_root: "file:///repo".to_string(),
+                text_document_encoding: PositionEncoding::Utf8,
+            },
+            documents: vec![ScipDocument {
+                relative_path: rel.to_string(),
+                language: "rust".to_string(),
+                position_encoding: PositionEncoding::Utf8,
+                occurrences: vec![ScipOccurrence {
+                    range: ScipRange {
+                        start_line: 0,
+                        start_col: 0,
+                        end_line: 0,
+                        end_col: 5,
+                    },
+                    symbol: format!("rust-analyzer cargo app 0.1.0 {sym}()."),
+                    roles: SymbolRoles(SymbolRoles::DEFINITION),
+                    syntax_kind: 0,
+                    enclosing_range: None,
+                }],
+                symbols: vec![],
+            }],
+            external_symbols: vec![],
+        };
+        super::phase6_tests::encode_min_index_pub(&index)
+    }
+
+    #[test]
+    fn code_workspace_reloads_when_scip_index_appears_after_initial_none() {
+        let dir = TempDir::new("scip_reload");
+        dir.write("src/lib.rs", "pub fn alpha() {}\n");
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let before = match ws.scip_workspace() {
+            Ok(v) => v,
+            Err(e) => panic!("initial scip_workspace failed: {e}"),
+        };
+        assert!(before.is_none());
+
+        let index_bytes = minimal_scip_bytes("src/lib.rs", "alpha");
+        let index_path = dir.path().join("index.scip");
+        if let Err(e) = std::fs::write(&index_path, index_bytes) {
+            panic!("failed writing index.scip: {e}");
+        }
+
+        let after = match ws.scip_workspace() {
+            Ok(v) => v,
+            Err(e) => panic!("reload scip_workspace failed: {e}"),
+        };
+        assert!(after.is_some(), "CodeWorkspace stuck on cached None");
+    }
+
+    #[test]
+    fn discover_index_files_deduplicates_local_and_configured_paths() {
+        let dir = TempDir::new("scip_dedup");
+        let index_bytes = minimal_scip_bytes("src/lib.rs", "alpha");
+        if let Err(e) = std::fs::write(dir.path().join("index.scip"), &index_bytes) {
+            panic!("write index.scip: {e}");
+        }
+        dir.write(
+            ".harness/scip.json",
+            r#"{"enabled":true,"indexes":["index.scip"]}"#,
+        );
+        let found = match crate::scip::discover_index_files(dir.path(), None) {
+            Ok(v) => v,
+            Err(e) => panic!("discover_index_files: {e}"),
+        };
+        assert_eq!(
+            found.len(),
+            1,
+            "expected deduplicated index list: {found:?}"
+        );
+    }
+
+    #[test]
+    fn detect_indexers_matches_prefix_wildcard_dotnet_markers() {
+        let dir = TempDir::new("dotnet_marker");
+        dir.write("MyApp.sln", "");
+        let detected = crate::scip::detect_indexers(dir.path());
+        assert!(
+            detected.iter().any(|d| d.language == "dotnet"),
+            "expected dotnet indexer to match *.sln, got {detected:?}"
+        );
+    }
+
+    #[test]
+    fn merge_and_write_manifest_preserves_concurrent_language_entries() {
+        use crate::scip::manifest::{
+            load_manifest, merge_and_write_manifest, IndexerManifest, ManifestSource,
+        };
+        use std::collections::BTreeMap;
+
+        let dir = TempDir::new("manifest_merge");
+        let cache_dir = dir.path().join("cache");
+        let make_entry = |idx: &str, file: &str| IndexerManifest {
+            index: Some(idx.to_string()),
+            sources: BTreeMap::from([(
+                file.to_string(),
+                ManifestSource {
+                    mtime: 1,
+                    mtime_nanos: 0,
+                    size: 10,
+                    hash: "abc".to_string(),
+                },
+            )]),
+        };
+
+        let c1 = cache_dir.clone();
+        let e1 = make_entry("rust.scip", "src/main.rs");
+        let t1 = std::thread::spawn(move || merge_and_write_manifest(&c1, &[("rust".into(), e1)]));
+
+        let c2 = cache_dir.clone();
+        let e2 = make_entry("typescript.scip", "src/index.ts");
+        let t2 =
+            std::thread::spawn(move || merge_and_write_manifest(&c2, &[("typescript".into(), e2)]));
+
+        assert!(t1.join().unwrap_or(false));
+        assert!(t2.join().unwrap_or(false));
+
+        let final_manifest = load_manifest(&cache_dir);
+        assert!(final_manifest.indexers.contains_key("rust"));
+        assert!(final_manifest.indexers.contains_key("typescript"));
+    }
+
+    #[test]
+    fn chatty_indexer_does_not_deadlock_pipe_and_mid_run_edit_is_not_skipped() {
+        use crate::scip::indexer::{run_indexers, IndexRunOptions, IndexerStatus, Strategy};
+
+        let dir = TempDir::new("scip_pipe_and_toctou");
+        dir.write(
+            "Cargo.toml",
+            "[package]\nname=\"demo\"\nversion=\"0.1.0\"\n",
+        );
+        dir.write("src/main.rs", "fn main() {}\n");
+
+        let valid_scip = minimal_scip_bytes("src/main.rs", "main");
+        let payload_path = dir.path().join("payload.scip");
+        if let Err(e) = std::fs::write(&payload_path, &valid_scip) {
+            panic!("write payload: {e}");
+        }
+
+        // Custom indexer writes >128 KiB to stdout & stderr AND mutates src/main.rs ONLY on the first run.
+        let marker = dir.path().join("did-edit");
+        let script = dir.path().join("fake-indexer.sh");
+        let body = format!(
+            "#!/bin/sh\n\
+             python3 -c 'import sys; sys.stdout.write(\"o\"*140000); sys.stderr.write(\"e\"*140000)'\n\
+             if [ ! -f '{}' ]; then\n\
+               touch '{}'\n\
+               echo 'fn main() {{ let edited = 1; }}' > '{}'\n\
+             fi\n\
+             cp '{}' \"$1\"\n",
+            marker.display(),
+            marker.display(),
+            dir.path().join("src/main.rs").display(),
+            payload_path.display()
+        );
+        if let Err(e) = std::fs::write(&script, body) {
+            panic!("write script: {e}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        }
+
+        dir.write(
+            ".harness/scip.json",
+            &format!(
+                r#"{{"enabled":true,"indexers":[{{"command":"{}","args":["{{out}}"]}}]}}"#,
+                script.display()
+            ),
+        );
+
+        let rt = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(e) => panic!("rt: {e}"),
+        };
+        let opts = IndexRunOptions {
+            indexer: Some(script.display().to_string()),
+            timeout_secs: 15,
+            out: None,
+            strategy: Strategy::ReindexOnSourceChange,
+        };
+        let first = match rt.block_on(run_indexers(dir.path(), opts.clone())) {
+            Ok(r) => r,
+            Err(e) => panic!("first run failed: {e}"),
+        };
+        assert_eq!(first.outcomes.len(), 1);
+        assert_eq!(first.outcomes[0].status, IndexerStatus::Indexed);
+        assert!(
+            first.manifest_updated,
+            "absolute-path custom indexer must map inside cache_dir and update manifest.json"
+        );
+        let cache_dir = match crate::scip::default_cache_dir(dir.path()) {
+            Ok(d) => d,
+            Err(e) => panic!("cache_dir: {e}"),
+        };
+        assert!(crate::scip::manifest::manifest_path(&cache_dir).exists());
+
+        // Because src/main.rs changed DURING the first run, the pre-run manifest
+        // must NOT match the post-run file, so the second run must re-index (NOT SkippedFresh).
+        let second = match rt.block_on(run_indexers(dir.path(), opts.clone())) {
+            Ok(r) => r,
+            Err(e) => panic!("second run failed: {e}"),
+        };
+        assert_eq!(second.outcomes.len(), 1);
+        assert_eq!(
+            second.outcomes[0].status,
+            IndexerStatus::Indexed,
+            "mid-run edit must not be skipped as fresh"
+        );
+        assert!(second.manifest_updated);
+
+        // With no mid-run edit on the second run, the third run MUST skip as fresh!
+        let third = match rt.block_on(run_indexers(dir.path(), opts)) {
+            Ok(r) => r,
+            Err(e) => panic!("third run failed: {e}"),
+        };
+        assert_eq!(third.outcomes.len(), 1);
+        assert_eq!(
+            third.outcomes[0].status,
+            IndexerStatus::SkippedFresh,
+            "subsequent run without edits must be SkippedFresh"
+        );
+    }
+
+    #[test]
+    fn code_workspace_reloads_when_existing_scip_index_changes_v1_to_v2() {
+        let dir = TempDir::new("scip_reload_v1_v2");
+        dir.write("src/lib.rs", "pub fn v1() {}\npub fn v2() {}\n");
+        let scip_path = dir.path().join("index.scip");
+        let v1 = minimal_scip_bytes("src/lib.rs", "v1_symbol");
+        let v2 = minimal_scip_bytes("src/lib.rs", "v2_symbol_longer_name");
+        if let Err(e) = std::fs::write(&scip_path, &v1) {
+            panic!("write v1: {e}");
+        }
+        let ws = CodeWorkspace::new(dir.path().to_path_buf());
+        let loaded1 = match ws.scip_workspace() {
+            Ok(Some(s)) => s,
+            Ok(None) => panic!("expected v1 scip"),
+            Err(e) => panic!("expected v1 scip: {e}"),
+        };
+        assert!(!loaded1.search("v1_symbol", 10).hits.is_empty());
+
+        // Replace with v2 (different size -> fingerprint changes even within same second).
+        if let Err(e) = std::fs::write(&scip_path, &v2) {
+            panic!("write v2: {e}");
+        }
+        let loaded2 = match ws.scip_workspace() {
+            Ok(Some(s)) => s,
+            Ok(None) => panic!("expected v2 scip"),
+            Err(e) => panic!("expected v2 scip: {e}"),
+        };
+        assert!(
+            !loaded2.search("v2_symbol_longer_name", 10).hits.is_empty(),
+            "CodeWorkspace must reload when index.scip is replaced"
+        );
+    }
+
+    #[test]
+    fn cancelling_indexer_kills_process_group_without_leaving_orphan() {
+        use crate::scip::indexer::{run_indexers, IndexRunOptions, Strategy};
+
+        let dir = TempDir::new("scip_cancel_orphan");
+        dir.write("src/lib.rs", "pub fn a() {}\n");
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = dir.path().join("slow-indexer.sh");
+        let body = format!(
+            "#!/bin/sh\n\
+             sleep 30 &\n\
+             echo $! > '{}'\n\
+             wait\n",
+            pid_file.display()
+        );
+        if let Err(e) = std::fs::write(&script, body) {
+            panic!("write script: {e}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        }
+        dir.write(
+            ".harness/scip.json",
+            &format!(
+                r#"{{"enabled":true,"indexers":[{{"command":"{}","args":["{{out}}"]}}]}}"#,
+                script.display()
+            ),
+        );
+
+        let rt = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(e) => panic!("rt: {e}"),
+        };
+        rt.block_on(async {
+            let dir_path = dir.path().to_path_buf();
+            let opts = IndexRunOptions {
+                indexer: Some(script.display().to_string()),
+                timeout_secs: 30,
+                out: None,
+                strategy: Strategy::FullOnly,
+            };
+            let handle = tokio::spawn(async move { run_indexers(&dir_path, opts).await });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut gpid: Option<u32> = None;
+            while std::time::Instant::now() < deadline {
+                if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = text.trim().parse::<u32>() {
+                        gpid = Some(pid);
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let gpid = match gpid {
+                Some(p) => p,
+                None => panic!("grandchild pid file was not written"),
+            };
+            handle.abort();
+            let _ = handle.await;
+            // Give the OS a brief moment to reap the killed grandchild.
+            let mut dead = false;
+            for _ in 0..40 {
+                let alive = std::process::Command::new("kill")
+                    .args(["-0", &gpid.to_string()])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !alive {
+                    dead = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert!(
+                dead,
+                "grandchild pid {gpid} must be killed when indexer future is aborted"
+            );
+        });
+    }
+
+    #[test]
+    fn sources_newer_than_reports_true_when_indexed_file_becomes_stale() {
+        use crate::scip::default_cache_dir;
+        use crate::scip::indexer::cache_needs_rebuild;
+
+        let dir = TempDir::new("scip_sources_newer");
+        dir.write("src/lib.rs", "pub fn alpha() {}\n");
+        let cache_dir = match default_cache_dir(dir.path()) {
+            Ok(d) => d,
+            Err(e) => panic!("cache_dir: {e}"),
+        };
+        if let Err(e) = std::fs::create_dir_all(&cache_dir) {
+            panic!("mkdir: {e}");
+        }
+        let scip_path = cache_dir.join("rust.scip");
+        let bytes = minimal_scip_bytes("src/lib.rs", "alpha");
+        if let Err(e) = std::fs::write(&scip_path, &bytes) {
+            panic!("write scip: {e}");
+        }
+        let touch = std::process::Command::new("touch")
+            .args(["-d", "+10 seconds"])
+            .arg(dir.path().join("src/lib.rs"))
+            .status();
+        if !touch.map(|s| s.success()).unwrap_or(false) {
+            // macOS BSD touch uses -A 000010
+            let _ = std::process::Command::new("touch")
+                .args(["-A", "000010"])
+                .arg(dir.path().join("src/lib.rs"))
+                .status();
+        }
+        assert!(
+            cache_needs_rebuild(dir.path()),
+            "stale source file newer than .scip must be detected by cache_needs_rebuild/sources_newer_than"
+        );
+    }
 }

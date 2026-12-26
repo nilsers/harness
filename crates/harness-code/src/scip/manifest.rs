@@ -8,13 +8,21 @@
 //! treating every source as changed.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::sha256_hex;
 use crate::files::SKIP_DIRS;
+
+static MANIFEST_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static MANIFEST_PROCESS_LOCK: Mutex<()> = Mutex::new(());
+const MANIFEST_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const MANIFEST_LOCK_STALE: Duration = Duration::from_secs(30);
 
 /// Manifest format version; bump when the payload layout changes.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -102,7 +110,8 @@ pub fn write_manifest(cache_dir: &Path, manifest: &Manifest) -> bool {
             return false;
         }
     }
-    let tmp = path.with_extension(format!("tmp.{}.json", std::process::id()));
+    let seq = MANIFEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{}.json", std::process::id(), seq));
     if std::fs::write(&tmp, payload).is_err() {
         return false;
     }
@@ -111,6 +120,65 @@ pub fn write_manifest(cache_dir: &Path, manifest: &Manifest) -> bool {
         return false;
     }
     true
+}
+
+struct ManifestFileLock {
+    lock_path: PathBuf,
+}
+
+impl ManifestFileLock {
+    fn acquire(cache_dir: &Path) -> Option<Self> {
+        std::fs::create_dir_all(cache_dir).ok()?;
+        let lock_path = manifest_path(cache_dir).with_extension("json.lock");
+        let deadline = Instant::now() + MANIFEST_LOCK_TIMEOUT;
+        loop {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Some(Self { lock_path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = std::fs::metadata(&lock_path) {
+                        if let Ok(modified) = meta.modified() {
+                            if modified.elapsed().unwrap_or_default() > MANIFEST_LOCK_STALE {
+                                let _ = std::fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for ManifestFileLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+/// Reload the latest manifest under a cross-process lock, merge only the
+/// updated indexer entries, and persist atomically so concurrent indexers
+/// never drop each other's updates.
+pub fn merge_and_write_manifest(cache_dir: &Path, updates: &[(String, IndexerManifest)]) -> bool {
+    let _in_proc = MANIFEST_PROCESS_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(_file_lock) = ManifestFileLock::acquire(cache_dir) else {
+        return false;
+    };
+    let mut latest = load_manifest(cache_dir);
+    for (name, entry) in updates {
+        latest.indexers.insert(name.clone(), entry.clone());
+    }
+    write_manifest(cache_dir, &latest)
 }
 
 fn is_hidden(name: &str) -> bool {

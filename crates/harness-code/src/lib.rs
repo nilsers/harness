@@ -24,6 +24,7 @@ pub(crate) mod tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::Result;
 
@@ -37,12 +38,19 @@ pub use model::{
 };
 pub use scip::{ScipLookup, ScipStatusInfo, ScipWorkspace};
 
+type ScipFingerprint = Vec<(PathBuf, Option<String>, u64, Option<SystemTime>)>;
+
+struct CachedScip {
+    fingerprint: ScipFingerprint,
+    workspace: Option<ScipWorkspace>,
+}
+
 /// Façade over the code intelligence backends for one workspace directory.
 pub struct CodeWorkspace {
     workdir: PathBuf,
     backend: CodeBackend,
     explicit_scip_index: Option<PathBuf>,
-    scip: Mutex<Option<Option<ScipWorkspace>>>,
+    scip: Mutex<Option<CachedScip>>,
 }
 
 impl CodeWorkspace {
@@ -73,21 +81,43 @@ impl CodeWorkspace {
     }
 
     fn load_scip(&self) -> Result<Option<ScipWorkspace>> {
-        let mut cache = match self.scip.lock() {
-            Ok(guard) => guard,
-            Err(_) => return Ok(None),
-        };
-        let loaded = match cache.as_ref() {
-            Some(cached) => cached.clone(),
-            None => {
-                let loaded =
-                    scip::load_workspace(&self.workdir, self.explicit_scip_index.as_deref())
-                        .ok()
-                        .flatten();
-                *cache = Some(loaded.clone());
-                loaded
+        let discovered =
+            match scip::discover_index_files(&self.workdir, self.explicit_scip_index.as_deref()) {
+                Ok(files) => files,
+                Err(_) => return Ok(None),
+            };
+        let fingerprint: ScipFingerprint = discovered
+            .iter()
+            .map(|entry| {
+                let meta = std::fs::metadata(&entry.path).ok();
+                let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mtime = meta.and_then(|m| m.modified().ok());
+                (entry.path.clone(), entry.root_prefix.clone(), len, mtime)
+            })
+            .collect();
+
+        {
+            let cache = self.scip.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = cache.as_ref() {
+                if cached.fingerprint == fingerprint {
+                    return Ok(cached.workspace.clone());
+                }
             }
+        }
+
+        let loaded = if discovered.is_empty() {
+            None
+        } else {
+            ScipWorkspace::load(&self.workdir, &discovered)
+                .ok()
+                .flatten()
         };
+
+        let mut cache = self.scip.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some(CachedScip {
+            fingerprint,
+            workspace: loaded.clone(),
+        });
         Ok(loaded)
     }
 
