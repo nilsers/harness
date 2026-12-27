@@ -78,6 +78,11 @@ pub struct McpTool {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+    /// Server-declared `annotations.readOnlyHint` (hints, not guarantees;
+    /// never used to skip approvals for destructive actions).
+    pub read_only_hint: Option<bool>,
+    pub destructive_hint: Option<bool>,
+    pub idempotent_hint: Option<bool>,
 }
 
 impl McpTool {

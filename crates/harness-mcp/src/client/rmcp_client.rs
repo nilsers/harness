@@ -41,6 +41,9 @@ impl RmcpStdioClient {
                 description: tool.description.map(|d| d.to_string()).unwrap_or_default(),
                 input_schema: serde_json::to_value(&tool.input_schema)
                     .unwrap_or_else(|_| serde_json::json!({"type": "object"})),
+                read_only_hint: tool.annotations.as_ref().and_then(|a| a.read_only_hint),
+                destructive_hint: tool.annotations.as_ref().and_then(|a| a.destructive_hint),
+                idempotent_hint: tool.annotations.as_ref().and_then(|a| a.idempotent_hint),
             })
             .collect())
     }

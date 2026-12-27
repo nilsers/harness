@@ -111,6 +111,13 @@ pub(crate) fn collect_listed_tools(listed: &Value, out: &mut Vec<McpTool>) {
             if tool_name.is_empty() {
                 continue;
             }
+            let hint = |key: &str| {
+                entry
+                    .get("annotations")
+                    .and_then(Value::as_object)
+                    .and_then(|ann| ann.get(key))
+                    .and_then(Value::as_bool)
+            };
             out.push(McpTool {
                 name: tool_name,
                 description: entry
@@ -122,6 +129,9 @@ pub(crate) fn collect_listed_tools(listed: &Value, out: &mut Vec<McpTool>) {
                     .get("inputSchema")
                     .cloned()
                     .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+                read_only_hint: hint("readOnlyHint"),
+                destructive_hint: hint("destructiveHint"),
+                idempotent_hint: hint("idempotentHint"),
             });
         }
     }
@@ -194,4 +204,46 @@ pub(crate) fn extract_next_cursor(listed: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_listed_tools_parses_annotation_hints() {
+        let listed = json!({
+            "tools": [
+                {
+                    "name": "read_file",
+                    "description": "reads",
+                    "inputSchema": {"type": "object"},
+                    "annotations": {
+                        "readOnlyHint": true,
+                        "destructiveHint": false,
+                        "idempotentHint": true
+                    }
+                },
+                { "name": "write_file", "description": "writes", "inputSchema": {"type": "object"} },
+                {
+                    "name": "delete_file",
+                    "description": "deletes",
+                    "inputSchema": {"type": "object"},
+                    "annotations": { "readOnlyHint": false, "destructiveHint": true }
+                }
+            ]
+        });
+        let mut out = Vec::new();
+        collect_listed_tools(&listed, &mut out);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].read_only_hint, Some(true));
+        assert_eq!(out[0].destructive_hint, Some(false));
+        assert_eq!(out[0].idempotent_hint, Some(true));
+        assert_eq!(out[1].read_only_hint, None);
+        assert_eq!(out[1].destructive_hint, None);
+        assert_eq!(out[1].idempotent_hint, None);
+        assert_eq!(out[2].read_only_hint, Some(false));
+        assert_eq!(out[2].destructive_hint, Some(true));
+        assert_eq!(out[2].idempotent_hint, None);
+    }
 }

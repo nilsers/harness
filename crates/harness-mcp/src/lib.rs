@@ -80,7 +80,13 @@ pub struct McpToolInfo {
     pub server: String,
     pub tool: String,
     pub requires_approval: bool,
+    /// Effective read-only: server-level `read_only` flag OR the tool's
+    /// `readOnlyHint`. Hints only admit tools in Plan Mode / parallel
+    /// batches; they never bypass `requires_approval`.
     pub read_only: bool,
+    pub read_only_hint: Option<bool>,
+    pub destructive_hint: Option<bool>,
+    pub idempotent_hint: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,7 +247,10 @@ impl McpManager {
                         server: server.name().to_string(),
                         tool: tool.name.clone(),
                         requires_approval: server.requires_approval(),
-                        read_only: server.read_only(),
+                        read_only: server.read_only() || tool.read_only_hint.unwrap_or(false),
+                        read_only_hint: tool.read_only_hint,
+                        destructive_hint: tool.destructive_hint,
+                        idempotent_hint: tool.idempotent_hint,
                     },
                 );
             }

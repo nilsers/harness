@@ -726,7 +726,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     continue;
                 }
 
-                let reason = format!("MCP tool '{route_name}' is not marked read_only in mcp.json");
+                let reason = format!("MCP tool '{route_name}' is not read-only (no read_only server flag or readOnlyHint)");
                 debug_log::log(
                     "guardrail.plan_mode",
                     &format!(
@@ -740,7 +740,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     reason: reason.clone(),
                 });
                 let mut msg = format!(
-                "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands or read_only MCP servers to inspect context and present your plan."
+                "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands or read-only MCP tools to inspect context and present your plan."
             );
                 apply_loop_action(
                     loop_detector.record(&route_name, &call.function.arguments, true),
