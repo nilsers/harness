@@ -890,8 +890,8 @@ impl<C: Provider> Agent<C> {
             };
             head.extend(keep);
             self.replace_history(head);
-            self.context_tokens = estimate_messages_tokens(&self.projected_messages())
-                + estimate_tools_tokens(&self.current_tool_definitions);
+            self.context_tokens =
+                estimate_messages_tokens(&self.projected_messages()) + self.cached_tool_tokens();
             self.context_tokens_stale = false;
             self.context_tokens_anchored = false;
             let after = self.projected_messages().len();
@@ -920,7 +920,7 @@ impl<C: Provider> Agent<C> {
                     }
                 }
                 self.context_tokens = estimate_messages_tokens(&self.projected_messages())
-                    + estimate_tools_tokens(&self.current_tool_definitions);
+                    + self.cached_tool_tokens();
                 self.context_tokens_stale = false;
                 self.context_tokens_anchored = false;
                 let after = self.projected_messages().len();

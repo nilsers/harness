@@ -32,10 +32,7 @@ use crate::model_limits::{
 use crate::rules::expectations::{Expectations, PendingReminder};
 use crate::skills::SkillRegistry;
 use crate::tasks::{FileStamp, TaskList, TaskStore};
-use crate::tool::{
-    tasks_tool_definition, tool_definitions_for, JobRegistry, PythonSession, ToolKind, ToolRoute,
-    TASKS_TOOL_NAME,
-};
+use crate::tool::{tool_definitions_for, JobRegistry, PythonSession, ToolKind, ToolRoute};
 use compaction::{estimate_tools_tokens, CompactionMode};
 use harness_providers::Provider;
 use ipc_host::{AgentHostHandler, HostActiveTurn, HostHandlerInit, HostTaskSync};
@@ -46,6 +43,13 @@ pub use events::AgentEvent;
 pub use goal::{collect_trail_entries, run_goal, run_goal_with_images, GoalInput};
 pub use mode::{ApprovalDecision, ExecutionMode, ModelSwitchOutcome};
 pub use turn::{run_turn, run_turn_with_images};
+
+#[derive(Debug, Clone)]
+pub(super) struct ToolDefinitionCache {
+    key: (u64, u64, bool, bool, bool),
+    definitions: Vec<crate::llm::ToolDefinition>,
+    tool_tokens: u64,
+}
 
 pub struct Agent<C: Provider> {
     pub(super) client: Arc<C>,
@@ -92,6 +96,7 @@ pub struct Agent<C: Provider> {
     host_tasks_sync: Arc<tokio::sync::Mutex<HostTaskSync>>,
     host_active_turn: Arc<RwLock<Option<HostActiveTurn>>>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
+    pub(super) tool_definition_cache: Option<ToolDefinitionCache>,
     pub(super) warned_tool_schema_budget: bool,
     pub(super) progress: ProgressTracker,
     pub(super) hooks: HookRegistry,
@@ -201,6 +206,7 @@ impl<C: Provider> Agent<C> {
             host_tasks_sync,
             host_active_turn,
             current_tool_definitions,
+            tool_definition_cache: None,
             warned_tool_schema_budget: false,
             progress: ProgressTracker::new(),
             tasks: TaskList::default(),
@@ -274,12 +280,9 @@ impl<C: Provider> Agent<C> {
         }
         self.tasks_enabled = enabled;
         self.rebuild_system_prompt();
-        self.current_tool_definitions
-            .retain(|def| def.function.name != TASKS_TOOL_NAME);
-        if enabled && !self.consolidate_tools {
-            self.current_tool_definitions.push(tasks_tool_definition());
-            self.reload_bound_tasks();
-        } else if enabled {
+        // `tasks_enabled` is part of the tool-definition cache key, so the
+        // next `refresh_tool_definitions` recomputes the advertised set.
+        if enabled {
             self.reload_bound_tasks();
         } else {
             self.tasks = TaskList::default();
@@ -380,9 +383,44 @@ impl<C: Provider> Agent<C> {
         defs
     }
 
+    /// Cache key for `current_tool_definitions`. Covers every input of
+    /// `all_tool_definitions`: the MCP definitions epoch (rebuilds,
+    /// login/logout, trust, reconnect, tools/list_changed refreshes), each
+    /// server's up/down state, and the agent-side flags.
+    pub(super) fn tool_definition_cache_key(&self) -> (u64, u64, bool, bool, bool) {
+        (
+            self.mcp.definitions_epoch(),
+            self.mcp.up_state_bitmap(),
+            self.tasks_enabled,
+            self.consolidate_tools,
+            self.eager_mcp,
+        )
+    }
+
+    /// Token estimate for the cached tool definitions, recomputed only
+    /// when the cache is refilled.
+    pub(super) fn cached_tool_tokens(&self) -> u64 {
+        self.tool_definition_cache.as_ref().map_or_else(
+            || estimate_tools_tokens(&self.current_tool_definitions),
+            |c| c.tool_tokens,
+        )
+    }
+
     pub(super) async fn refresh_tool_definitions(&mut self) -> Vec<crate::llm::ToolDefinition> {
+        let key = self.tool_definition_cache_key();
+        if let Some(cache) = &self.tool_definition_cache {
+            if cache.key == key {
+                return cache.definitions.clone();
+            }
+        }
         let defs = self.all_tool_definitions().await;
+        let tool_tokens = estimate_tools_tokens(&defs);
         self.current_tool_definitions = defs.clone();
+        self.tool_definition_cache = Some(ToolDefinitionCache {
+            key,
+            definitions: defs.clone(),
+            tool_tokens,
+        });
         defs
     }
 
@@ -688,7 +726,7 @@ impl<C: Provider> Agent<C> {
         self.cumulative_tokens = total;
         self.context_tokens_anchored = false;
         self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
-            + estimate_tools_tokens(&self.current_tool_definitions);
+            + self.cached_tool_tokens();
     }
 
     pub fn reasoning_effort(&self) -> Option<ReasoningEffort> {
@@ -769,7 +807,7 @@ impl<C: Provider> Agent<C> {
             .first()
             .filter(|m| m.role == MessageRole::System)
             .map_or(0, compaction::estimate_message_tokens);
-        let tools = estimate_tools_tokens(&self.current_tool_definitions);
+        let tools = self.cached_tool_tokens();
         let history = compaction::estimate_messages_tokens(&self.projected_messages()) - system;
         (system, tools, history)
     }
@@ -791,7 +829,7 @@ impl<C: Provider> Agent<C> {
 
     pub(crate) fn recount_context_tokens(&mut self) {
         self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
-            + compaction::estimate_tools_tokens(&self.current_tool_definitions);
+            + self.cached_tool_tokens();
         self.context_tokens_anchored = false;
     }
 
@@ -842,7 +880,7 @@ impl<C: Provider> Agent<C> {
 
     pub(super) fn recompute_context_tokens(&mut self) {
         self.context_tokens = compaction::estimate_messages_tokens(&self.projected_messages())
-            + estimate_tools_tokens(&self.current_tool_definitions);
+            + self.cached_tool_tokens();
         self.context_tokens_stale = false;
         self.context_tokens_anchored = false;
     }

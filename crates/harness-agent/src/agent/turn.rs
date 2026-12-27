@@ -21,8 +21,8 @@ use crate::tool::{jobs, BashArgs, ExecuteCodeArgs, SkillArgs, TasksArgs, ToolKin
 use harness_providers::Provider;
 
 use super::compaction::{
-    estimate_message_tokens, estimate_messages_tokens, estimate_tools_tokens,
-    is_context_length_error, CompactionMode, CompactionPolicy,
+    estimate_message_tokens, estimate_messages_tokens, is_context_length_error, CompactionMode,
+    CompactionPolicy,
 };
 use super::loop_detector::{LoopAction, LoopDetector};
 use super::mode::ApprovalDecision;
@@ -116,7 +116,7 @@ async fn run_turn_inner_with_expectations<C: Provider>(
         user_input,
     );
     let initial_tools = agent.refresh_tool_definitions().await;
-    let tool_tokens = estimate_tools_tokens(&initial_tools);
+    let tool_tokens = agent.cached_tool_tokens();
     debug_log::log(
         "agent.prefix",
         &format!(

@@ -3111,6 +3111,34 @@ async fn boundary_observation_masking_skips_llm_summarization() {
 }
 
 #[tokio::test]
+async fn tool_definition_cache_reuses_key_and_invalidates_on_tasks_toggle() {
+    let client = Arc::new(MockProvider::new(vec![]));
+    let mut agent = Agent::new(client, &test_config(), ExecutionMode::Auto);
+    let first = agent.refresh_tool_definitions().await;
+    assert!(
+        first.iter().any(|def| def.function.name == "tasks"),
+        "tasks advertised while enabled"
+    );
+    let cached = agent.refresh_tool_definitions().await;
+    assert_eq!(cached, first, "unchanged key reuses cached definitions");
+    assert!(agent.cached_tool_tokens() > 0);
+
+    agent.set_tasks_enabled(false);
+    let off = agent.refresh_tool_definitions().await;
+    assert!(
+        !off.iter().any(|def| def.function.name == "tasks"),
+        "tasks dropped after /tasks off"
+    );
+
+    agent.set_tasks_enabled(true);
+    let on = agent.refresh_tool_definitions().await;
+    assert!(
+        on.iter().any(|def| def.function.name == "tasks"),
+        "tasks restored after /tasks on"
+    );
+}
+
+#[tokio::test]
 async fn ephemeral_progress_nudge_rides_outbound_request_without_mutating_messages() {
     let client = Arc::new(MockProvider::new(vec![text_response("Update sent.", 100)]));
     let mut cfg = test_config();

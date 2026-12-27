@@ -106,6 +106,10 @@ pub struct McpManager {
     env_filter: Option<String>,
     index: RwLock<ToolIndex>,
     index_rebuild_lock: tokio::sync::Mutex<()>,
+    /// Bumped on every `rebuild_index`, so consumers can cache tool
+    /// definitions keyed on it. A server going down without a rebuild is
+    /// covered by `up_state_bitmap` instead.
+    definitions_epoch: std::sync::atomic::AtomicU64,
 }
 
 impl McpManager {
@@ -199,6 +203,7 @@ impl McpManager {
             env_filter: None,
             index: RwLock::new(ToolIndex::default()),
             index_rebuild_lock: tokio::sync::Mutex::new(()),
+            definitions_epoch: std::sync::atomic::AtomicU64::new(0),
         };
         manager.rebuild_index().await;
         manager
@@ -211,6 +216,7 @@ impl McpManager {
             env_filter: None,
             index: RwLock::new(ToolIndex::default()),
             index_rebuild_lock: tokio::sync::Mutex::new(()),
+            definitions_epoch: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -246,6 +252,27 @@ impl McpManager {
                 server_wire_tools,
             };
         }
+        self.definitions_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    pub fn definitions_epoch(&self) -> u64 {
+        self.definitions_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// One bit per configured server, in configuration order, marking
+    /// whether `is_up()`. Cheap atomic loads; used as a cache key so a
+    /// server going down (or up) without a `rebuild_index` invalidates
+    /// cached tool definitions.
+    pub fn up_state_bitmap(&self) -> u64 {
+        let mut bitmap = 0u64;
+        for (i, server) in self.servers.iter().take(64).enumerate() {
+            if server.is_up() {
+                bitmap |= 1u64 << i;
+            }
+        }
+        bitmap
     }
 
     pub async fn login_server(
