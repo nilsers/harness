@@ -740,7 +740,7 @@ async fn expectation_reference_pack_runs_harness_test_component() {
     cfg.workdir = Some(dir.clone());
     cfg.expectations = Some(expectation_ok(
         crate::rules::expectations::ExpectationPack::parse(include_str!(
-            "../../../../plans/expectations-harness.json"
+            "../../tests/fixtures/expectations-harness.json"
         )),
     ));
     cfg.yolo = true;

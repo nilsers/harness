@@ -173,7 +173,7 @@ Each armed episode has its own `max_reminders` budget. A budget is consumed only
 
 Background Bash jobs record no observation when spawned. Newly finished jobs are observed in ascending job ID order, exactly once. Only exit code zero succeeds; nonzero exits, missing exit codes, timeouts, and kills fail. State is in memory and resets on agent creation, history clearing, and session resume. The goal-mode `--verify` command runs outside the tool-result path and does not satisfy expectations in v1.
 
-See `plans/expectations-harness.json` for a reference pack covering edits, dependency changes, and verification-failure recovery.
+See `crates/harness-agent/tests/fixtures/expectations-harness.json` for a reference pack covering edits, dependency changes, and verification-failure recovery.
 
 ### Hooks
 

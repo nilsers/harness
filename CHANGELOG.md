@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
-- Delete the completed `plans/*.md` design documents (`10x-improvement`, `from-scratch-rebuild`, `migration-todo`, `omp-code-intelligence-adoption`, `pi-modulator-rules`); keep `plans/expectations-harness.json`, which tests include via `include_str!`. [#1b98525]
+- Delete the completed `plans/*.md` design documents (`10x-improvement`, `from-scratch-rebuild`, `migration-todo`, `omp-code-intelligence-adoption`, `pi-modulator-rules`); move `expectations-harness.json` to `crates/harness-agent/tests/fixtures/`, which tests include via `include_str!`. [#1b98525]
 
 ## [3.8.0] – 2026-12-27
 

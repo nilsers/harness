@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn reference_pack_maps_harness_components_to_requirements() {
         let pack = test_ok(ExpectationPack::parse(include_str!(
-            "../../../../plans/expectations-harness.json"
+            "../../tests/fixtures/expectations-harness.json"
         )));
         assert_eq!(pack.expectations_len(), 9);
         for (command, satisfied, remaining) in [
