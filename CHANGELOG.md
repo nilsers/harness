@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Run consecutive read-only tool calls in parallel batches: an owned `ToolExecContext` lets bash and MCP executors run without `&mut Agent`, a sequential pre-pass (route, pre-tool hooks, Plan Mode, approvals) gates batch admission, and batches run up to 6 in flight with one call per MCP server, results pushed in original call order. `Executing`, `ToolOutputChunk`, and `ToolResult` events carry the call id so the TUI attributes concurrent output (`parallel_read_only_bash_batch_beats_sequential_sum_and_preserves_order`: cap=6 349ms vs cap=1 1.004s on a 3-call cksum round, 3 runs, tight spread). [#be78949]
+- Retry transient provider failures on the initial POST: `ProviderError::Http { status, retry_after, body }` preserves the legacy `API error ({status}): {body}` display, and both the streaming and non-stream paths retry up to 4 attempts on 408/409/429/5xx honoring `Retry-After` with backoff and jitter (`stream_retries_429_then_succeeds_and_chat_completion_retries_500`, `chat_completion_exhausts_retries_on_persistent_429`). [#643c491]
+- Plumb MCP tool annotations through: `readOnlyHint`/`destructiveHint`/`idempotentHint` are parsed into `McpTool` and `McpToolInfo`, and Plan Mode admits tools the server marks read-only on mixed servers (`collect_listed_tools_parses_annotation_hints`). [#b54517b]
+- Add a `parallel_latency` mock-server eval case issuing three read-only `cksum` calls in one round, reporting median/min/max over 3 runs; the mock suite now passes 7/7. [#767189b]
+
+### Changed
+
+- Cache tool definitions on `Agent`, keyed on the MCP definitions epoch, a per-server up/down bitmap, and `tasks_enabled`/`consolidate_tools`/`eager_mcp`, with the token estimate cached alongside (`tool_definition_cache_reuses_key_and_invalidates_on_tasks_toggle`). [#ae1ca73]
+- Bill cached prompt tokens at cached input prices: `estimate_cost` takes the full `Usage`, charging `prompt_tokens - cached_tokens` at input price and `cached_tokens` at a per-model `cached_input` rate (gpt-4o 0.5×, gpt-4.1 0.25×, gpt-5 and Claude 0.1×; `None` falls back to input). [#a661171]
+
 ## [3.7.0] – 2026-12-26
 
 ### Changed
