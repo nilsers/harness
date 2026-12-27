@@ -19,6 +19,104 @@ const HTTP_CONNECT_TIMEOUT_SECS: u64 = 15;
 const HTTP_READ_TIMEOUT_SECS: u64 = 120;
 const MODELS_FETCH_TIMEOUT_SECS: u64 = 15;
 
+const MAX_PROVIDER_ATTEMPTS: usize = 4;
+const RETRY_BASE_DELAY_SECS: u64 = 1;
+const RETRY_MAX_DELAY_SECS: u64 = 30;
+
+pub fn is_retryable_status(status: u16) -> bool {
+    status == 408 || status == 409 || status == 429 || status >= 500
+}
+
+pub fn next_delay(attempt: usize, retry_after: Option<Duration>) -> Duration {
+    let base =
+        RETRY_BASE_DELAY_SECS.saturating_mul(2u64.saturating_pow(attempt.saturating_sub(1) as u32));
+    let capped = Duration::from_secs(base.min(RETRY_MAX_DELAY_SECS));
+    if let Some(after) = retry_after {
+        return Duration::min(after, Duration::from_secs(RETRY_MAX_DELAY_SECS));
+    }
+    let jitter = Duration::from_millis((capped.as_millis() as u64 % 256).saturating_sub(128));
+    capped - jitter.min(capped)
+}
+
+pub fn parse_retry_after(value: Option<&str>) -> Option<Duration> {
+    let value = value?.trim();
+    value.parse::<u64>().ok().map(Duration::from_secs)
+}
+
+pub async fn wait_retry_delay(cancel: &mut crate::CancelToken, delay: Duration) -> bool {
+    if *cancel.borrow() {
+        return false;
+    }
+    tokio::select! {
+        biased;
+        _ = crate::wait_until_cancelled(cancel) => false,
+        _ = tokio::time::sleep(delay) => true,
+    }
+}
+
+fn cancelled_stream() -> crate::ProviderStream {
+    Box::pin(futures_util::stream::once(async {
+        Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled))
+    }))
+}
+
+enum InitialPost {
+    Response(reqwest::Response),
+    Cancelled,
+    Retryable(crate::ProviderError),
+    Fatal(crate::ProviderError),
+}
+
+async fn send_initial_post(
+    client: &OpenAiClient,
+    payload: &ChatCompletionRequest<'_>,
+    url: &str,
+    cancel: &mut crate::CancelToken,
+) -> InitialPost {
+    let resp = tokio::select! {
+        biased;
+        _ = crate::wait_until_cancelled(cancel) => return InitialPost::Cancelled,
+        res = client.post_completions(payload).send() => res,
+    };
+    let resp = match resp {
+        Ok(resp) => resp,
+        Err(err) => {
+            if err.is_timeout() || err.is_connect() || err.is_request() {
+                return InitialPost::Retryable(crate::ProviderError::Request(format!(
+                    "HTTP request to {url} failed: {err}"
+                )));
+            }
+            return InitialPost::Fatal(crate::ProviderError::Request(format!(
+                "HTTP request to {url} failed: {err}"
+            )));
+        }
+    };
+    let status = resp.status();
+    if status.is_success() {
+        return InitialPost::Response(resp);
+    }
+    let retry_after = parse_retry_after(
+        resp.headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+    );
+    let body = tokio::select! {
+        biased;
+        _ = crate::wait_until_cancelled(cancel) => return InitialPost::Cancelled,
+        body = resp.text() => body.unwrap_or_default(),
+    };
+    let err = crate::ProviderError::Http {
+        status: status.as_u16(),
+        retry_after,
+        body,
+    };
+    if is_retryable_status(status.as_u16()) {
+        InitialPost::Retryable(err)
+    } else {
+        InitialPost::Fatal(err)
+    }
+}
+
 struct ModelConfig {
     model: String,
     reasoning_efforts_by_model: BTreeMap<String, Option<ReasoningEffort>>,
@@ -245,44 +343,39 @@ impl OpenAiClient {
             );
         }
 
-        let resp = tokio::select! {
-            biased;
-            _ = crate::wait_until_cancelled(&mut cancel) => {
-                return Ok(Box::pin(futures_util::stream::once(async {
-                    Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled))
-                })));
-            }
-            res = self.post_completions(&payload).send() => {
-                res.map_err(|err| {
-                    crate::ProviderError::Request(format!("HTTP request to {url} failed: {err}"))
-                })?
+        let mut attempts_remaining = MAX_PROVIDER_ATTEMPTS;
+        let resp = loop {
+            match send_initial_post(self, &payload, &url, &mut cancel).await {
+                InitialPost::Response(resp) => break resp,
+                InitialPost::Cancelled => return Ok(cancelled_stream()),
+                InitialPost::Fatal(err) => return Err(err),
+                InitialPost::Retryable(err) => {
+                    let attempt = attempts_remaining;
+                    attempts_remaining -= 1;
+                    if attempts_remaining == 0 {
+                        return Err(err);
+                    }
+                    let retry_after = match &err {
+                        crate::ProviderError::Http { retry_after, .. } => *retry_after,
+                        _ => None,
+                    };
+                    let delay = next_delay(attempt, retry_after);
+                    debug_log::log(
+                        "llm.retry",
+                        &format!(
+                            "retrying POST {url} after {err:#} delay={}ms attempts_left={}",
+                            delay.as_millis(),
+                            attempts_remaining
+                        ),
+                    );
+                    if !wait_retry_delay(&mut cancel, delay).await {
+                        return Ok(cancelled_stream());
+                    }
+                }
             }
         };
 
         let status = resp.status();
-        if !status.is_success() {
-            let body = tokio::select! {
-                biased;
-                _ = crate::wait_until_cancelled(&mut cancel) => {
-                    return Ok(Box::pin(futures_util::stream::once(async {
-                        Ok(crate::ProviderEvent::Done(crate::StopReason::Cancelled))
-                    })));
-                }
-                body = resp.text() => body.unwrap_or_default(),
-            };
-            debug_log::log_block(
-                "llm.error",
-                &format!(
-                    "status={status} elapsed={}ms",
-                    started.elapsed().as_millis()
-                ),
-                &body,
-            );
-            return Err(crate::ProviderError::Request(format!(
-                "API error ({status}): {body}"
-            )));
-        }
-
         let is_json = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -633,11 +726,47 @@ impl crate::Provider for OpenAiClient {
             );
         }
 
-        let resp = self
-            .post_completions(&payload)
-            .send()
-            .await
-            .with_context(|| format!("HTTP request to {url} failed"))?;
+        let mut attempts_remaining = MAX_PROVIDER_ATTEMPTS;
+        let resp = loop {
+            let resp = self
+                .post_completions(&payload)
+                .send()
+                .await
+                .with_context(|| format!("HTTP request to {url} failed"))?;
+            let status = resp.status();
+            if status.is_success() {
+                break resp;
+            }
+            let retry_after = parse_retry_after(
+                resp.headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            let body = resp.text().await.context("Failed to read response body")?;
+            debug_log::log_block(
+                "llm.error",
+                &format!(
+                    "status={status} elapsed={}ms",
+                    started.elapsed().as_millis()
+                ),
+                &body,
+            );
+            if !is_retryable_status(status.as_u16()) || attempts_remaining <= 1 {
+                return Err(anyhow!("API error ({status}): {body}"));
+            }
+            let attempt = attempts_remaining;
+            attempts_remaining -= 1;
+            let delay = next_delay(attempt, retry_after);
+            debug_log::log(
+                "llm.retry",
+                &format!(
+                    "retrying POST {url} after status {status} delay={}ms attempts_left={}",
+                    delay.as_millis(),
+                    attempts_remaining
+                ),
+            );
+            tokio::time::sleep(delay).await;
+        };
 
         let status = resp.status();
         let body = resp.text().await.context("Failed to read response body")?;
@@ -651,10 +780,6 @@ impl crate::Provider for OpenAiClient {
             ),
             &body,
         );
-
-        if !status.is_success() {
-            return Err(anyhow!("API error ({status}): {body}"));
-        }
 
         serde_json::from_str::<ChatCompletionResponse>(&body)
             .with_context(|| format!("Failed to parse ChatCompletionResponse: {body}"))
@@ -838,4 +963,58 @@ pub fn redact_request_json_for_debug(payload: &ChatCompletionRequest<'_>) -> Str
         reasoning_effort: payload.reasoning_effort,
     };
     serde_json::to_string_pretty(&redacted).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retryable_statuses_cover_rate_limit_and_server_errors() {
+        assert!(is_retryable_status(408));
+        assert!(is_retryable_status(409));
+        assert!(is_retryable_status(429));
+        assert!(is_retryable_status(500));
+        assert!(is_retryable_status(502));
+        assert!(is_retryable_status(503));
+        assert!(!is_retryable_status(400));
+        assert!(!is_retryable_status(401));
+        assert!(!is_retryable_status(403));
+        assert!(!is_retryable_status(404));
+        assert!(!is_retryable_status(200));
+    }
+
+    #[test]
+    fn next_delay_doubles_with_attempt_and_honors_retry_after() {
+        let first = next_delay(1, None);
+        let second = next_delay(2, None);
+        let third = next_delay(3, None);
+        assert!(first >= Duration::from_millis(872) && first <= Duration::from_secs(1));
+        assert!(second >= Duration::from_millis(1872) && second <= Duration::from_secs(2));
+        assert!(third >= Duration::from_millis(3872) && third <= Duration::from_secs(4));
+        assert_eq!(
+            next_delay(1, Some(Duration::from_secs(7))),
+            Duration::from_secs(7)
+        );
+        assert_eq!(
+            next_delay(1, Some(Duration::from_secs(600))),
+            Duration::from_secs(RETRY_MAX_DELAY_SECS)
+        );
+        assert_eq!(
+            next_delay(9, None),
+            Duration::from_secs(RETRY_MAX_DELAY_SECS)
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_accepts_seconds_only() {
+        assert_eq!(parse_retry_after(Some("2")), Some(Duration::from_secs(2)));
+        assert_eq!(parse_retry_after(Some(" 3 ")), Some(Duration::from_secs(3)));
+        assert_eq!(parse_retry_after(Some("1.5")), None);
+        assert_eq!(
+            parse_retry_after(Some("Wed, 21 Oct 2015 07:28:00 GMT")),
+            None
+        );
+        assert_eq!(parse_retry_after(None), None);
+    }
 }

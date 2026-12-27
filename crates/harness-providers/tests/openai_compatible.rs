@@ -950,3 +950,148 @@ fn debug_log_disable_clears_path_and_stops_concurrent_writes() {
     assert!(!contents.contains("after-disable"));
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn stream_retries_429_then_succeeds_and_chat_completion_retries_500() {
+    use futures_util::StreamExt;
+    use harness_providers::{CanonicalRequest, ProviderEvent, StopReason};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l,
+        Err(e) => panic!("bind: {e}"),
+    };
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(e) => panic!("local_addr: {e}"),
+    };
+    let hits_server = Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        let mut requests = 0usize;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = match socket.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            requests += 1;
+            hits_server.store(requests, Ordering::SeqCst);
+            if requests == 1 {
+                let body = r#"{"error":{"message":"rate limited"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.flush().await;
+            } else {
+                let body = r#"{"id":"chatcmpl-1","object":"chat.completion","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"recovered"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.flush().await;
+            }
+        }
+    });
+
+    let client = OpenAiClient::new(format!("http://{addr}"), None, "gpt-4o".to_string(), None);
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let mut stream = match client
+        .stream(
+            CanonicalRequest {
+                model: String::new(),
+                messages: vec![Message::user("hi")],
+                tools: Vec::new(),
+                reasoning_effort: None,
+            },
+            cancel_rx,
+        )
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => panic!("stream after 429 retry: {e}"),
+    };
+    let mut saw_recovered = false;
+    let mut saw_done = false;
+    while let Some(ev) = stream.next().await {
+        match ev {
+            Ok(ProviderEvent::TextDelta(text)) if text == "recovered" => saw_recovered = true,
+            Ok(ProviderEvent::Done(StopReason::EndTurn)) => saw_done = true,
+            Ok(_) => {}
+            Err(e) => panic!("stream event error: {e}"),
+        }
+    }
+    assert!(saw_recovered, "expected recovered text delta");
+    assert!(saw_done, "expected Done(EndTurn)");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "expected one retry after 429"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn chat_completion_exhausts_retries_on_persistent_429() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l,
+        Err(e) => panic!("bind: {e}"),
+    };
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(e) => panic!("local_addr: {e}"),
+    };
+    let hits_server = Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = match socket.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            hits_server.fetch_add(1, Ordering::SeqCst);
+            let body = r#"{"error":{"message":"still limited"}}"#;
+            let resp = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.flush().await;
+        }
+    });
+
+    let client = OpenAiClient::new(format!("http://{addr}"), None, "gpt-4o".to_string(), None);
+    let result = client.chat_completion(&[Message::user("hi")], &[]).await;
+    assert!(result.is_err(), "persistent 429 must fail after retries");
+    assert_eq!(hits.load(Ordering::SeqCst), 4, "expected 4 attempts total");
+    server.abort();
+}

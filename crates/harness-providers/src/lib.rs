@@ -751,6 +751,12 @@ pub struct ModelInfo {
 pub enum ProviderError {
     #[error("provider request failed: {0}")]
     Request(String),
+    #[error("provider request failed: API error ({status}): {body}")]
+    Http {
+        status: u16,
+        retry_after: Option<std::time::Duration>,
+        body: String,
+    },
     #[error("provider returned invalid event: {0}")]
     InvalidEvent(String),
 }
@@ -911,6 +917,23 @@ mod tests {
                 Ok(ProviderEvent::Done(StopReason::EndTurn)),
             ])))
         }
+    }
+
+    #[test]
+    fn http_error_display_matches_legacy_api_error_format() {
+        let err = ProviderError::Http {
+            status: 400,
+            retry_after: None,
+            body: "bad request".to_string(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "provider request failed: API error (400): bad request"
+        );
+        assert_eq!(
+            format!("{err:#}"),
+            "provider request failed: API error (400): bad request"
+        );
     }
 
     #[tokio::test]
