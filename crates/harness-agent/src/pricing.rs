@@ -13,6 +13,10 @@
 pub struct PricePerMillion {
     pub input: f64,
     pub output: f64,
+    /// Price per million cached prompt tokens, when the provider publishes
+    /// one. `None` falls back to `input` (local models and providers that
+    /// do not report cache reads separately).
+    pub cached_input: Option<f64>,
 }
 
 const TABLE: &[(&str, PricePerMillion)] = &[
@@ -21,6 +25,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 2.50,
             output: 10.00,
+            cached_input: Some(1.25),
         },
     ),
     (
@@ -28,6 +33,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.15,
             output: 0.60,
+            cached_input: Some(0.075),
         },
     ),
     (
@@ -35,6 +41,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 2.00,
             output: 8.00,
+            cached_input: Some(0.50),
         },
     ),
     (
@@ -42,6 +49,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.40,
             output: 1.60,
+            cached_input: Some(0.10),
         },
     ),
     (
@@ -49,6 +57,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.10,
             output: 0.40,
+            cached_input: Some(0.025),
         },
     ),
     (
@@ -56,6 +65,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 2.00,
             output: 8.00,
+            cached_input: None,
         },
     ),
     (
@@ -63,6 +73,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 1.10,
             output: 4.40,
+            cached_input: None,
         },
     ),
     (
@@ -70,6 +81,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 1.25,
             output: 10.00,
+            cached_input: Some(0.125),
         },
     ),
     (
@@ -77,6 +89,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.25,
             output: 2.00,
+            cached_input: Some(0.025),
         },
     ),
     (
@@ -84,6 +97,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.05,
             output: 0.40,
+            cached_input: Some(0.005),
         },
     ),
     (
@@ -91,6 +105,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 3.00,
             output: 15.00,
+            cached_input: Some(0.3),
         },
     ),
     (
@@ -98,6 +113,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.80,
             output: 4.00,
+            cached_input: Some(0.08),
         },
     ),
     (
@@ -105,6 +121,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 15.00,
             output: 75.00,
+            cached_input: Some(1.5),
         },
     ),
     (
@@ -112,6 +129,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 3.00,
             output: 15.00,
+            cached_input: Some(0.3),
         },
     ),
     (
@@ -119,6 +137,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 15.00,
             output: 75.00,
+            cached_input: Some(1.5),
         },
     ),
     (
@@ -126,6 +145,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.27,
             output: 1.10,
+            cached_input: None,
         },
     ),
     (
@@ -133,6 +153,7 @@ const TABLE: &[(&str, PricePerMillion)] = &[
         PricePerMillion {
             input: 0.40,
             output: 1.20,
+            cached_input: None,
         },
     ),
 ];
@@ -157,11 +178,18 @@ fn lookup(model: &str) -> Option<PricePerMillion> {
 }
 
 /// Estimated USD cost for one usage record. Returns `None` when the model has
-/// no known price.
-pub fn estimate_cost(model: &str, prompt_tokens: u64, completion_tokens: u64) -> Option<f64> {
+/// no known price. Cached prompt tokens bill at `cached_input` (falling back
+/// to `input` when the provider publishes no cache price); the rest bill at
+/// `input`. Cache writes are not reported separately by OpenAI-compatible
+/// usage, so they bill at `input` as well.
+pub fn estimate_cost(model: &str, usage: &crate::llm::Usage) -> Option<f64> {
     let price = lookup(model)?;
-    let cost = (prompt_tokens as f64 / 1_000_000.0) * price.input
-        + (completion_tokens as f64 / 1_000_000.0) * price.output;
+    let cached = usage.cached_tokens().min(usage.prompt_tokens);
+    let uncached = usage.prompt_tokens - cached;
+    let cached_price = price.cached_input.unwrap_or(price.input);
+    let cost = (uncached as f64 / 1_000_000.0) * price.input
+        + (cached as f64 / 1_000_000.0) * cached_price
+        + (usage.completion_tokens as f64 / 1_000_000.0) * price.output;
     Some(cost)
 }
 
@@ -180,13 +208,67 @@ mod tests {
 
     #[test]
     fn known_model_is_priced() {
-        let cost = estimate_cost("gpt-4o", 1_000_000, 1_000_000);
+        let usage = crate::llm::Usage {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 1_000_000,
+            total_tokens: 2_000_000,
+            ..Default::default()
+        };
+        let cost = estimate_cost("gpt-4o", &usage);
         assert!((cost.unwrap() - 12.50).abs() < 1e-9);
     }
 
     #[test]
     fn unknown_model_is_not_priced() {
-        assert!(estimate_cost("my-local-model", 1000, 1000).is_none());
+        let usage = crate::llm::Usage {
+            prompt_tokens: 1000,
+            completion_tokens: 1000,
+            ..Default::default()
+        };
+        assert!(estimate_cost("my-local-model", &usage).is_none());
+    }
+
+    #[test]
+    fn cached_prompt_tokens_bill_at_cached_input_price() {
+        let usage = crate::llm::Usage {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 0,
+            total_tokens: 1_000_000,
+            prompt_tokens_details: Some(crate::llm::PromptTokensDetails {
+                cached_tokens: 1_000_000,
+            }),
+            ..Default::default()
+        };
+        // gpt-4o cached input is 0.5x of input (2.50 -> 1.25).
+        assert!((estimate_cost("gpt-4o", &usage).unwrap() - 1.25).abs() < 1e-9);
+        // Claude cache reads bill at 0.1x input (3.00 -> 0.30).
+        assert!((estimate_cost("claude-sonnet-4", &usage).unwrap() - 0.30).abs() < 1e-9);
+        // Mixed: half cached, half fresh.
+        let usage = crate::llm::Usage {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 0,
+            total_tokens: 1_000_000,
+            prompt_tokens_details: Some(crate::llm::PromptTokensDetails {
+                cached_tokens: 500_000,
+            }),
+            ..Default::default()
+        };
+        assert!((estimate_cost("gpt-4o", &usage).unwrap() - 1.875).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cached_tokens_without_cache_price_fall_back_to_input() {
+        let usage = crate::llm::Usage {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 0,
+            total_tokens: 1_000_000,
+            prompt_tokens_details: Some(crate::llm::PromptTokensDetails {
+                cached_tokens: 1_000_000,
+            }),
+            ..Default::default()
+        };
+        // deepseek-chat publishes no cached price: cache hit bills at input.
+        assert!((estimate_cost("deepseek-chat", &usage).unwrap() - 0.27).abs() < 1e-9);
     }
 
     #[test]

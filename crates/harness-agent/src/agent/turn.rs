@@ -534,11 +534,7 @@ pub(super) async fn run_llm_round<C: Provider>(
         agent.context_tokens_stale = false;
         agent.context_tokens_anchored = true;
         agent.cumulative_tokens = agent.cumulative_tokens.saturating_add(usage.total_tokens);
-        if let Some(cost) = crate::pricing::estimate_cost(
-            &agent.model,
-            usage.prompt_tokens,
-            usage.completion_tokens,
-        ) {
+        if let Some(cost) = crate::pricing::estimate_cost(&agent.model, &usage) {
             agent.session_cost += cost;
             agent.cost_known = true;
         }
