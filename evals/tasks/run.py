@@ -49,6 +49,35 @@ def make_tool_call_response(call_id, name, arguments, total_tokens=400):
     }
 
 
+def make_multi_tool_call_response(calls, total_tokens=400):
+    """One assistant message issuing several bash tool calls at once."""
+    return {
+        "id": "chatcmpl-multi",
+        "object": "chat.completion",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": json.dumps({"command": command})},
+                    }
+                    for call_id, command in calls
+                ],
+            },
+            "finish_reason": "tool_calls",
+        }],
+        "usage": {
+            "prompt_tokens": max(1, total_tokens - 40),
+            "completion_tokens": min(40, total_tokens),
+            "total_tokens": total_tokens,
+        },
+    }
+
+
 def make_text_response(text, total_tokens=200):
     return {
         "id": "chatcmpl-text",
@@ -248,6 +277,26 @@ class MockScriptedServer:
                     "action": "done", "id": 1, "next_id": 2,
                 })
             return make_text_response("[!SUMMARY] Added count_words after a failing first attempt and verified.")
+
+        if mode == "parallel_latency":
+            # Step 1 writes a deterministic 32 MB fixture; step 2 issues
+            # three read-only cksum calls in one round. The runner
+            # measures elapsed wall time and reports it in the trial.
+            if step == 1:
+                return make_tool_call_response("pl1", "bash", {
+                    "command": (
+                        "python3 -c 'import pathlib; "
+                        "pathlib.Path(\"fixture.bin\").write_bytes("
+                        "bytes((i * 31 + 7) & 0xff for i in range(32 * 1024 * 1024)))'"
+                    ),
+                })
+            if step == 2:
+                return make_multi_tool_call_response([
+                    ("pl2a", "cksum fixture.bin; cksum fixture.bin; cksum fixture.bin; cksum fixture.bin; cksum fixture.bin"),
+                    ("pl2b", "cksum fixture.bin; cksum fixture.bin; cksum fixture.bin; cksum fixture.bin; cksum fixture.bin"),
+                    ("pl2c", "cksum fixture.bin; cksum fixture.bin; cksum fixture.bin; cksum fixture.bin; cksum fixture.bin"),
+                ])
+            return make_text_response("[!SUMMARY] Checksummed the fixture three times in parallel.")
 
         if mode == "trivial":
             if step == 1:
@@ -506,6 +555,32 @@ def run_mock_suite(harness_bin, cases_by_id, report_path):
         results.append({"id": "unsolvable_stall_guard", "passed": assert_ok4, "run_count": 1, "limiter": "IDLE_GOAL_ROUNDS=3", "trial": {k: v for k, v in r4.items() if k not in ("events", "workdir", "home_dir")}})
         shutil.rmtree(r4["workdir"], ignore_errors=True)
         shutil.rmtree(r4["home_dir"], ignore_errors=True)
+
+        # 7. parallel_latency: three read-only cksum calls in one round.
+        #    Ground truth: completed and summary present; latency is
+        #    reported (median + min/max) but the pass is correctness-only,
+        #    since absolute wall time is machine-bound.
+        latencies = []
+        latency_ok = True
+        for _run in range(3):
+            controller.set_mode("parallel_latency")
+            r7 = run_trial(harness_bin, cases_by_id["parallel_latency"], True, base_url=base_url)
+            latencies.append(r7["secs"])
+            latency_ok = latency_ok and r7["completed"] and r7["ground_truth_ok"]
+            shutil.rmtree(r7["workdir"], ignore_errors=True)
+            shutil.rmtree(r7["home_dir"], ignore_errors=True)
+        results.append({
+            "id": "parallel_latency",
+            "passed": latency_ok,
+            "run_count": 3,
+            "limiter": "mock-server",
+            "latency_s": {
+                "median": statistics.median(latencies),
+                "min": min(latencies),
+                "max": max(latencies),
+                "runs": latencies,
+            },
+        })
     finally:
         server.shutdown()
 
