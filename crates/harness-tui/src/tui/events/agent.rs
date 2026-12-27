@@ -101,31 +101,49 @@ pub(crate) fn handle_agent_event(
                 app.pending_elicitation = Some(pending);
             }
         }
-        AgentEvent::Executing { kind, command } => {
+        AgentEvent::Executing {
+            kind,
+            command,
+            call_id,
+        } => {
             app.tool_started_at = Some(Instant::now());
+            app.live_tool_call_id = Some(call_id);
             app.clear_live_tool_output();
             if command.starts_with("[background] ") {
                 app.active_jobs += 1;
             }
             app.set_status(AgentStatus::Executing(kind, command));
         }
-        AgentEvent::ToolOutputChunk(chunk) => {
-            app.push_live_tool_chunk(&chunk);
+        AgentEvent::ToolOutputChunk { call_id, chunk } => {
+            // Concurrent batches interleave chunks; only the live call's
+            // output feeds the live buffer. Other results still land in
+            // the transcript via ToolResult.
+            if app.live_tool_call_id.as_deref() == Some(call_id.as_str()) {
+                app.push_live_tool_chunk(&chunk);
+            }
             app.mark_unread_if_manual();
         }
         AgentEvent::ToolResult {
             kind,
             command,
+            call_id,
             output,
             summary,
             images,
         } => {
-            let duration_ms = app
-                .tool_started_at
-                .take()
-                .map(|t| t.elapsed().as_millis() as u64);
-            app.clear_live_tool_output();
-            app.set_status(AgentStatus::Idle);
+            let is_live = app.live_tool_call_id.as_deref() == Some(call_id.as_str());
+            let duration_ms = if is_live {
+                app.tool_started_at
+                    .take()
+                    .map(|t| t.elapsed().as_millis() as u64)
+            } else {
+                None
+            };
+            if is_live {
+                app.live_tool_call_id = None;
+                app.clear_live_tool_output();
+                app.set_status(AgentStatus::Idle);
+            }
             app.push_transcript(TranscriptItem::ToolResult {
                 kind,
                 command,

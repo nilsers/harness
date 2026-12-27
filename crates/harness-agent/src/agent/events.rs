@@ -29,11 +29,16 @@ pub enum AgentEvent {
     Executing {
         kind: ToolRoute,
         command: String,
+        call_id: String,
     },
-    ToolOutputChunk(String),
+    ToolOutputChunk {
+        call_id: String,
+        chunk: String,
+    },
     ToolResult {
         kind: ToolRoute,
         command: String,
+        call_id: String,
         output: ToolOutput,
         summary: Option<String>,
         images: Vec<ImageAttachment>,

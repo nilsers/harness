@@ -42,10 +42,15 @@ pub fn json_event_payload(ev: &AgentEvent) -> Option<serde_json::Value> {
             "text": text,
         }),
         AgentEvent::AssistantMessageDone => serde_json::json!({ "type": "assistant_message_done" }),
-        AgentEvent::Executing { kind, command } => serde_json::json!({
+        AgentEvent::Executing {
+            kind,
+            command,
+            call_id,
+        } => serde_json::json!({
             "type": "executing",
             "tool": kind.display_name(),
             "command": command,
+            "call_id": call_id,
         }),
         AgentEvent::ToolResult {
             kind,

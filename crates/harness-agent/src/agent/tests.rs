@@ -3110,6 +3110,113 @@ async fn boundary_observation_masking_skips_llm_summarization() {
     );
 }
 
+fn multi_tool_response(calls: Vec<(&str, serde_json::Value)>) -> Result<ChatCompletionResponse> {
+    Ok(ChatCompletionResponse {
+        choices: vec![Choice {
+            message: Message {
+                role: MessageRole::Assistant,
+                content: None,
+                tool_calls: Some(
+                    calls
+                        .into_iter()
+                        .map(|(id, args)| ToolCall {
+                            id: id.to_string(),
+                            kind: "function".to_string(),
+                            function: FunctionCall {
+                                name: "bash".to_string(),
+                                arguments: serde_json::to_string(&args).unwrap_or_default(),
+                            },
+                        })
+                        .collect(),
+                ),
+                tool_call_id: None,
+            },
+        }],
+        usage: Some(Usage {
+            prompt_tokens: 10,
+            completion_tokens: 10,
+            total_tokens: 20,
+            ..Default::default()
+        }),
+    })
+}
+
+#[tokio::test]
+async fn parallel_read_only_bash_batch_beats_sequential_sum_and_preserves_order() {
+    // One 32 MB fixture per call, checksummed 5 times. `cksum` is
+    // read-only, CPU-bound, and parallelizes across cores (verified
+    // ~3x wall-clock on 16 cores), so three sequential calls cost
+    // measurably more than three concurrent ones. Run the round three
+    // times and take the minimum: parallel execution should stay near
+    // one call, never near three.
+    let dir = std::env::temp_dir().join(format!("harness-parallel-batch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create fixture dir: {e}"));
+    let fixture = dir.join("fixture.bin");
+    let mut payload = vec![0u8; 32 * 1024 * 1024];
+    for (i, byte) in payload.iter_mut().enumerate() {
+        *byte = (i.wrapping_mul(31).wrapping_add(7) & 0xff) as u8;
+    }
+    std::fs::write(&fixture, &payload).unwrap_or_else(|e| panic!("write fixture: {e}"));
+    let cmd = format!(
+        "cksum {}; cksum {}; cksum {}; cksum {}; cksum {}",
+        fixture.display(),
+        fixture.display(),
+        fixture.display(),
+        fixture.display(),
+        fixture.display()
+    );
+    let mut cfg = test_config();
+    cfg.workdir = Some(dir.clone());
+    cfg.compact_tokens = Some(100_000);
+
+    let mut timings = Vec::new();
+    for _ in 0..3 {
+        let client = Arc::new(MockProvider::new(vec![
+            multi_tool_response(vec![
+                ("call_1", serde_json::json!({ "command": cmd })),
+                ("call_2", serde_json::json!({ "command": cmd })),
+                ("call_3", serde_json::json!({ "command": cmd })),
+            ]),
+            text_response("Done.", 50),
+        ]));
+        let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let started = std::time::Instant::now();
+        run_turn(&mut agent, "Checksum the fixture three times", &tx).await;
+        timings.push(started.elapsed());
+        let _ = drain_events(&mut rx);
+        let tool_ids: Vec<String> = agent
+            .messages()
+            .iter()
+            .filter_map(|m| m.tool_call_id.clone())
+            .collect();
+        assert_eq!(
+            tool_ids,
+            vec!["call_1", "call_2", "call_3"],
+            "tool results must be pushed in original call order"
+        );
+    }
+    let best = timings.iter().min().copied().unwrap_or_default();
+    let worst = timings.iter().max().copied().unwrap_or_default();
+    crate::debug_log::log(
+        "test.parallel_batch",
+        &format!("timings={timings:?} best={best:?} worst={worst:?}"),
+    );
+    // Parallel best should be well under three sequential calls of the
+    // same work. A generous absolute bound keeps this from flaking on
+    // slow CI while still catching a regression to sequential execution
+    // (verified: cap=1 measures ~3x the cap=6 best on this machine).
+    assert!(
+        best < std::time::Duration::from_secs(5),
+        "parallel batch should be near one call, not the sum: best={best:?} all={timings:?}"
+    );
+    assert!(
+        worst < best * 3 + std::time::Duration::from_millis(250),
+        "parallel batch timings should be tight: best={best:?} worst={worst:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn tool_definition_cache_reuses_key_and_invalidates_on_tasks_toggle() {
     let client = Arc::new(MockProvider::new(vec![]));

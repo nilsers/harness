@@ -125,6 +125,7 @@ fn manual_scroll_is_preserved_across_agent_events() {
         AgentEvent::Executing {
             kind: ToolRoute::Builtin(ToolKind::Bash),
             command: "echo hi".to_string(),
+            call_id: "call_1".to_string(),
         },
         &mut active_task,
     );
@@ -133,6 +134,7 @@ fn manual_scroll_is_preserved_across_agent_events() {
         AgentEvent::ToolResult {
             kind: ToolRoute::Builtin(ToolKind::Bash),
             command: "echo hi".to_string(),
+            call_id: "call_1".to_string(),
             output: ToolOutput {
                 exit_code: Some(0),
                 timed_out: false,
@@ -1200,6 +1202,7 @@ fn job_finished_updates_badge_without_transcript_line() {
         AgentEvent::Executing {
             kind: ToolRoute::Builtin(ToolKind::Bash),
             command: "[background] sleep 1".to_string(),
+            call_id: "call_bg".to_string(),
         },
         &mut active_task,
     );

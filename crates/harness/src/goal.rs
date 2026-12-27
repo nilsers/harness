@@ -290,7 +290,7 @@ pub async fn run_headless_goal<C: Provider + 'static>(
                 osc_status.report(&mut io::stdout(), OscStatus::Working { msg: None });
                 let _ = reply.send(decision);
             }
-            AgentEvent::Executing { kind, command } => {
+            AgentEvent::Executing { kind, command, .. } => {
                 if stdout_needs_newline {
                     println!();
                     stdout_needs_newline = false;
@@ -449,7 +449,7 @@ pub async fn run_headless_goal<C: Provider + 'static>(
             AgentEvent::TurnFinished => break,
             AgentEvent::Thinking
             | AgentEvent::ReasoningDelta(_)
-            | AgentEvent::ToolOutputChunk(_)
+            | AgentEvent::ToolOutputChunk { .. }
             | AgentEvent::UsageUpdated(_)
             | AgentEvent::ContextUpdated { .. }
             | AgentEvent::AutoApproveChanged(_)

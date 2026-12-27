@@ -102,6 +102,7 @@ impl UiState {
             status_started_at: None,
             reasoning_started_at: None,
             tool_started_at: None,
+            live_tool_call_id: None,
             live_tool_output: VecDeque::new(),
             live_tool_partial: String::new(),
             spinner_tick: 0,

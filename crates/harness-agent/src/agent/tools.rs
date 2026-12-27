@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::sync::mpsc;
@@ -19,6 +21,11 @@ use crate::tool::{
 use harness_providers::Provider;
 
 use super::{Agent, AgentEvent};
+use crate::components::ComponentRegistry;
+use crate::hooks::HookRegistry;
+use crate::image::AttachmentStore;
+use crate::mcp::McpManager;
+use crate::model_limits::ModelBudgets;
 
 pub(super) struct ToolExecResult {
     pub text: String,
@@ -27,11 +34,55 @@ pub(super) struct ToolExecResult {
     pub images: Vec<ImageAttachment>,
 }
 
+/// Owned, cloneable snapshot of the state needed to execute one bash or
+/// MCP tool call without `&mut Agent`. Only read-only bash and read-only
+/// MCP calls run through this path concurrently; every other kind stays
+/// sequential on the agent.
+#[derive(Clone)]
+pub(super) struct ToolExecContext {
+    pub mcp: Arc<McpManager>,
+    pub workdir: PathBuf,
+    pub budgets: ModelBudgets,
+    pub components: ComponentRegistry,
+    pub hooks: HookRegistry,
+    pub jobs_dir: PathBuf,
+    pub attachment_store: Option<AttachmentStore>,
+    pub explicit_max_output_bytes: Option<usize>,
+}
+
+impl<C: Provider> Agent<C> {
+    pub(super) fn tool_exec_context(&self) -> ToolExecContext {
+        ToolExecContext {
+            mcp: Arc::clone(&self.mcp),
+            workdir: self.workdir.clone(),
+            budgets: self.budgets,
+            components: self.components.clone(),
+            hooks: self.hooks.clone(),
+            jobs_dir: self.jobs.jobs_dir(),
+            attachment_store: self.attachment_store.clone(),
+            explicit_max_output_bytes: self.explicit_max_output_bytes,
+        }
+    }
+}
+
 pub(super) async fn execute_mcp_tool_call<C: Provider>(
     agent: &mut Agent<C>,
     route: &ToolRoute,
     args_json: &str,
     timeout: u64,
+    call_id: &str,
+    events: &mpsc::UnboundedSender<AgentEvent>,
+) -> ToolExecResult {
+    let ctx = agent.tool_exec_context();
+    execute_mcp_tool(&ctx, route, args_json, timeout, call_id, events).await
+}
+
+pub(super) async fn execute_mcp_tool(
+    ctx: &ToolExecContext,
+    route: &ToolRoute,
+    args_json: &str,
+    timeout: u64,
+    call_id: &str,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> ToolExecResult {
     let ToolRoute::Mcp { server, tool, .. } = route else {
@@ -43,11 +94,12 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
         };
     };
     let wire_name = route.display_name();
-    let max_output_bytes = agent.budgets.max_output_bytes;
+    let max_output_bytes = ctx.budgets.max_output_bytes;
     let clamped_timeout = timeout.clamp(1, MAX_TIMEOUT_SECS);
     let _ = events.send(AgentEvent::Executing {
         kind: route.clone(),
         command: args_json.to_string(),
+        call_id: call_id.to_string(),
     });
     debug_log::log_block(
         "tool.exec",
@@ -64,6 +116,7 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
             let _ = events.send(AgentEvent::ToolResult {
                 kind: route.clone(),
                 command: args_json.to_string(),
+                call_id: call_id.to_string(),
                 output: ToolOutput {
                     exit_code: None,
                     timed_out: false,
@@ -85,8 +138,7 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
     spawn_elicitation_forwarder(events.clone(), elicit_rx, server.clone(), tool.clone());
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(clamped_timeout),
-        agent
-            .mcp
+        ctx.mcp
             .call(&wire_name, parsed_args, Some(elicit_tx.clone())),
     )
     .await;
@@ -98,7 +150,7 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
             let mut attached_images = Vec::new();
             let mut image_notes = Vec::new();
             if !result.images.is_empty() {
-                if let Some(ref store) = agent.attachment_store {
+                if let Some(ref store) = ctx.attachment_store {
                     let label = format!("{server}:{tool}");
                     for (idx, img) in result.images.iter().take(MAX_IMAGES_PER_TURN).enumerate() {
                         match base64_decode(&img.data_base64)
@@ -144,7 +196,7 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
                 }
                 formatted.push_str(&image_notes.join("\n"));
             }
-            let formatted = if agent.explicit_max_output_bytes.is_some() {
+            let formatted = if ctx.explicit_max_output_bytes.is_some() {
                 formatted
             } else {
                 let inline_cap = DEFAULT_INLINE_TOOL_OUTPUT_BYTES
@@ -173,6 +225,7 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
             let _ = events.send(AgentEvent::ToolResult {
                 kind: route.clone(),
                 command: args_json.to_string(),
+                call_id: call_id.to_string(),
                 output: ToolOutput {
                     exit_code: Some(if failed { 1 } else { 0 }),
                     timed_out: false,
@@ -201,6 +254,7 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
             let _ = events.send(AgentEvent::ToolResult {
                 kind: route.clone(),
                 command: args_json.to_string(),
+                call_id: call_id.to_string(),
                 output: ToolOutput {
                     exit_code: None,
                     timed_out: false,
@@ -218,13 +272,14 @@ pub(super) async fn execute_mcp_tool_call<C: Provider>(
             }
         }
         Err(_) => {
-            agent.mcp.kill_server_for(&wire_name).await;
+            ctx.mcp.kill_server_for(&wire_name).await;
             let err_text =
                 format!("Error: MCP tool call '{wire_name}' timed out after {clamped_timeout}s");
             debug_log::log("tool.error", &format!("kind=mcp {err_text}"));
             let _ = events.send(AgentEvent::ToolResult {
                 kind: route.clone(),
                 command: args_json.to_string(),
+                call_id: call_id.to_string(),
                 output: ToolOutput {
                     exit_code: None,
                     timed_out: true,
@@ -249,26 +304,28 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
     kind: ToolKind,
     payload: &str,
     timeout: u64,
+    call_id: &str,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> ToolExecResult {
+    if kind == ToolKind::Bash {
+        let ctx = agent.tool_exec_context();
+        return execute_bash_tool(&ctx, payload, timeout, call_id, events).await;
+    }
+    let ctx = agent.tool_exec_context();
     let route = ToolRoute::Builtin(kind);
     let effective_timeout = timeout.clamp(1, MAX_TIMEOUT_SECS);
     let _ = events.send(AgentEvent::Executing {
         kind: route.clone(),
         command: payload.to_string(),
+        call_id: call_id.to_string(),
     });
     let started = Instant::now();
     let max_output_bytes = agent.budgets.max_output_bytes;
     let has_filter = kind == ToolKind::Bash && agent.components.has_filter_for_command(payload);
-    let capture_limit = if has_filter {
-        max_output_bytes.max(FILTER_RAW_CAPTURE_BYTES)
-    } else {
-        max_output_bytes
-    };
     debug_log::log_block(
         "tool.exec",
         &format!(
-            "kind={} timeout={}s requested_timeout={}s has_filter={has_filter} capture_limit={capture_limit}",
+            "kind={} timeout={}s requested_timeout={}s has_filter={has_filter}",
             kind.name(),
             effective_timeout,
             timeout
@@ -278,42 +335,7 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
 
     let mut python_image_paths: Vec<std::path::PathBuf> = Vec::new();
     let output = match kind {
-        ToolKind::Bash => {
-            struct AbortFwdOnDrop(Option<tokio::task::JoinHandle<()>>);
-            impl AbortFwdOnDrop {
-                async fn finish(mut self) {
-                    if let Some(handle) = self.0.take() {
-                        let _ = handle.await;
-                    }
-                }
-            }
-            impl Drop for AbortFwdOnDrop {
-                fn drop(&mut self) {
-                    if let Some(handle) = self.0.take() {
-                        handle.abort();
-                    }
-                }
-            }
-
-            let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
-            let events_fwd = events.clone();
-            let fwd_task = AbortFwdOnDrop(Some(tokio::spawn(async move {
-                while let Some(chunk) = chunk_rx.recv().await {
-                    let _ = events_fwd.send(AgentEvent::ToolOutputChunk(chunk));
-                }
-            })));
-            let opts = BashExecOptions {
-                timeout_secs: timeout,
-                max_output_bytes: capture_limit,
-                extra_path_dirs: agent.components.extra_path_dirs().to_vec(),
-                chunk_tx: Some(chunk_tx),
-                jobs_dir: Some(agent.jobs.jobs_dir()),
-                kill_process_group_on_drop: true,
-            };
-            let res = execute_bash_with_options(payload, &agent.workdir, opts).await;
-            fwd_task.finish().await;
-            res
-        }
+        ToolKind::Bash => unreachable!("bash is handled by execute_bash_tool above"),
         ToolKind::ExecuteCode => {
             struct ExecuteCodeGuard {
                 active_turn:
@@ -455,15 +477,60 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
             stderr: String::new(),
         }),
     };
+    finish_tool_output(FinishOutputArgs {
+        ctx: &ctx,
+        kind,
+        payload,
+        timeout,
+        effective_timeout,
+        output,
+        has_filter,
+        started,
+        python_image_paths,
+        call_id,
+        events,
+    })
+    .await
+}
+
+struct FinishOutputArgs<'a> {
+    ctx: &'a ToolExecContext,
+    kind: ToolKind,
+    payload: &'a str,
+    timeout: u64,
+    effective_timeout: u64,
+    output: Result<ToolOutput, anyhow::Error>,
+    has_filter: bool,
+    started: Instant,
+    python_image_paths: Vec<PathBuf>,
+    call_id: &'a str,
+    events: &'a mpsc::UnboundedSender<AgentEvent>,
+}
+
+async fn finish_tool_output(args: FinishOutputArgs<'_>) -> ToolExecResult {
+    let FinishOutputArgs {
+        ctx,
+        kind,
+        payload,
+        timeout,
+        effective_timeout,
+        output,
+        has_filter,
+        started,
+        python_image_paths,
+        call_id,
+        events,
+    } = args;
+    let max_output_bytes = ctx.budgets.max_output_bytes;
     match output {
         Ok(tool_output) => {
             let failed = tool_output.timed_out || tool_output.exit_code != Some(0);
             let mut attached_images = Vec::new();
             let mut image_notes = Vec::new();
             if !python_image_paths.is_empty() {
-                if let Some(ref store) = agent.attachment_store {
+                if let Some(ref store) = ctx.attachment_store {
                     for path in python_image_paths.iter().take(MAX_IMAGES_PER_TURN) {
-                        match store.ingest_file(path, &agent.workdir) {
+                        match store.ingest_file(path, &ctx.workdir) {
                             Ok(att) => attached_images.push(att),
                             Err(err) => {
                                 let note = format!(
@@ -488,9 +555,9 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 };
                 (text, None)
             } else if has_filter {
-                let filtered = agent
+                let filtered = ctx
                     .components
-                    .filter_command_output(payload, &tool_output, max_output_bytes, &agent.workdir)
+                    .filter_command_output(payload, &tool_output, max_output_bytes, &ctx.workdir)
                     .await;
                 (filtered.llm_text, filtered.summary)
             } else {
@@ -505,8 +572,7 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 }
                 formatted.push_str(&image_notes.join("\n"));
             }
-            let formatted = if agent.explicit_max_output_bytes.is_some() || kind == ToolKind::Skill
-            {
+            let formatted = if ctx.explicit_max_output_bytes.is_some() || kind == ToolKind::Skill {
                 formatted
             } else {
                 let inline_cap = DEFAULT_INLINE_TOOL_OUTPUT_BYTES
@@ -556,12 +622,12 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
             let _ = events.send(AgentEvent::ToolResult {
                 kind: ToolRoute::Builtin(kind),
                 command: payload.to_string(),
+                call_id: call_id.to_string(),
                 output: ui_output,
                 summary,
                 images: attached_images.clone(),
             });
-            agent
-                .hooks
+            ctx.hooks
                 .run_event(
                     &HookEvent::PostToolUse {
                         tool_name: kind.name().to_string(),
@@ -570,7 +636,7 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                         exit_code: ui_exit_code,
                         duration_ms: started.elapsed().as_millis() as u64,
                     },
-                    &agent.workdir,
+                    &ctx.workdir,
                 )
                 .await;
             ToolExecResult {
@@ -591,8 +657,9 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 ),
             );
             let _ = events.send(AgentEvent::ToolResult {
-                kind: route.clone(),
+                kind: ToolRoute::Builtin(kind),
                 command: payload.to_string(),
+                call_id: call_id.to_string(),
                 output: ToolOutput {
                     exit_code: None,
                     timed_out: false,
@@ -640,16 +707,104 @@ pub(super) async fn execute_tool_call<C: Provider>(
     route: ToolRoute,
     payload: &str,
     timeout: u64,
+    call_id: &str,
     events: &mpsc::UnboundedSender<AgentEvent>,
 ) -> ToolExecResult {
     match route {
         ToolRoute::Builtin(kind) => {
-            execute_builtin_tool_call(agent, kind, payload, timeout, events).await
+            execute_builtin_tool_call(agent, kind, payload, timeout, call_id, events).await
         }
         ToolRoute::Mcp { .. } => {
-            execute_mcp_tool_call(agent, &route, payload, timeout, events).await
+            execute_mcp_tool_call(agent, &route, payload, timeout, call_id, events).await
         }
     }
+}
+
+/// Run one foreground bash command through the owned context, so a
+/// read-only batch can execute concurrently. Chunk events are tagged
+/// with `call_id` so concurrent output stays attributable.
+pub(super) async fn execute_bash_tool(
+    ctx: &ToolExecContext,
+    payload: &str,
+    timeout: u64,
+    call_id: &str,
+    events: &mpsc::UnboundedSender<AgentEvent>,
+) -> ToolExecResult {
+    let route = ToolRoute::Builtin(ToolKind::Bash);
+    let effective_timeout = timeout.clamp(1, MAX_TIMEOUT_SECS);
+    let _ = events.send(AgentEvent::Executing {
+        kind: route.clone(),
+        command: payload.to_string(),
+        call_id: call_id.to_string(),
+    });
+    let started = Instant::now();
+    let max_output_bytes = ctx.budgets.max_output_bytes;
+    let has_filter = ctx.components.has_filter_for_command(payload);
+    let capture_limit = if has_filter {
+        max_output_bytes.max(FILTER_RAW_CAPTURE_BYTES)
+    } else {
+        max_output_bytes
+    };
+    debug_log::log_block(
+        "tool.exec",
+        &format!(
+            "kind=bash timeout={}s requested_timeout={}s has_filter={has_filter} capture_limit={capture_limit}",
+            effective_timeout, timeout
+        ),
+        payload,
+    );
+
+    struct AbortFwdOnDrop(Option<tokio::task::JoinHandle<()>>);
+    impl AbortFwdOnDrop {
+        async fn finish(mut self) {
+            if let Some(handle) = self.0.take() {
+                let _ = handle.await;
+            }
+        }
+    }
+    impl Drop for AbortFwdOnDrop {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+            }
+        }
+    }
+
+    let (chunk_tx, mut chunk_rx) = mpsc::unbounded_channel::<String>();
+    let events_fwd = events.clone();
+    let call_id_fwd = call_id.to_string();
+    let fwd_task = AbortFwdOnDrop(Some(tokio::spawn(async move {
+        while let Some(chunk) = chunk_rx.recv().await {
+            let _ = events_fwd.send(AgentEvent::ToolOutputChunk {
+                call_id: call_id_fwd.clone(),
+                chunk,
+            });
+        }
+    })));
+    let opts = BashExecOptions {
+        timeout_secs: timeout,
+        max_output_bytes: capture_limit,
+        extra_path_dirs: ctx.components.extra_path_dirs().to_vec(),
+        chunk_tx: Some(chunk_tx),
+        jobs_dir: Some(ctx.jobs_dir.clone()),
+        kill_process_group_on_drop: true,
+    };
+    let res = execute_bash_with_options(payload, &ctx.workdir, opts).await;
+    fwd_task.finish().await;
+    finish_tool_output(FinishOutputArgs {
+        ctx,
+        kind: ToolKind::Bash,
+        payload,
+        timeout,
+        effective_timeout,
+        output: res,
+        has_filter,
+        started,
+        python_image_paths: Vec::new(),
+        call_id,
+        events,
+    })
+    .await
 }
 
 pub(super) fn notify_finished_jobs<C: Provider>(

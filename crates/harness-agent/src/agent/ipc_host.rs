@@ -540,6 +540,7 @@ impl AgentHostHandler {
                     let _ = tx.send(AgentEvent::ToolResult {
                         kind: route,
                         command: args_json,
+                        call_id: String::new(),
                         output: ToolOutput {
                             exit_code: Some(if res.is_error { 1 } else { 0 }),
                             timed_out: false,

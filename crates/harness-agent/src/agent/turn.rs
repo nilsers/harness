@@ -1,3 +1,4 @@
+use futures_util::stream::StreamExt;
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -609,6 +610,38 @@ async fn check_pre_tool_hooks<C: Provider>(
     Some(reason)
 }
 
+const PARALLEL_BATCH_MAX: usize = 6;
+
+type BatchFuture = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = (usize, ResolvedCall, super::tools::ToolExecResult)>
+            + Send,
+    >,
+>;
+
+/// A call that has passed route resolution, pre-tool hooks, the Plan
+/// Mode decision, and approval. `Batched` calls execute concurrently
+/// through an owned context; `Sequential` calls execute on the agent.
+enum CallPlan {
+    Batched(ResolvedCall),
+    Sequential(ResolvedCall),
+    /// Fully handled by the pre-pass (blocked, declined, parse error...).
+    Handled,
+}
+
+struct ResolvedCall {
+    index: usize,
+    call_id: String,
+    raw_arguments: String,
+    route: ToolRoute,
+    payload: String,
+    timeout: u64,
+    plan_prefix: Option<&'static str>,
+    mcp_server: Option<String>,
+    background: bool,
+    job_timeout: Option<u64>,
+}
+
 pub(super) async fn run_tool_calls<C: Provider>(
     agent: &mut Agent<C>,
     tool_calls: Vec<crate::llm::ToolCall>,
@@ -620,11 +653,14 @@ pub(super) async fn run_tool_calls<C: Provider>(
 ) -> Result<bool, TurnOutcome> {
     let mut tools_used_this_round = false;
     let mut round_images: Vec<ImageAttachment> = Vec::new();
-    let mut calls_iter = tool_calls.into_iter();
-    while let Some(call) = calls_iter.next() {
+    let mut batch: Vec<ResolvedCall> = Vec::new();
+    let mut calls = tool_calls.into_iter();
+    let mut next_index = 0usize;
+
+    while let Some(call) = calls.next() {
         if agent.cancel.is_cancelled() {
             push_tool_message(agent, call.id, "Execution cancelled by user.");
-            for rem in calls_iter {
+            for rem in calls.by_ref() {
                 push_tool_message(agent, rem.id, "Execution cancelled by user.");
             }
             return Err(TurnOutcome::Aborted(
@@ -635,230 +671,120 @@ pub(super) async fn run_tool_calls<C: Provider>(
             push_tool_message(agent, call.id, "Skipped due to doom-loop guardrail.");
             continue;
         }
-
-        let Some(route) = agent.resolve_tool_route(&call.function.name) else {
-            let available: Vec<String> = tools
-                .iter()
-                .map(|t| format!("'{}'", t.function.name))
-                .collect();
-            let mut msg = format!(
-                "Error: Unknown tool '{}'. Available tools: {}.",
-                call.function.name,
-                available.join(", ")
-            );
-            apply_loop_action(
-                loop_detector.record(&call.function.name, &call.function.arguments, true),
-                &mut msg,
-                events,
-                &mut *doom_loop_reason,
-            );
-            push_tool_message(agent, call.id, msg);
-            continue;
+        let index = next_index;
+        next_index += 1;
+        let mut sink = BatchSink {
+            events,
+            loop_detector,
+            doom_loop_reason,
+            poll_log_lens,
+            tools_used_this_round: &mut tools_used_this_round,
+            round_images: &mut round_images,
         };
-
-        let Some(kind) = route.builtin_kind() else {
-            let route_name = route.display_name();
-            if let Some(reason) =
-                check_pre_tool_hooks(agent, &route_name, &call.function.arguments, events).await
-            {
-                tools_used_this_round = true;
-                let mut msg = format!("Blocked by a user hook: {reason}");
-                apply_loop_action(
-                    loop_detector.record(&route_name, &call.function.arguments, true),
-                    &mut msg,
-                    events,
-                    &mut *doom_loop_reason,
-                );
-                push_tool_message(agent, call.id, msg);
-                continue;
+        match plan_call(agent, index, call, tools, &mut sink, &mut calls).await? {
+            CallPlan::Batched(resolved) => batch.push(resolved),
+            CallPlan::Sequential(resolved) => {
+                flush_batch(agent, &mut batch, &mut sink).await?;
+                execute_sequential(agent, resolved, &mut sink, &mut calls).await?;
             }
-            let mcp_info = agent.resolve_mcp_info(&route);
-            let is_read_only = mcp_info.as_ref().is_some_and(|i| i.read_only);
-            let server_requires_approval = mcp_info.as_ref().is_some_and(|i| i.requires_approval);
-            let mcp_timeout = agent.mcp_call_timeout(&route);
+            CallPlan::Handled => {}
+        }
+    }
+    let mut sink = BatchSink {
+        events,
+        loop_detector,
+        doom_loop_reason,
+        poll_log_lens,
+        tools_used_this_round: &mut tools_used_this_round,
+        round_images: &mut round_images,
+    };
+    flush_batch(agent, &mut batch, &mut sink).await?;
+    if !round_images.is_empty() {
+        let msg = Message::user_with_images("Attached image(s) from tool result:", &round_images);
+        agent.context_tokens = agent
+            .context_tokens
+            .saturating_add(estimate_message_tokens(&msg));
+        agent.record_message(&msg);
+    }
+    if tools_used_this_round {
+        notify_finished_jobs(agent, events);
+    }
+    Ok(tools_used_this_round)
+}
 
-            if agent.execution_mode().is_plan() {
-                if is_read_only {
-                    let cancel = agent.cancel.clone();
-                    let super::tools::ToolExecResult {
-                        text: mut formatted,
-                        failed,
-                        timed_out_secs,
-                        images,
-                    } = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            push_tool_message(agent, call.id, "Execution cancelled by user.");
-                            for rem in calls_iter {
-                                push_tool_message(agent, rem.id, "Execution cancelled by user.");
-                            }
-                            return Err(TurnOutcome::Aborted(
-                                "Execution cancelled by user.".to_string(),
-                            ));
-                        }
-                        res = execute_tool_call(
-                            agent,
-                            route.clone(),
-                            &call.function.arguments,
-                            mcp_timeout,
-                            events,
-                        ) => res,
-                    };
-                    agent.observe_tool_expectation(&route, &call.function.arguments, failed);
-                    append_round_images(&mut round_images, images);
-                    tools_used_this_round = true;
-                    apply_loop_action(
-                        loop_detector.record_with_timeout(
-                            &route_name,
-                            &call.function.arguments,
-                            failed,
-                            timed_out_secs,
-                        ),
-                        &mut formatted,
-                        events,
-                        &mut *doom_loop_reason,
-                    );
-                    push_tool_message(
-                        agent,
-                        call.id,
-                        format!("Plan Mode (read-only):\n{formatted}"),
-                    );
-                    continue;
-                }
+struct BatchSink<'a> {
+    events: &'a mpsc::UnboundedSender<AgentEvent>,
+    loop_detector: &'a mut LoopDetector,
+    doom_loop_reason: &'a mut Option<String>,
+    poll_log_lens: &'a mut std::collections::HashMap<u64, u64>,
+    tools_used_this_round: &'a mut bool,
+    round_images: &'a mut Vec<ImageAttachment>,
+}
 
-                let reason = format!("MCP tool '{route_name}' is not read-only (no read_only server flag or readOnlyHint)");
-                debug_log::log(
-                    "guardrail.plan_mode",
-                    &format!(
-                        "BLOCKED kind={route_name} reason={reason} cmd={}",
-                        call.function.arguments
-                    ),
-                );
-                let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
-                    kind: route.clone(),
-                    command: call.function.arguments.clone(),
-                    reason: reason.clone(),
-                });
-                let mut msg = format!(
-                "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands or read-only MCP tools to inspect context and present your plan."
-            );
-                apply_loop_action(
-                    loop_detector.record(&route_name, &call.function.arguments, true),
-                    &mut msg,
-                    events,
-                    &mut *doom_loop_reason,
-                );
-                push_tool_message(agent, call.id, msg);
-                continue;
-            }
+async fn flush_batch<C: Provider>(
+    agent: &mut Agent<C>,
+    batch: &mut Vec<ResolvedCall>,
+    sink: &mut BatchSink<'_>,
+) -> Result<(), TurnOutcome> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let batch = std::mem::take(batch);
+    run_parallel_batch(agent, batch, sink).await
+}
 
-            let risk_warning = if server_requires_approval {
-                let srv = mcp_info
-                    .as_ref()
-                    .map(|i| i.server.as_str())
-                    .unwrap_or("mcp");
-                Some(format!(
-                    "MCP server '{srv}' requires explicit approval (requires_approval: true)."
-                ))
-            } else if agent.execution_mode().is_yolo() {
-                debug_log::log(
-                    "guardrail.approval",
-                    &format!("decision=yolo-skip kind={route_name}"),
-                );
-                None
-            } else if !agent.execution_mode().is_auto() {
-                Some(format!(
-                    "MCP tool '{route_name}' executes external server logic."
-                ))
-            } else {
-                None
-            };
-            let needs_approval = risk_warning.is_some();
-            if needs_approval {
-                debug_log::log(
-                    "guardrail.approval",
-                    &format!(
-                        "requesting approval kind={route_name} risk={risk_warning:?} cmd={}",
-                        call.function.arguments
-                    ),
-                );
-                let cancel = agent.cancel.clone();
-                let appr = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => ApprovalOutcome::Aborted,
-                    res = request_approval(
-                        agent,
-                        route.clone(),
-                        &call.function.arguments,
-                        mcp_timeout,
-                        risk_warning,
-                        None,
-                        events,
-                    ) => res,
-                };
-                match appr {
-                    ApprovalOutcome::Proceed => {
-                        debug_log::log("guardrail.approval", "decision=approve");
-                    }
-                    ApprovalOutcome::Declined => {
-                        debug_log::log("guardrail.approval", "decision=decline");
-                        push_tool_message(
-                            agent,
-                            call.id,
-                            "Execution declined by user.".to_string(),
-                        );
-                        continue;
-                    }
-                    ApprovalOutcome::Aborted => {
-                        debug_log::log("guardrail.approval", "decision=abort");
-                        push_tool_message(agent, call.id, "Execution cancelled by user.");
-                        for rem in calls_iter {
-                            push_tool_message(agent, rem.id, "Execution cancelled by user.");
-                        }
-                        return Err(TurnOutcome::Aborted(
-                            "Execution cancelled by user.".to_string(),
-                        ));
-                    }
-                }
-            }
+fn abort_all<C: Provider>(
+    agent: &mut Agent<C>,
+    call_id: String,
+    remaining: &mut (dyn Iterator<Item = crate::llm::ToolCall> + Send),
+) -> TurnOutcome {
+    push_tool_message(agent, call_id, "Execution cancelled by user.");
+    for rem in remaining {
+        push_tool_message(agent, rem.id, "Execution cancelled by user.");
+    }
+    TurnOutcome::Aborted("Execution cancelled by user.".to_string())
+}
 
-            let cancel = agent.cancel.clone();
-            let super::tools::ToolExecResult {
-                text: mut formatted,
-                failed,
-                timed_out_secs,
-                images,
-            } = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    push_tool_message(agent, call.id, "Execution cancelled by user.");
-                    for rem in calls_iter {
-                        push_tool_message(agent, rem.id, "Execution cancelled by user.");
-                    }
-                    return Err(TurnOutcome::Aborted(
-                        "Execution cancelled by user.".to_string(),
-                    ));
-                }
-                res = execute_tool_call(agent, route.clone(), &call.function.arguments, mcp_timeout, events) => res,
-            };
-            agent.observe_tool_expectation(&route, &call.function.arguments, failed);
-            append_round_images(&mut round_images, images);
-            tools_used_this_round = true;
-            apply_loop_action(
-                loop_detector.record_with_timeout(
-                    &route_name,
-                    &call.function.arguments,
-                    failed,
-                    timed_out_secs,
-                ),
-                &mut formatted,
-                events,
-                &mut *doom_loop_reason,
-            );
-            push_tool_message(agent, call.id, formatted);
-            continue;
-        };
+/// Sequential pre-pass: route, hooks, Plan Mode, approval. Only calls
+/// that pass all four may join a parallel batch; anything else is
+/// resolved here and handed to the sequential executor.
+async fn plan_call<C: Provider>(
+    agent: &mut Agent<C>,
+    index: usize,
+    call: crate::llm::ToolCall,
+    tools: &[crate::llm::ToolDefinition],
+    sink: &mut BatchSink<'_>,
+    remaining: &mut (dyn Iterator<Item = crate::llm::ToolCall> + Send),
+) -> Result<CallPlan, TurnOutcome> {
+    let BatchSink {
+        events,
+        loop_detector,
+        doom_loop_reason,
+        poll_log_lens: _,
+        tools_used_this_round,
+        round_images: _,
+    } = sink;
+    let Some(route) = agent.resolve_tool_route(&call.function.name) else {
+        let available: Vec<String> = tools
+            .iter()
+            .map(|t| format!("'{}'", t.function.name))
+            .collect();
+        let mut msg = format!(
+            "Error: Unknown tool '{}'. Available tools: {}.",
+            call.function.name,
+            available.join(", ")
+        );
+        apply_loop_action(
+            loop_detector.record(&call.function.name, &call.function.arguments, true),
+            &mut msg,
+            events,
+            doom_loop_reason,
+        );
+        push_tool_message(agent, call.id, msg);
+        return Ok(CallPlan::Handled);
+    };
 
+    if let Some(kind) = route.builtin_kind() {
         if kind == ToolKind::Tasks {
             handle_tasks_tool_call(
                 agent,
@@ -869,9 +795,8 @@ pub(super) async fn run_tool_calls<C: Provider>(
                 doom_loop_reason,
             )
             .await;
-            continue;
+            return Ok(CallPlan::Handled);
         }
-
         let parsed = match kind {
             ToolKind::Bash => serde_json::from_str::<BashArgs>(&call.function.arguments)
                 .map(|a| (a.command, a.timeout_secs, a.background, a.job_timeout_secs))
@@ -887,7 +812,6 @@ pub(super) async fn run_tool_calls<C: Provider>(
             ToolKind::Tasks => Err("tasks tool is handled separately".to_string()),
             ToolKind::ToolSearch => Ok((call.function.arguments.clone(), Some(30), false, None)),
         };
-
         let (payload, timeout_opt, background, job_timeout_opt) = match parsed {
             Ok(v) => v,
             Err(mut msg) => {
@@ -895,13 +819,12 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     loop_detector.record(kind.name(), &call.function.arguments, true),
                     &mut msg,
                     events,
-                    &mut *doom_loop_reason,
+                    doom_loop_reason,
                 );
                 push_tool_message(agent, call.id, msg);
-                continue;
+                return Ok(CallPlan::Handled);
             }
         };
-
         let requested_timeout = match timeout_opt {
             Some(explicit) => explicit,
             None if kind == ToolKind::Bash => agent
@@ -913,16 +836,16 @@ pub(super) async fn run_tool_calls<C: Provider>(
         let effective_timeout = requested_timeout.clamp(1, crate::tool::MAX_TIMEOUT_SECS);
 
         if let Some(reason) = check_pre_tool_hooks(agent, kind.name(), &payload, events).await {
-            tools_used_this_round = true;
+            **tools_used_this_round = true;
             let mut msg = format!("Blocked by a user hook: {reason}");
             apply_loop_action(
                 loop_detector.record(kind.name(), &payload, true),
                 &mut msg,
                 events,
-                &mut *doom_loop_reason,
+                doom_loop_reason,
             );
             push_tool_message(agent, call.id, msg);
-            continue;
+            return Ok(CallPlan::Handled);
         }
 
         if background && kind == ToolKind::Bash {
@@ -932,14 +855,13 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     loop_detector.record(kind.name(), &payload, true),
                     &mut msg,
                     events,
-                    &mut *doom_loop_reason,
+                    doom_loop_reason,
                 );
                 push_tool_message(agent, call.id, msg);
-                continue;
+                return Ok(CallPlan::Handled);
             }
             let job_timeout = job_timeout_opt.unwrap_or(jobs::DEFAULT_JOB_TIMEOUT_SECS);
             let job_timeout = job_timeout.clamp(1, jobs::MAX_JOB_TIMEOUT_SECS);
-
             let risk_warning = if agent.execution_mode().is_yolo() {
                 None
             } else {
@@ -973,9 +895,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
                     ) => res,
                 };
                 match appr {
-                    ApprovalOutcome::Proceed => {
-                        debug_log::log("guardrail.approval", "decision=approve");
-                    }
+                    ApprovalOutcome::Proceed => {}
                     ApprovalOutcome::Declined => {
                         debug_log::log("guardrail.approval", "decision=decline");
                         push_tool_message(
@@ -983,54 +903,26 @@ pub(super) async fn run_tool_calls<C: Provider>(
                             call.id,
                             "Background job declined by user.".to_string(),
                         );
-                        continue;
+                        return Ok(CallPlan::Handled);
                     }
                     ApprovalOutcome::Aborted => {
                         debug_log::log("guardrail.approval", "decision=abort");
-                        push_tool_message(agent, call.id, "Execution cancelled by user.");
-                        for rem in calls_iter {
-                            push_tool_message(agent, rem.id, "Execution cancelled by user.");
-                        }
-                        return Err(TurnOutcome::Aborted(
-                            "Execution cancelled by user.".to_string(),
-                        ));
+                        return Err(abort_all(agent, call.id, remaining));
                     }
                 }
             }
-
-            match agent
-                .jobs
-                .spawn(&payload, &agent.workdir, job_timeout)
-                .await
-            {
-                Ok(spawned) => {
-                    tools_used_this_round = true;
-                    let out = format!(
-                    "job={} pid={} started, output -> {}\nInspect with: harness jobs log {} | harness jobs wait {} --timeout <secs>",
-                    spawned.id,
-                    spawned.pid,
-                    spawned.log_path.display(),
-                    spawned.id,
-                    spawned.id
-                );
-                    let _ = events.send(AgentEvent::Executing {
-                        kind: ToolRoute::Builtin(kind),
-                        command: format!("[background] {payload}"),
-                    });
-                    push_tool_message(agent, call.id, out);
-                }
-                Err(err) => {
-                    let mut msg = format!("Error: failed to start background job: {err:#}");
-                    apply_loop_action(
-                        loop_detector.record(kind.name(), &payload, true),
-                        &mut msg,
-                        events,
-                        &mut *doom_loop_reason,
-                    );
-                    push_tool_message(agent, call.id, msg);
-                }
-            }
-            continue;
+            return Ok(CallPlan::Sequential(ResolvedCall {
+                index,
+                call_id: call.id,
+                raw_arguments: call.function.arguments,
+                route,
+                payload,
+                timeout: requested_timeout,
+                plan_prefix: None,
+                mcp_server: None,
+                background: true,
+                job_timeout: Some(job_timeout),
+            }));
         }
 
         if agent.execution_mode().is_plan() {
@@ -1043,55 +935,6 @@ pub(super) async fn run_tool_calls<C: Provider>(
                 classify_plan_mode_command(kind, &payload)
             };
             match decision {
-                PlanModeDecision::AllowReadOnly => {
-                    let cancel = agent.cancel.clone();
-                    let super::tools::ToolExecResult {
-                        text: mut formatted,
-                        failed,
-                        timed_out_secs,
-                        images,
-                    } = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            push_tool_message(agent, call.id, "Execution cancelled by user.");
-                            for rem in calls_iter {
-                                push_tool_message(agent, rem.id, "Execution cancelled by user.");
-                            }
-                            return Err(TurnOutcome::Aborted(
-                                "Execution cancelled by user.".to_string(),
-                            ));
-                        }
-                        res = execute_tool_call(
-                            agent,
-                            ToolRoute::Builtin(kind),
-                            &payload,
-                            requested_timeout,
-                            events,
-                        ) => res,
-                    };
-                    agent.observe_tool_expectation(
-                        &ToolRoute::Builtin(kind),
-                        &call.function.arguments,
-                        failed,
-                    );
-                    append_round_images(&mut round_images, images);
-                    apply_loop_action(
-                        loop_detector.record_with_timeout(
-                            kind.name(),
-                            &payload,
-                            failed,
-                            timed_out_secs,
-                        ),
-                        &mut formatted,
-                        events,
-                        &mut *doom_loop_reason,
-                    );
-                    push_tool_message(
-                        agent,
-                        call.id,
-                        format!("Plan Mode (read-only):\n{formatted}"),
-                    );
-                }
                 PlanModeDecision::BlockMutation { reason } => {
                     debug_log::log(
                         "guardrail.plan_mode",
@@ -1103,18 +946,37 @@ pub(super) async fn run_tool_calls<C: Provider>(
                         reason: reason.clone(),
                     });
                     let mut msg = format!(
-                    "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands to inspect the codebase and present your plan."
-                );
+                        "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands to inspect the codebase and present your plan."
+                    );
                     apply_loop_action(
                         loop_detector.record(&call.function.name, &payload, true),
                         &mut msg,
                         events,
-                        &mut *doom_loop_reason,
+                        doom_loop_reason,
                     );
                     push_tool_message(agent, call.id, msg);
+                    return Ok(CallPlan::Handled);
+                }
+                PlanModeDecision::AllowReadOnly => {
+                    let resolved = ResolvedCall {
+                        index,
+                        call_id: call.id,
+                        raw_arguments: call.function.arguments,
+                        route,
+                        payload,
+                        timeout: requested_timeout,
+                        plan_prefix: Some("Plan Mode (read-only):\n"),
+                        mcp_server: None,
+                        background: false,
+                        job_timeout: None,
+                    };
+                    return Ok(if kind == ToolKind::Bash {
+                        CallPlan::Batched(resolved)
+                    } else {
+                        CallPlan::Sequential(resolved)
+                    });
                 }
             }
-            continue;
         }
 
         let risk_warning = if agent.execution_mode().is_yolo() {
@@ -1127,7 +989,6 @@ pub(super) async fn run_tool_calls<C: Provider>(
         };
         let needs_approval = !agent.execution_mode().is_yolo()
             && (risk_warning.is_some() || !agent.execution_mode().is_auto());
-
         if needs_approval {
             debug_log::log(
                 "guardrail.approval",
@@ -1157,51 +1018,434 @@ pub(super) async fn run_tool_calls<C: Provider>(
                 ApprovalOutcome::Declined => {
                     debug_log::log("guardrail.approval", "decision=decline");
                     push_tool_message(agent, call.id, "Execution declined by user.".to_string());
-                    continue;
+                    return Ok(CallPlan::Handled);
                 }
                 ApprovalOutcome::Aborted => {
                     debug_log::log("guardrail.approval", "decision=abort");
-                    push_tool_message(agent, call.id, "Execution cancelled by user.");
-                    for rem in calls_iter {
-                        push_tool_message(agent, rem.id, "Execution cancelled by user.");
-                    }
-                    return Err(TurnOutcome::Aborted(
-                        "Execution cancelled by user.".to_string(),
-                    ));
+                    return Err(abort_all(agent, call.id, remaining));
+                }
+            }
+            return Ok(CallPlan::Sequential(ResolvedCall {
+                index,
+                call_id: call.id,
+                raw_arguments: call.function.arguments,
+                route,
+                payload,
+                timeout: requested_timeout,
+                plan_prefix: None,
+                mcp_server: None,
+                background: false,
+                job_timeout: None,
+            }));
+        }
+
+        let resolved = ResolvedCall {
+            index,
+            call_id: call.id,
+            raw_arguments: call.function.arguments,
+            route,
+            payload,
+            timeout: requested_timeout,
+            plan_prefix: None,
+            mcp_server: None,
+            background: false,
+            job_timeout: None,
+        };
+        let read_only_bash = kind == ToolKind::Bash && bash_is_read_only(agent, &resolved.payload);
+        Ok(if read_only_bash {
+            CallPlan::Batched(resolved)
+        } else {
+            CallPlan::Sequential(resolved)
+        })
+    } else {
+        // MCP call.
+        let route_name = route.display_name();
+        if let Some(reason) =
+            check_pre_tool_hooks(agent, &route_name, &call.function.arguments, events).await
+        {
+            **tools_used_this_round = true;
+            let mut msg = format!("Blocked by a user hook: {reason}");
+            apply_loop_action(
+                loop_detector.record(&route_name, &call.function.arguments, true),
+                &mut msg,
+                events,
+                doom_loop_reason,
+            );
+            push_tool_message(agent, call.id, msg);
+            return Ok(CallPlan::Handled);
+        }
+        let mcp_info = agent.resolve_mcp_info(&route);
+        let is_read_only = mcp_info.as_ref().is_some_and(|i| i.read_only);
+        let server_requires_approval = mcp_info.as_ref().is_some_and(|i| i.requires_approval);
+        let mcp_timeout = agent.mcp_call_timeout(&route);
+        let mcp_server = mcp_info.as_ref().map(|i| i.server.clone());
+        let make_resolved = |plan_prefix: Option<&'static str>| ResolvedCall {
+            index,
+            call_id: call.id.clone(),
+            raw_arguments: call.function.arguments.clone(),
+            route: route.clone(),
+            payload: call.function.arguments.clone(),
+            timeout: mcp_timeout,
+            plan_prefix,
+            mcp_server: mcp_server.clone(),
+            background: false,
+            job_timeout: None,
+        };
+
+        if agent.execution_mode().is_plan() {
+            if is_read_only {
+                return Ok(CallPlan::Batched(make_resolved(Some(
+                    "Plan Mode (read-only):\n",
+                ))));
+            }
+            let reason = format!("MCP tool '{route_name}' is not read-only (no read_only server flag or readOnlyHint)");
+            debug_log::log(
+                "guardrail.plan_mode",
+                &format!(
+                    "BLOCKED kind={route_name} reason={reason} cmd={}",
+                    call.function.arguments
+                ),
+            );
+            let _ = events.send(AgentEvent::ToolBlockedInPlanMode {
+                kind: route.clone(),
+                command: call.function.arguments.clone(),
+                reason: reason.clone(),
+            });
+            let mut msg = format!(
+                "Blocked in Plan Mode: {reason}. You are in read-only Plan Mode; use read-only bash commands or read-only MCP tools to inspect context and present your plan."
+            );
+            apply_loop_action(
+                loop_detector.record(&route_name, &call.function.arguments, true),
+                &mut msg,
+                events,
+                doom_loop_reason,
+            );
+            push_tool_message(agent, call.id, msg);
+            return Ok(CallPlan::Handled);
+        }
+
+        let risk_warning = if server_requires_approval {
+            let srv = mcp_info
+                .as_ref()
+                .map(|i| i.server.as_str())
+                .unwrap_or("mcp");
+            Some(format!(
+                "MCP server '{srv}' requires explicit approval (requires_approval: true)."
+            ))
+        } else if agent.execution_mode().is_yolo() {
+            debug_log::log(
+                "guardrail.approval",
+                &format!("decision=yolo-skip kind={route_name}"),
+            );
+            None
+        } else if !agent.execution_mode().is_auto() {
+            Some(format!(
+                "MCP tool '{route_name}' executes external server logic."
+            ))
+        } else {
+            None
+        };
+        if risk_warning.is_some() {
+            debug_log::log(
+                "guardrail.approval",
+                &format!(
+                    "requesting approval kind={route_name} risk={risk_warning:?} cmd={}",
+                    call.function.arguments
+                ),
+            );
+            let cancel = agent.cancel.clone();
+            let appr = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => ApprovalOutcome::Aborted,
+                res = request_approval(
+                    agent,
+                    route.clone(),
+                    &call.function.arguments,
+                    mcp_timeout,
+                    risk_warning,
+                    None,
+                    events,
+                ) => res,
+            };
+            match appr {
+                ApprovalOutcome::Proceed => {
+                    debug_log::log("guardrail.approval", "decision=approve");
+                }
+                ApprovalOutcome::Declined => {
+                    debug_log::log("guardrail.approval", "decision=decline");
+                    push_tool_message(agent, call.id, "Execution declined by user.".to_string());
+                    return Ok(CallPlan::Handled);
+                }
+                ApprovalOutcome::Aborted => {
+                    debug_log::log("guardrail.approval", "decision=abort");
+                    return Err(abort_all(agent, call.id, remaining));
                 }
             }
         }
+        Ok(if is_read_only {
+            CallPlan::Batched(make_resolved(None))
+        } else {
+            CallPlan::Sequential(make_resolved(None))
+        })
+    }
+}
 
-        let cancel = agent.cancel.clone();
-        let super::tools::ToolExecResult {
-            text: mut formatted,
-            failed,
-            timed_out_secs,
-            images,
-        } = tokio::select! {
+fn bash_is_read_only<C: Provider>(agent: &Agent<C>, payload: &str) -> bool {
+    if parse_simple_harness_run_component(payload)
+        .is_some_and(|name| agent.components.is_read_only_component(name))
+    {
+        return true;
+    }
+    matches!(
+        classify_plan_mode_command(ToolKind::Bash, payload),
+        PlanModeDecision::AllowReadOnly
+    )
+}
+
+/// Execute one resolved call on the agent (never parallelized):
+/// background jobs, execute_code, skill, tool_search, write-y bash,
+/// non-read-only MCP, and approved calls.
+async fn execute_sequential<C: Provider>(
+    agent: &mut Agent<C>,
+    resolved: ResolvedCall,
+    sink: &mut BatchSink<'_>,
+    remaining: &mut (dyn Iterator<Item = crate::llm::ToolCall> + Send),
+) -> Result<(), TurnOutcome> {
+    let BatchSink {
+        events,
+        loop_detector,
+        doom_loop_reason,
+        poll_log_lens,
+        tools_used_this_round,
+        round_images,
+    } = sink;
+    let call_id = resolved.call_id.clone();
+    if resolved.background {
+        let kind = ToolKind::Bash;
+        let payload = resolved.payload.clone();
+        let job_timeout = resolved
+            .job_timeout
+            .unwrap_or(jobs::DEFAULT_JOB_TIMEOUT_SECS);
+        let job_timeout = job_timeout.clamp(1, jobs::MAX_JOB_TIMEOUT_SECS);
+        **tools_used_this_round = true;
+        match agent
+            .jobs
+            .spawn(&payload, &agent.workdir, job_timeout)
+            .await
+        {
+            Ok(spawned) => {
+                let out = format!(
+                    "job={} pid={} started, output -> {}\nInspect with: harness jobs log {} | harness jobs wait {} --timeout <secs>",
+                    spawned.id,
+                    spawned.pid,
+                    spawned.log_path.display(),
+                    spawned.id,
+                    spawned.id
+                );
+                let _ = events.send(AgentEvent::Executing {
+                    kind: ToolRoute::Builtin(kind),
+                    command: format!("[background] {payload}"),
+                    call_id: call_id.clone(),
+                });
+                push_tool_message(agent, call_id, out);
+            }
+            Err(err) => {
+                let mut msg = format!("Error: failed to start background job: {err:#}");
+                apply_loop_action(
+                    loop_detector.record(kind.name(), &payload, true),
+                    &mut msg,
+                    events,
+                    doom_loop_reason,
+                );
+                push_tool_message(agent, call_id, msg);
+            }
+        }
+        return Ok(());
+    }
+
+    let route = resolved.route.clone();
+    let kind = route.builtin_kind();
+    let cancel = agent.cancel.clone();
+    let super::tools::ToolExecResult {
+        text: mut formatted,
+        failed,
+        timed_out_secs,
+        images,
+    } = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            if kind == Some(ToolKind::ExecuteCode) {
+                agent.python.reset();
+                let sync = agent.host_tasks_sync.lock().await;
+                agent.tasks = sync.tasks.clone();
+                agent.task_file_stamp = sync.task_file_stamp.clone();
+            }
+            return Err(abort_all(agent, call_id, remaining));
+        }
+        res = execute_tool_call(agent, route.clone(), &resolved.payload, resolved.timeout, &call_id, events) => res,
+    };
+    agent.observe_tool_expectation(&route, &resolved.raw_arguments, failed);
+    append_round_images(round_images, images);
+    **tools_used_this_round = true;
+    let record = if kind == Some(ToolKind::Bash) {
+        match crate::tool::jobs::poll_job_log(&resolved.payload) {
+            Some(id) => {
+                let now = crate::tool::jobs::job_log_len(id).unwrap_or(0);
+                let prev = poll_log_lens.insert(id, now);
+                prev.is_none_or(|prev| now <= prev)
+            }
+            None => {
+                poll_log_lens.clear();
+                true
+            }
+        }
+    } else {
+        poll_log_lens.clear();
+        true
+    };
+    if record {
+        apply_loop_action(
+            loop_detector.record_with_timeout(
+                &route.display_name(),
+                &resolved.payload,
+                failed,
+                timed_out_secs,
+            ),
+            &mut formatted,
+            events,
+            doom_loop_reason,
+        );
+    }
+    let msg = match resolved.plan_prefix {
+        Some(prefix) => format!("{prefix}{formatted}"),
+        None => formatted,
+    };
+    push_tool_message(agent, call_id, msg);
+    Ok(())
+}
+
+/// Run a pre-approved batch of read-only calls concurrently, capped at
+/// `PARALLEL_BATCH_MAX` in flight and one in flight per MCP server
+/// (so an MCP timeout's server kill cannot strand a sibling). Results
+/// are pushed in original call order.
+async fn run_parallel_batch<C: Provider>(
+    agent: &mut Agent<C>,
+    batch: Vec<ResolvedCall>,
+    sink: &mut BatchSink<'_>,
+) -> Result<(), TurnOutcome> {
+    let BatchSink {
+        events,
+        loop_detector,
+        doom_loop_reason,
+        poll_log_lens,
+        tools_used_this_round,
+        round_images,
+    } = sink;
+    let ctx = agent.tool_exec_context();
+    let cancel = agent.cancel.clone();
+    let mut pending: std::collections::VecDeque<ResolvedCall> = batch.into_iter().collect();
+    let mut in_flight: futures_util::stream::FuturesUnordered<BatchFuture> =
+        futures_util::stream::FuturesUnordered::new();
+    let mut busy_servers: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut results: std::collections::BTreeMap<
+        usize,
+        (ResolvedCall, super::tools::ToolExecResult),
+    > = std::collections::BTreeMap::new();
+
+    loop {
+        // Spawn while capacity and per-server slots allow.
+        while in_flight.len() < PARALLEL_BATCH_MAX {
+            let Some(next_idx) = pending.iter().position(|c| {
+                c.mcp_server
+                    .as_ref()
+                    .is_none_or(|s| !busy_servers.contains(s))
+            }) else {
+                break;
+            };
+            let Some(call) = pending.remove(next_idx) else {
+                break;
+            };
+            if let Some(server) = &call.mcp_server {
+                busy_servers.insert(server.clone());
+            }
+            let ctx = ctx.clone();
+            let events = events.clone();
+            let index = call.index;
+            in_flight.push(Box::pin(async move {
+                let result = match call.route.builtin_kind() {
+                    Some(ToolKind::Bash) => {
+                        super::tools::execute_bash_tool(
+                            &ctx,
+                            &call.payload,
+                            call.timeout,
+                            &call.call_id,
+                            &events,
+                        )
+                        .await
+                    }
+                    _ => {
+                        super::tools::execute_mcp_tool(
+                            &ctx,
+                            &call.route,
+                            &call.payload,
+                            call.timeout,
+                            &call.call_id,
+                            &events,
+                        )
+                        .await
+                    }
+                };
+                (index, call, result)
+            }));
+        }
+        if in_flight.is_empty() {
+            break;
+        }
+        let (index, call, result) = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                if kind == ToolKind::ExecuteCode {
-                    agent.python.reset();
-                    let sync = agent.host_tasks_sync.lock().await;
-                    agent.tasks = sync.tasks.clone();
-                    agent.task_file_stamp = sync.task_file_stamp.clone();
-                }
-                push_tool_message(agent, call.id, "Execution cancelled by user.");
-                for rem in calls_iter {
-                    push_tool_message(agent, rem.id, "Execution cancelled by user.");
+                // Stop spawning; in-flight futures are dropped when
+                // `in_flight` goes out of scope. Queued calls are
+                // reported as cancelled in order; completed results are
+                // discarded so no message is recorded twice.
+                drop(in_flight);
+                let mut aborted: Vec<ResolvedCall> = pending.into_iter().collect();
+                aborted.sort_by_key(|c| c.index);
+                for c in aborted {
+                    push_tool_message(agent, c.call_id, "Execution cancelled by user.");
                 }
                 return Err(TurnOutcome::Aborted(
                     "Execution cancelled by user.".to_string(),
                 ));
             }
-            res = execute_tool_call(agent, ToolRoute::Builtin(kind), &payload, requested_timeout, events) => res,
+            joined = in_flight.next() => match joined {
+                Some(v) => v,
+                None => break,
+            },
         };
-        agent.observe_tool_expectation(&ToolRoute::Builtin(kind), &call.function.arguments, failed);
-        append_round_images(&mut round_images, images);
-        tools_used_this_round = true;
-        let record = if kind == ToolKind::Bash {
-            match crate::tool::jobs::poll_job_log(&payload) {
+        if let Some(server) = &call.mcp_server {
+            busy_servers.remove(server);
+        }
+        results.insert(index, (call, result));
+    }
+
+    let mut ordered: Vec<(ResolvedCall, super::tools::ToolExecResult)> =
+        results.into_values().collect();
+    ordered.sort_by_key(|(c, _)| c.index);
+    for (resolved, mut result) in ordered {
+        if doom_loop_reason.is_some() {
+            push_tool_message(
+                agent,
+                resolved.call_id.clone(),
+                "Skipped due to doom-loop guardrail.",
+            );
+            continue;
+        }
+        agent.observe_tool_expectation(&resolved.route, &resolved.raw_arguments, result.failed);
+        append_round_images(round_images, result.images);
+        **tools_used_this_round = true;
+        let record = if resolved.route.builtin_kind() == Some(ToolKind::Bash) {
+            match crate::tool::jobs::poll_job_log(&resolved.payload) {
                 Some(id) => {
                     let now = crate::tool::jobs::job_log_len(id).unwrap_or(0);
                     let prev = poll_log_lens.insert(id, now);
@@ -1218,25 +1462,24 @@ pub(super) async fn run_tool_calls<C: Provider>(
         };
         if record {
             apply_loop_action(
-                loop_detector.record_with_timeout(kind.name(), &payload, failed, timed_out_secs),
-                &mut formatted,
+                loop_detector.record_with_timeout(
+                    &resolved.route.display_name(),
+                    &resolved.payload,
+                    result.failed,
+                    result.timed_out_secs,
+                ),
+                &mut result.text,
                 events,
-                &mut *doom_loop_reason,
+                doom_loop_reason,
             );
         }
-        push_tool_message(agent, call.id, formatted);
+        let msg = match resolved.plan_prefix {
+            Some(prefix) => format!("{prefix}{}", result.text),
+            None => result.text,
+        };
+        push_tool_message(agent, resolved.call_id, msg);
     }
-    if !round_images.is_empty() {
-        // OpenAI Chat Completions forbids image_url inside role="tool"; batch
-        // round images into a trailing user message so tool_call pairing stays intact.
-        let img_msg =
-            Message::user_with_images("Attached image(s) from tool result:", &round_images);
-        agent.context_tokens = agent
-            .context_tokens
-            .saturating_add(estimate_message_tokens(&img_msg));
-        agent.record_message(&img_msg);
-    }
-    Ok(tools_used_this_round)
+    Ok(())
 }
 
 fn append_round_images(dst: &mut Vec<ImageAttachment>, src: Vec<ImageAttachment>) {

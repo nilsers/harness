@@ -92,6 +92,7 @@ pub struct UiState {
     pub status_started_at: Option<Instant>,
     pub reasoning_started_at: Option<Instant>,
     pub tool_started_at: Option<Instant>,
+    pub live_tool_call_id: Option<String>,
     pub live_tool_output: VecDeque<String>,
     pub live_tool_partial: String,
     pub spinner_tick: usize,
