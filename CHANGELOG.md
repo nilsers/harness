@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Removed
+
+- Delete the completed `plans/*.md` design documents (`10x-improvement`, `from-scratch-rebuild`, `migration-todo`, `omp-code-intelligence-adoption`, `pi-modulator-rules`); keep `plans/expectations-harness.json`, which tests include via `include_str!`. [#1b98525]
+
 ## [3.8.0] – 2026-12-27
 
 ### Added
