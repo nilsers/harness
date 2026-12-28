@@ -2,14 +2,15 @@ mod cli;
 mod events;
 mod goal;
 mod jobs;
+mod openrouter;
 mod parser;
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use std::sync::Arc;
 
 use harness_agent::agent::{Agent, ExecutionMode};
 use harness_agent::components::{runner::run_component, ComponentRegistry};
-use harness_agent::config::DEFAULT_OPENAI_MODEL;
+use harness_agent::config::{DEFAULT_OPENAI_MODEL, DEFAULT_OPENROUTER_BASE_URL};
 use harness_agent::herdr::HerdrResumeDefaults;
 use harness_agent::llm::{ModelEntry, OpenAiClient};
 use harness_agent::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
@@ -24,8 +25,47 @@ use parser::{Config, SubCommand};
 async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
 
-    let parsed = Config::parse();
+    let matches = Config::command().get_matches();
+    let explicit_api_key = parser::explicit_api_key(&matches);
+    let mut parsed = Config::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
     let command = parsed.command.clone();
+    if let Some(SubCommand::Login(login_args)) = &command {
+        let exit_code = cli::run_login_subcommand(login_args).await;
+        if exit_code != 0 {
+            std::process::exit(exit_code);
+        }
+        return Ok(());
+    }
+    let openrouter_mode = parsed.openrouter
+        || parsed
+            .base_url
+            .as_deref()
+            .is_some_and(|url| url.trim().trim_end_matches('/') == DEFAULT_OPENROUTER_BASE_URL);
+    if openrouter_mode {
+        let openrouter_env = std::env::var("OPENROUTER_API_KEY").ok();
+        let has_higher_priority_key = [explicit_api_key.as_deref(), openrouter_env.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|value| !value.trim().is_empty());
+        let stored = if has_higher_priority_key {
+            None
+        } else {
+            match openrouter::OpenRouterCredentialStore::load_global() {
+                Ok(stored) => stored,
+                Err(err) => {
+                    eprintln!("Failed to load OpenRouter credentials: {err:#}");
+                    std::process::exit(1);
+                }
+            }
+        };
+        let openai_env = std::env::var("OPENAI_API_KEY").ok();
+        parsed.api_key = openrouter::resolve_openrouter_api_key(
+            explicit_api_key.as_deref(),
+            openrouter_env.as_deref(),
+            stored.as_deref(),
+            openai_env.as_deref(),
+        );
+    }
     let expectation_path = parsed.expectations.clone();
     let mut config = harness_agent::config::Config::from(parsed);
     if let Some(path) = expectation_path {
@@ -270,8 +310,7 @@ async fn main() -> Result<()> {
     };
 
     let base_url = config.resolved_base_url();
-    if !config.mlx
-        && !harness_agent::config::is_local_base_url(&base_url)
+    if (openrouter_mode || (!config.mlx && !harness_agent::config::is_local_base_url(&base_url)))
         && config
             .api_key
             .as_deref()
@@ -281,7 +320,9 @@ async fn main() -> Result<()> {
     {
         let err_msg = format!("Missing API key for {base_url}");
         eprintln!("Error: {err_msg}.");
-        if let Some(hint) = harness_tui::ui::suggest_error_remediation(&err_msg) {
+        if openrouter_mode {
+            eprintln!("Hint: run `harness login openrouter` or export OPENROUTER_API_KEY=....");
+        } else if let Some(hint) = harness_tui::ui::suggest_error_remediation(&err_msg) {
             eprintln!("Hint: {hint}, or use `--mlx` / a local `--base-url`.");
         } else {
             eprintln!("Hint: export OPENAI_API_KEY=... or pass --mlx / a local --base-url.");
@@ -303,7 +344,7 @@ async fn main() -> Result<()> {
             .or_else(|| saved_prefs.model_for(&base_url))
         {
             Some(saved) => saved.to_string(),
-            None if config.mlx => {
+            None if config.mlx || openrouter_mode => {
                 let (first, entries) =
                     OpenAiClient::fetch_first_model_entry(&base_url, config.api_key.as_deref())
                         .await?;

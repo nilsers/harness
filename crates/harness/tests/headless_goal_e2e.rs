@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,9 +10,28 @@ use std::thread;
 
 use serde_json::{json, Value};
 
+#[derive(Clone, Debug)]
+struct RecordedRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Value,
+}
+
+impl RecordedRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
 struct MockLlm {
-    requests: Arc<Mutex<Vec<Value>>>,
-    calls: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    chat_calls: Arc<AtomicUsize>,
+    model_calls: Arc<AtomicUsize>,
+    models_response: Arc<Mutex<Value>>,
     addr: std::net::SocketAddr,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
@@ -57,11 +76,17 @@ impl MockLlm {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let calls = Arc::new(AtomicUsize::new(0));
+        let chat_calls = Arc::new(AtomicUsize::new(0));
+        let model_calls = Arc::new(AtomicUsize::new(0));
+        let models_response = Arc::new(Mutex::new(json!({
+            "data": [{"id": "z-model"}, {"id": "a-model"}]
+        })));
         let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let handle = {
             let requests = Arc::clone(&requests);
-            let calls = Arc::clone(&calls);
+            let chat_calls = Arc::clone(&chat_calls);
+            let model_calls = Arc::clone(&model_calls);
+            let models_response = Arc::clone(&models_response);
             let shutdown = Arc::clone(&shutdown);
             thread::spawn(move || {
                 listener.set_nonblocking(true).ok();
@@ -71,8 +96,18 @@ impl MockLlm {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let requests = Arc::clone(&requests);
-                            let calls = Arc::clone(&calls);
-                            thread::spawn(move || handle_connection(stream, requests, calls));
+                            let chat_calls = Arc::clone(&chat_calls);
+                            let model_calls = Arc::clone(&model_calls);
+                            let models_response = Arc::clone(&models_response);
+                            thread::spawn(move || {
+                                handle_connection(
+                                    stream,
+                                    requests,
+                                    chat_calls,
+                                    model_calls,
+                                    models_response,
+                                )
+                            });
                         }
                         Err(_) => thread::sleep(std::time::Duration::from_millis(5)),
                     }
@@ -81,7 +116,9 @@ impl MockLlm {
         };
         Ok(Self {
             requests,
-            calls,
+            chat_calls,
+            model_calls,
+            models_response,
             addr,
             shutdown,
             handle: Some(handle),
@@ -91,51 +128,93 @@ impl MockLlm {
     fn base_url(&self) -> String {
         format!("http://{}/v1", self.addr)
     }
+
+    fn set_models_response(&self, response: Value) {
+        *self
+            .models_response
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = response;
+    }
 }
 
 fn handle_connection(
     mut stream: std::net::TcpStream,
-    requests: Arc<Mutex<Vec<Value>>>,
-    calls: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    chat_calls: Arc<AtomicUsize>,
+    model_calls: Arc<AtomicUsize>,
+    models_response: Arc<Mutex<Value>>,
 ) {
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))
         .ok();
-    while serve_one(&mut stream, &requests, &calls) {}
+    while serve_one(
+        &mut stream,
+        &requests,
+        &chat_calls,
+        &model_calls,
+        &models_response,
+    ) {}
 }
 
 fn serve_one(
     stream: &mut std::net::TcpStream,
-    requests: &Arc<Mutex<Vec<Value>>>,
-    calls: &Arc<AtomicUsize>,
+    requests: &Arc<Mutex<Vec<RecordedRequest>>>,
+    chat_calls: &Arc<AtomicUsize>,
+    model_calls: &Arc<AtomicUsize>,
+    models_response: &Arc<Mutex<Value>>,
 ) -> bool {
     // Read exactly Content-Length bytes of body. Breaking on the header
     // separator alone drops a body that arrived in the same segment.
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
-    let mut content_length = 0usize;
-    while content_length == 0 || buf.len() < body_start(&buf) + content_length {
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n")
+        || buf.len() < body_start(&buf) + parse_content_length(&buf).unwrap_or(0)
+    {
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if content_length == 0 {
-                    if let Some(len) = parse_content_length(&buf) {
-                        content_length = len;
-                    }
-                }
-            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     }
     if buf.windows(4).all(|w| w != b"\r\n\r\n") {
         return false;
     }
     let start = body_start(&buf);
-    let body: Value = serde_json::from_slice(&buf[start..]).unwrap_or_else(|_| json!({}));
+    let content_length = parse_content_length(&buf).unwrap_or(0);
+    let head = std::str::from_utf8(&buf[..start]).unwrap_or("");
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next().unwrap_or("").split_whitespace();
+    let method = request_line.next().unwrap_or("").to_string();
+    let path = request_line.next().unwrap_or("").to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            Some((name.to_ascii_lowercase(), value.trim().to_string()))
+        })
+        .collect();
+    let body: Value =
+        serde_json::from_slice(&buf[start..start + content_length]).unwrap_or_else(|_| json!({}));
+    let is_models = method == "GET" && path.split('?').next() == Some("/v1/models");
+    let is_chat = method == "POST" && path.split('?').next() == Some("/v1/chat/completions");
     if let Ok(mut guard) = requests.lock() {
-        guard.push(body.clone());
+        guard.push(RecordedRequest {
+            method,
+            path,
+            headers,
+            body: body.clone(),
+        });
     }
-    let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+    if is_models {
+        model_calls.fetch_add(1, Ordering::SeqCst);
+        let response = models_response
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| json!({"data": []}));
+        return write_json_response(stream, "200 OK", &response);
+    }
+    if !is_chat {
+        return write_json_response(stream, "404 Not Found", &json!({"error": "not found"}));
+    }
+    let n = chat_calls.fetch_add(1, Ordering::SeqCst) + 1;
     // Summarizer calls carry no tools.
     let resp = if body.get("tools").is_none() {
         text_response("Checkpoint: earlier steps summarized.")
@@ -150,7 +229,11 @@ fn serve_one(
             _ => text_response("[!SUMMARY] Wrote greeting.txt and verified its contents."),
         }
     };
-    let Ok(payload) = serde_json::to_string(&resp) else {
+    write_json_response(stream, "200 OK", &resp)
+}
+
+fn write_json_response(stream: &mut std::net::TcpStream, status: &str, resp: &Value) -> bool {
+    let Ok(payload) = serde_json::to_string(resp) else {
         return false;
     };
     // Keep-alive, not Connection: close: reqwest pools connections, and
@@ -158,7 +241,7 @@ fn serve_one(
     // "HTTP request failed" on the next call.
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
         payload.len(),
         payload
     );
@@ -202,6 +285,49 @@ fn unique_dir(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     ));
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+fn clear_provider_env(command: &mut Command) {
+    for name in [
+        "OPENAI_MODEL",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+    ] {
+        command.env_remove(name);
+    }
+}
+
+fn openrouter_command(workdir: &Path, home: &Path, mock: &MockLlm) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_harness"));
+    let base_url = mock.base_url();
+    command.args([
+        "--openrouter",
+        "--base-url",
+        &base_url,
+        "--goal",
+        "Create greeting.txt containing hello and verify it",
+        "--json",
+        "--yolo",
+        "--no-stream",
+    ]);
+    command.arg("--workdir").arg(workdir);
+    command
+        .args([
+            "--no-tasks",
+            "--max-goal-iterations",
+            "10",
+            "--timeout",
+            "30",
+        ])
+        .env("HOME", home)
+        .env_remove("HARNESS_YOLO")
+        .current_dir(workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    clear_provider_env(&mut command);
+    command
 }
 
 #[test]
@@ -284,12 +410,12 @@ fn headless_goal_runs_bash_tools_and_completes() -> Result<(), Box<dyn std::erro
     );
     // The mock must have seen at least the two tool-call requests and the
     // final text request; the harness must not have looped.
-    assert!(mock.calls.load(Ordering::SeqCst) >= 3);
-    assert!(mock.calls.load(Ordering::SeqCst) <= 5);
+    assert!(mock.chat_calls.load(Ordering::SeqCst) >= 3);
+    assert!(mock.chat_calls.load(Ordering::SeqCst) <= 5);
     let all_mock_model = mock
         .requests
         .lock()
-        .map(|guard| guard.iter().all(|r| r["model"] == "mock-model"))
+        .map(|guard| guard.iter().all(|r| r.body["model"] == "mock-model"))
         .unwrap_or(false);
     assert!(all_mock_model, "requests must use the requested model");
 
@@ -333,6 +459,103 @@ fn headless_goal_without_api_key_exits_before_running() -> Result<(), Box<dyn st
         String::from_utf8_lossy(&output.stderr).contains("Missing API key"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&workdir);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
+fn openrouter_discovers_first_sorted_model_and_uses_environment_key(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let workdir = unique_dir("openrouter-discovery")?;
+    let home = unique_dir("openrouter-discovery-home")?;
+    let mock = MockLlm::start()?;
+    let output = openrouter_command(&workdir, &home, &mock)
+        .env("OPENROUTER_API_KEY", "or-test-key")
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "OpenRouter discovery failed: status={} stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert_eq!(mock.model_calls.load(Ordering::SeqCst), 1);
+    assert!(mock.chat_calls.load(Ordering::SeqCst) >= 1);
+    let requests = mock
+        .requests
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let model_request = requests
+        .iter()
+        .find(|request| request.method == "GET" && request.path == "/v1/models")
+        .ok_or("missing GET /v1/models request")?;
+    assert_eq!(
+        model_request.header("authorization"),
+        Some("Bearer or-test-key")
+    );
+    let chat_requests: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "POST" && request.path == "/v1/chat/completions")
+        .collect();
+    assert!(!chat_requests.is_empty());
+    for request in chat_requests {
+        assert_eq!(request.body["model"], "a-model");
+        assert_eq!(request.header("authorization"), Some("Bearer or-test-key"));
+    }
+    drop(requests);
+    let _ = std::fs::remove_dir_all(&workdir);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
+fn openrouter_local_mock_still_requires_a_key_before_any_http(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let workdir = unique_dir("openrouter-no-key")?;
+    let home = unique_dir("openrouter-no-key-home")?;
+    let mock = MockLlm::start()?;
+    let output = openrouter_command(&workdir, &home, &mock).output()?;
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Missing API key"), "stderr={stderr}");
+    assert!(
+        stderr.contains("harness login openrouter"),
+        "stderr={stderr}"
+    );
+    assert_eq!(mock.model_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(mock.chat_calls.load(Ordering::SeqCst), 0);
+    assert!(mock
+        .requests
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .is_empty());
+    let _ = std::fs::remove_dir_all(&workdir);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
+fn openrouter_empty_model_discovery_never_sends_chat() -> Result<(), Box<dyn std::error::Error>> {
+    let workdir = unique_dir("openrouter-empty-models")?;
+    let home = unique_dir("openrouter-empty-models-home")?;
+    let mock = MockLlm::start()?;
+    mock.set_models_response(json!({"data": []}));
+    let output = openrouter_command(&workdir, &home, &mock)
+        .env("OPENROUTER_API_KEY", "or-test-key")
+        .output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("empty model list"), "stderr={stderr}");
+    assert_eq!(mock.model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.chat_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        mock.requests
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len(),
+        1
     );
     let _ = std::fs::remove_dir_all(&workdir);
     let _ = std::fs::remove_dir_all(&home);

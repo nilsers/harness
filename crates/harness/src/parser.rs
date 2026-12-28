@@ -2,7 +2,9 @@ use clap::{Args, Parser, Subcommand};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use harness_agent::config::{DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL};
+use harness_agent::config::{
+    DEFAULT_MLX_BASE_URL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
+};
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum SubCommand {
@@ -17,6 +19,27 @@ pub enum SubCommand {
     Upgrade(UpgradeArgs),
     /// Manage MCP servers, trust, and OAuth credentials (`list`, `login`, `logout`, `trust`, `untrust`)
     Mcp(McpArgs),
+    /// Sign in to a model provider
+    Login(LoginArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LoginArgs {
+    #[command(subcommand)]
+    pub command: LoginCommands,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum LoginCommands {
+    /// Sign in to OpenRouter with PKCE or an existing API key
+    Openrouter {
+        /// Print the authorization URL without launching a browser automatically
+        #[arg(long, default_value_t = false)]
+        no_browser: bool,
+        /// Maximum seconds to wait for the OpenRouter callback
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -204,6 +227,15 @@ pub struct Config {
     /// Connect to a local MLX server (http://127.0.0.1:8080/v1) instead of OpenAI
     #[arg(long, default_value_t = false, help_heading = "Model & Provider")]
     pub mlx: bool,
+
+    /// Use OpenRouter's OpenAI-compatible endpoint and credential flow
+    #[arg(
+        long,
+        default_value_t = false,
+        conflicts_with = "mlx",
+        help_heading = "Model & Provider"
+    )]
+    pub openrouter: bool,
 
     /// API key for the OpenAI-compatible endpoint
     #[arg(
@@ -500,6 +532,7 @@ impl Default for Config {
         Self {
             command: None,
             mlx: false,
+            openrouter: false,
             api_key: None,
             base_url: None,
             model: None,
@@ -552,7 +585,9 @@ impl Config {
                 return url.trim().to_string();
             }
         }
-        if self.mlx {
+        if self.openrouter {
+            DEFAULT_OPENROUTER_BASE_URL.to_string()
+        } else if self.mlx {
             DEFAULT_MLX_BASE_URL.to_string()
         } else {
             DEFAULT_OPENAI_BASE_URL.to_string()
@@ -611,8 +646,26 @@ impl Config {
     }
 }
 
+pub fn explicit_api_key(matches: &clap::ArgMatches) -> Option<String> {
+    if matches.value_source("api_key") == Some(clap::parser::ValueSource::CommandLine) {
+        matches.get_one::<String>("api_key").cloned()
+    } else {
+        None
+    }
+}
+
 impl From<Config> for harness_agent::config::Config {
-    fn from(config: Config) -> Self {
+    fn from(mut config: Config) -> Self {
+        if config.openrouter
+            && config
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            config.base_url = Some(DEFAULT_OPENROUTER_BASE_URL.to_string());
+        }
         Self {
             mlx: config.mlx,
             api_key: config.api_key,
@@ -665,9 +718,11 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
     use harness_agent::config::is_local_base_url;
     use std::path::PathBuf;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn unique_tmp(name: &str) -> std::path::PathBuf {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -703,6 +758,7 @@ mod tests {
 
     #[test]
     fn mlx_flag_sets_local_defaults_and_allows_auto_detect() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
         let previous_base_url = std::env::var_os("OPENAI_BASE_URL");
         let previous_model = std::env::var_os("OPENAI_MODEL");
         std::env::remove_var("OPENAI_BASE_URL");
@@ -772,6 +828,7 @@ mod tests {
         let cfg = Config {
             command: None,
             mlx: false,
+            openrouter: false,
             mcp_config: None,
             mcp_servers: None,
             eager_mcp: false,
@@ -970,6 +1027,111 @@ mod tests {
             }
             other => panic!("Expected Mcp Logout subcommand, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn explicit_api_key_distinguishes_cli_from_environment() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        let previous = std::env::var_os("OPENAI_API_KEY");
+        std::env::set_var("OPENAI_API_KEY", "environment-key");
+        let env_matches = Config::command().get_matches_from(["harness"]);
+        let env_explicit = explicit_api_key(&env_matches);
+        let cli_matches = Config::command().get_matches_from(["harness", "--api-key", "cli-key"]);
+        let cli_explicit = explicit_api_key(&cli_matches);
+        let blank_matches = Config::command().get_matches_from(["harness", "--api-key", ""]);
+        let blank_explicit = explicit_api_key(&blank_matches);
+        if let Some(value) = previous {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+        assert_eq!(env_explicit, None);
+        assert_eq!(cli_explicit.as_deref(), Some("cli-key"));
+        assert_eq!(blank_explicit.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn parses_openrouter_login_and_provider_defaults() {
+        let login = Config::parse_from(["harness", "login", "openrouter"]);
+        match login.command {
+            Some(SubCommand::Login(LoginArgs {
+                command:
+                    LoginCommands::Openrouter {
+                        no_browser,
+                        timeout,
+                    },
+            })) => {
+                assert!(!no_browser);
+                assert_eq!(timeout, 120);
+            }
+            other => panic!("Expected OpenRouter login, got {other:?}"),
+        }
+
+        let login = Config::parse_from([
+            "harness",
+            "login",
+            "openrouter",
+            "--no-browser",
+            "--timeout",
+            "45",
+        ]);
+        match login.command {
+            Some(SubCommand::Login(LoginArgs {
+                command:
+                    LoginCommands::Openrouter {
+                        no_browser,
+                        timeout,
+                    },
+            })) => {
+                assert!(no_browser);
+                assert_eq!(timeout, 45);
+            }
+            other => panic!("Expected OpenRouter login, got {other:?}"),
+        }
+
+        let missing_url = Config {
+            openrouter: true,
+            ..Config::default()
+        };
+        assert_eq!(missing_url.resolved_base_url(), DEFAULT_OPENROUTER_BASE_URL);
+        let runtime = harness_agent::config::Config::from(missing_url);
+        assert_eq!(
+            runtime.base_url.as_deref(),
+            Some(DEFAULT_OPENROUTER_BASE_URL)
+        );
+        assert_eq!(runtime.resolved_base_url(), DEFAULT_OPENROUTER_BASE_URL);
+    }
+
+    #[test]
+    fn openrouter_blank_url_defaults_and_explicit_url_wins() {
+        let blank = Config::parse_from(["harness", "--openrouter", "--base-url", "  "]);
+        assert_eq!(blank.resolved_base_url(), DEFAULT_OPENROUTER_BASE_URL);
+        let runtime = harness_agent::config::Config::from(blank);
+        assert_eq!(
+            runtime.base_url.as_deref(),
+            Some(DEFAULT_OPENROUTER_BASE_URL)
+        );
+        assert_eq!(runtime.resolved_base_url(), DEFAULT_OPENROUTER_BASE_URL);
+
+        let explicit = Config::parse_from([
+            "harness",
+            "--openrouter",
+            "--base-url",
+            "http://127.0.0.1:9090/v1",
+        ]);
+        assert_eq!(explicit.resolved_base_url(), "http://127.0.0.1:9090/v1");
+        let runtime = harness_agent::config::Config::from(explicit);
+        assert_eq!(
+            runtime.base_url.as_deref(),
+            Some("http://127.0.0.1:9090/v1")
+        );
+    }
+
+    #[test]
+    fn openrouter_rejects_mlx_and_unknown_login_providers() {
+        assert!(Config::try_parse_from(["harness", "--openrouter", "--mlx"]).is_err());
+        assert!(Config::try_parse_from(["harness", "login"]).is_err());
+        assert!(Config::try_parse_from(["harness", "login", "unknown"]).is_err());
     }
 
     #[test]

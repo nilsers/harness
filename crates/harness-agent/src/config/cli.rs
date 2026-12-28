@@ -1,6 +1,7 @@
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o";
 pub const DEFAULT_MLX_BASE_URL: &str = "http://localhost:8000/v1";
+pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
 

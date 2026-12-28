@@ -1,7 +1,82 @@
-//! CLI subcommands (mcp, code) that print results to stdout/stderr.
+//! CLI subcommands that print results to stdout/stderr.
 
 use std::sync::Arc;
 use tokio::sync::mpsc;
+
+fn spawn_login_stdin_reader() -> std::io::Result<mpsc::UnboundedReceiver<String>> {
+    let (paste_tx, paste_rx) = mpsc::unbounded_channel();
+    let reader = std::thread::Builder::new()
+        .name("openrouter-stdin".to_string())
+        .spawn(move || {
+            use std::io::BufRead;
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if paste_tx.send(trimmed.to_string()).is_err() {
+                    break;
+                }
+            }
+        })?;
+    // A blocking read cannot be cancelled or joined after a browser callback.
+    // Detach it; the process exits normally and a later send fails closed.
+    drop(reader);
+    Ok(paste_rx)
+}
+
+pub async fn run_login_subcommand(login_args: &crate::parser::LoginArgs) -> i32 {
+    use crate::parser::LoginCommands;
+    use std::time::Duration;
+
+    match &login_args.command {
+        LoginCommands::Openrouter {
+            no_browser,
+            timeout,
+        } => {
+            let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<String>();
+            let progress_task = tokio::spawn(async move {
+                while let Some(message) = progress_rx.recv().await {
+                    println!("{message}");
+                }
+            });
+            let paste_rx = match spawn_login_stdin_reader() {
+                Ok(receiver) => receiver,
+                Err(err) => {
+                    eprintln!("Failed to read stdin for OpenRouter login: {err}");
+                    return 1;
+                }
+            };
+
+            let login_res = crate::openrouter::login(
+                *no_browser,
+                Duration::from_secs((*timeout).max(5)),
+                paste_rx,
+                Some(progress_tx),
+            )
+            .await;
+            let _ = progress_task.await;
+
+            match login_res {
+                Ok(path) => {
+                    println!(
+                        "Signed in to OpenRouter. Credentials saved to {}.",
+                        path.display()
+                    );
+                    0
+                }
+                Err(err) => {
+                    eprintln!("Failed to sign in to OpenRouter: {err:#}");
+                    1
+                }
+            }
+        }
+    }
+}
 
 pub async fn run_mcp_subcommand(
     mcp_args: &crate::parser::McpArgs,
