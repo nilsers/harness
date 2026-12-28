@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Add the engineering decision log to `harness-agent`: `DecisionLog` stores `DecisionEntry` records as append-only JSON lines, validates required fields and `MAX_DECISION_FIELD_BYTES`, tracks `Approval` (`pending`/`approved`) and terminal `Outcome` state, and renders the log as Markdown with pending-approval and rejection counts. Types are exported from `harness-agent`. (`decisions::tests` green, `./scripts/check.sh` passed.) [#__HASH__]
+- Add the engineering decision log to `harness-agent`: `DecisionLog` stores `DecisionEntry` records as append-only JSON lines, validates required fields and `MAX_DECISION_FIELD_BYTES`, tracks `Approval` (`pending`/`approved`) and terminal `Outcome` state, and renders the log as Markdown with pending-approval and rejection counts. Types are exported from `harness-agent`. (`decisions::tests` green, `./scripts/check.sh` passed.) [#bed9794]
 
 
 ### Removed
