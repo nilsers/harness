@@ -6,6 +6,10 @@ pub use harness_code::{browser, debug_log};
 pub mod components;
 pub mod config;
 pub use harness_code::crypto;
+mod decisions;
+pub use decisions::{
+    Alternative, Approval, DecisionEntry, DecisionLog, Outcome, MAX_DECISION_FIELD_BYTES,
+};
 pub mod domain_log;
 pub mod event_log;
 pub mod goal;

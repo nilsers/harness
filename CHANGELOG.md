@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Add the engineering decision log to `harness-agent`: `DecisionLog` stores `DecisionEntry` records as append-only JSON lines, validates required fields and `MAX_DECISION_FIELD_BYTES`, tracks `Approval` (`pending`/`approved`) and terminal `Outcome` state, and renders the log as Markdown with pending-approval and rejection counts. Types are exported from `harness-agent`. (`decisions::tests` green, `./scripts/check.sh` passed.) [#__HASH__]
+
+
 ### Removed
 
 - Delete the completed `plans/*.md` design documents (`10x-improvement`, `from-scratch-rebuild`, `migration-todo`, `omp-code-intelligence-adoption`, `pi-modulator-rules`); move `expectations-harness.json` to `crates/harness-agent/tests/fixtures/`, which tests include via `include_str!`. [#1b98525]
