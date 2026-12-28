@@ -21,10 +21,18 @@ use super::{run_goal_with_images, run_turn_with_images, Agent, AgentEvent, GoalI
 /// Cooperative cancellation signal checked across LLM streaming and tool execution.
 pub type ModelListResponse = anyhow::Result<(Vec<(String, ModelBudgets)>, ModelBudgets)>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterruptKind {
+    User,
+    System,
+}
+
 #[derive(Clone, Debug)]
 pub struct CancelToken {
     tx: Arc<watch::Sender<bool>>,
     rx: watch::Receiver<bool>,
+    awaiting: Arc<std::sync::atomic::AtomicBool>,
+    kind: Arc<std::sync::Mutex<Option<InterruptKind>>>,
 }
 
 impl Default for CancelToken {
@@ -39,11 +47,58 @@ impl CancelToken {
         Self {
             tx: Arc::new(tx),
             rx,
+            awaiting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            kind: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
     pub fn cancel(&self) {
+        self.cancel_as(InterruptKind::User);
+    }
+
+    pub fn cancel_as(&self, kind: InterruptKind) {
+        if let Ok(mut g) = self.kind.lock() {
+            *g = Some(kind);
+        }
         let _ = self.tx.send(true);
+    }
+
+    pub fn interrupt_kind(&self) -> Option<InterruptKind> {
+        self.kind.lock().map(|g| *g).unwrap_or(None)
+    }
+
+    pub fn is_user_interrupt(&self) -> bool {
+        self.interrupt_kind() == Some(InterruptKind::User)
+    }
+
+    pub fn was_awaiting(&self) -> bool {
+        self.awaiting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub async fn cancelled(&self) {
+        if *self.rx.borrow() {
+            return;
+        }
+        let mut rx = self.rx.clone();
+        self.awaiting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() {
+                return;
+            }
+        }
+    }
+
+    pub fn mark_awaiting(&self) {
+        self.awaiting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// One-shot trigger for per-call cancels: completes the gate and
+    /// reports whether tool code was currently awaiting it.
+    pub fn trigger(&self) -> bool {
+        self.cancel();
+        self.was_awaiting()
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -52,18 +107,6 @@ impl CancelToken {
 
     pub fn provider_receiver(&self) -> watch::Receiver<bool> {
         self.rx.clone()
-    }
-
-    pub async fn cancelled(&self) {
-        if *self.rx.borrow() {
-            return;
-        }
-        let mut rx = self.rx.clone();
-        while rx.changed().await.is_ok() {
-            if *rx.borrow() {
-                return;
-            }
-        }
     }
 }
 

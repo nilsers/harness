@@ -546,6 +546,8 @@ impl AgentHostHandler {
                             timed_out: false,
                             stdout: res.text.clone(),
                             stderr: String::new(),
+
+                            promoted_job_id: None,
                         },
                         summary: None,
                         images: Vec::new(),

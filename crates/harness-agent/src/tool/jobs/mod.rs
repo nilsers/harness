@@ -8,6 +8,8 @@ pub use job_log::{
     format_list, job_log_len, kill_job_in, poll_job_log, read_job_log_in, run_job_command,
     DEFAULT_JOB_TIMEOUT_SECS,
 };
+#[cfg(test)]
+pub(crate) use meta::load_meta_in;
 pub use meta::{
     jobs_dir, list_jobs_in, list_jobs_raw_in, refresh_job_meta, refresh_job_meta_settled_async,
     JobCommand, JobState, MAX_JOB_TIMEOUT_SECS,

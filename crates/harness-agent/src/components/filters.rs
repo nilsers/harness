@@ -101,6 +101,8 @@ fn fallback_raw(raw: &ToolOutput, max_output_bytes: usize) -> FilteredOutput {
         timed_out: raw.timed_out,
         stdout: truncate_output(&raw.stdout, max_output_bytes),
         stderr: truncate_output(&raw.stderr, max_output_bytes),
+
+        promoted_job_id: None,
     };
     FilteredOutput {
         llm_text: truncated.format_for_llm(),

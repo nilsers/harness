@@ -31,6 +31,68 @@ use super::tools::{execute_tool_call, notify_finished_jobs, push_tool_message};
 use super::{Agent, AgentEvent, ExecutionMode};
 
 const CHECKPOINT_EVERY_ROUNDS: usize = 5;
+pub const COOPERATIVE_GRACE_SECS: u64 = 5;
+pub const ENDS_TURN_TOOL_NAME: &str = "submit_final_answer";
+pub const STEP_INTERRUPTED_MSG: &str = "Step interrupted";
+pub const TOOL_INTERRUPTED_MSG: &str = "Tool execution interrupted";
+
+pub fn is_last_step(step: usize, limit: Option<NonZeroUsize>) -> bool {
+    limit.is_some_and(|l| step + 1 >= l.get())
+}
+
+pub async fn stop_in_flight<F, O>(
+    mut in_flight: futures_util::stream::FuturesUnordered<F>,
+    per_call: &[super::actor::CancelToken],
+    parent: &super::actor::CancelToken,
+    grace: std::time::Duration,
+) -> Vec<O>
+where
+    F: futures_util::Future<Output = O> + Send + Unpin,
+    // boxed batch futures in production
+{
+    use futures_util::StreamExt as _;
+    let mut early: Option<O> = None;
+    if let Ok(Some(v)) =
+        tokio::time::timeout(std::time::Duration::from_millis(1), in_flight.next()).await
+    {
+        early = Some(v);
+    }
+    let mut any_awaiting = false;
+    for c in per_call {
+        if c.trigger() {
+            any_awaiting = true;
+        }
+    }
+    if !any_awaiting {
+        drop(in_flight);
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(v) = early {
+        out.push(v);
+    }
+    let deadline = tokio::time::Instant::now() + grace;
+    loop {
+        if in_flight.is_empty() {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            drop(in_flight);
+            break;
+        }
+        match tokio::time::timeout(remaining, in_flight.next()).await {
+            Ok(Some(v)) => out.push(v),
+            Ok(None) => break,
+            Err(_) => {
+                drop(in_flight);
+                break;
+            }
+        }
+    }
+    let _ = parent;
+    out
+}
 const COMPACTION_COOLDOWN_FRACTION_DENOM: u64 = 10;
 const MIN_COMPACTION_COOLDOWN_TOKENS: u64 = 256;
 
@@ -40,10 +102,12 @@ pub(super) enum ApprovalOutcome {
     Aborted,
 }
 
+#[derive(Debug)]
 pub(super) enum TurnOutcome {
     Completed(TurnResult),
     DoomLoop(String),
     Aborted(String),
+    Interrupted,
 }
 
 #[derive(Debug, Clone)]
@@ -296,21 +360,45 @@ async fn run_turn_inner_with_expectations<C: Provider>(
         }
 
         let tools = agent.refresh_tool_definitions().await;
+        let last_step = is_last_step(turn_idx, max_turns);
+        if last_step {
+            let notice = Message::system(format!(
+                "This is your last step (step limit reached). You have one step left: do not call tools except the ends-turn tool '{}'. Finish with a plain-text reply or the ends-turn tool.",
+                ENDS_TURN_TOOL_NAME
+            ));
+            agent.record_message(&notice);
+            let _ = events.send(AgentEvent::AssistantMessage(
+                "Last step: tool calls are refused except the ends-turn tool.".to_string(),
+            ));
+        }
         let mut doom_loop_reason: Option<String> = None;
-        let tools_used_this_round = match run_tool_calls(
-            agent,
-            tool_calls,
-            &tools,
+        let mut ctx = ToolCallsCtx {
             events,
-            &mut loop_detector,
-            &mut doom_loop_reason,
-            &mut poll_log_lens,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(outcome) => return outcome,
+            loop_detector: &mut loop_detector,
+            doom_loop_reason: &mut doom_loop_reason,
+            poll_log_lens: &mut poll_log_lens,
         };
+        let ends_turn = tools
+            .iter()
+            .any(|t| t.function.name == ENDS_TURN_TOOL_NAME)
+            .then(|| ENDS_TURN_TOOL_NAME.to_string());
+        let tools_used_this_round =
+            match run_tool_calls_inner(agent, tool_calls, &tools, &mut ctx, ends_turn, last_step)
+                .await
+            {
+                Ok(v) => v,
+                Err(TurnOutcome::Interrupted) => {
+                    let _ = events.send(AgentEvent::Error(STEP_INTERRUPTED_MSG.to_string()));
+                    return TurnOutcome::Interrupted;
+                }
+                Err(outcome) => return outcome,
+            };
+        if last_step {
+            return TurnOutcome::Completed(TurnResult {
+                text: last_assistant_text.clone(),
+                used_tools: used_tools || tools_used_this_round,
+            });
+        }
 
         if let Some(reason) = doom_loop_reason {
             return TurnOutcome::DoomLoop(reason);
@@ -642,22 +730,43 @@ struct ResolvedCall {
     job_timeout: Option<u64>,
 }
 
-pub(super) async fn run_tool_calls<C: Provider>(
+pub(super) struct ToolCallsCtx<'a> {
+    pub events: &'a mpsc::UnboundedSender<AgentEvent>,
+    pub loop_detector: &'a mut LoopDetector,
+    pub doom_loop_reason: &'a mut Option<String>,
+    pub poll_log_lens: &'a mut std::collections::HashMap<u64, u64>,
+}
+
+pub(super) async fn run_tool_calls_inner<C: Provider>(
     agent: &mut Agent<C>,
     tool_calls: Vec<crate::llm::ToolCall>,
     tools: &[crate::llm::ToolDefinition],
-    events: &mpsc::UnboundedSender<AgentEvent>,
-    loop_detector: &mut LoopDetector,
-    doom_loop_reason: &mut Option<String>,
-    poll_log_lens: &mut std::collections::HashMap<u64, u64>,
+    ctx: &mut ToolCallsCtx<'_>,
+    ends_turn_tool: Option<String>,
+    last_step: bool,
 ) -> Result<bool, TurnOutcome> {
+    let ToolCallsCtx {
+        events,
+        loop_detector,
+        doom_loop_reason,
+        poll_log_lens,
+    } = ctx;
     let mut tools_used_this_round = false;
+    let mut batch_failed = false;
     let mut round_images: Vec<ImageAttachment> = Vec::new();
     let mut batch: Vec<ResolvedCall> = Vec::new();
     let mut calls = tool_calls.into_iter();
     let mut next_index = 0usize;
 
     while let Some(call) = calls.next() {
+        if last_step
+            && ends_turn_tool
+                .as_ref()
+                .is_some_and(|t| t != &call.function.name)
+        {
+            push_tool_message(agent, call.id, "Last step: tool calls are refused except the ends-turn tool. Finish with the ends-turn tool or a plain-text reply.");
+            continue;
+        }
         if agent.cancel.is_cancelled() {
             push_tool_message(agent, call.id, "Execution cancelled by user.");
             for rem in calls.by_ref() {
@@ -674,6 +783,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
         let index = next_index;
         next_index += 1;
         let mut sink = BatchSink {
+            batch_failed: &mut batch_failed,
             events,
             loop_detector,
             doom_loop_reason,
@@ -691,6 +801,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
         }
     }
     let mut sink = BatchSink {
+        batch_failed: &mut batch_failed,
         events,
         loop_detector,
         doom_loop_reason,
@@ -699,6 +810,15 @@ pub(super) async fn run_tool_calls<C: Provider>(
         round_images: &mut round_images,
     };
     flush_batch(agent, &mut batch, &mut sink).await?;
+    if batch_failed {
+        for rem in calls.by_ref() {
+            push_tool_message(
+                agent,
+                rem.id,
+                "Skipped: an earlier tool call in this step failed.",
+            );
+        }
+    }
     if !round_images.is_empty() {
         let msg = Message::user_with_images("Attached image(s) from tool result:", &round_images);
         agent.context_tokens = agent
@@ -713,6 +833,7 @@ pub(super) async fn run_tool_calls<C: Provider>(
 }
 
 struct BatchSink<'a> {
+    batch_failed: &'a mut bool,
     events: &'a mpsc::UnboundedSender<AgentEvent>,
     loop_detector: &'a mut LoopDetector,
     doom_loop_reason: &'a mut Option<String>,
@@ -738,11 +859,17 @@ fn abort_all<C: Provider>(
     call_id: String,
     remaining: &mut (dyn Iterator<Item = crate::llm::ToolCall> + Send),
 ) -> TurnOutcome {
-    push_tool_message(agent, call_id, "Execution cancelled by user.");
+    let interrupted = agent.cancel.is_user_interrupt();
+    let msg = TOOL_INTERRUPTED_MSG;
+    push_tool_message(agent, call_id, msg);
     for rem in remaining {
-        push_tool_message(agent, rem.id, "Execution cancelled by user.");
+        push_tool_message(agent, rem.id, msg);
     }
-    TurnOutcome::Aborted("Execution cancelled by user.".to_string())
+    if interrupted {
+        TurnOutcome::Aborted("Execution cancelled by user.".to_string())
+    } else {
+        TurnOutcome::Interrupted
+    }
 }
 
 /// Sequential pre-pass: route, hooks, Plan Mode, approval. Only calls
@@ -757,6 +884,7 @@ async fn plan_call<C: Provider>(
     remaining: &mut (dyn Iterator<Item = crate::llm::ToolCall> + Send),
 ) -> Result<CallPlan, TurnOutcome> {
     let BatchSink {
+        batch_failed: _,
         events,
         loop_detector,
         doom_loop_reason,
@@ -1212,6 +1340,7 @@ async fn execute_sequential<C: Provider>(
     remaining: &mut (dyn Iterator<Item = crate::llm::ToolCall> + Send),
 ) -> Result<(), TurnOutcome> {
     let BatchSink {
+        batch_failed,
         events,
         loop_detector,
         doom_loop_reason,
@@ -1284,6 +1413,7 @@ async fn execute_sequential<C: Provider>(
         }
         res = execute_tool_call(agent, route.clone(), &resolved.payload, resolved.timeout, &call_id, events) => res,
     };
+    **batch_failed = failed;
     agent.observe_tool_expectation(&route, &resolved.raw_arguments, failed);
     append_round_images(round_images, images);
     **tools_used_this_round = true;
@@ -1321,6 +1451,15 @@ async fn execute_sequential<C: Provider>(
         None => formatted,
     };
     push_tool_message(agent, call_id, msg);
+    if failed {
+        for rem in remaining {
+            push_tool_message(
+                agent,
+                rem.id,
+                "Skipped: an earlier tool call in this step failed.",
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1334,6 +1473,7 @@ async fn run_parallel_batch<C: Provider>(
     sink: &mut BatchSink<'_>,
 ) -> Result<(), TurnOutcome> {
     let BatchSink {
+        batch_failed,
         events,
         loop_detector,
         doom_loop_reason,
@@ -1343,6 +1483,7 @@ async fn run_parallel_batch<C: Provider>(
     } = sink;
     let ctx = agent.tool_exec_context();
     let cancel = agent.cancel.clone();
+    let mut per_call_cancels: Vec<super::actor::CancelToken> = Vec::new();
     let mut pending: std::collections::VecDeque<ResolvedCall> = batch.into_iter().collect();
     let mut in_flight: futures_util::stream::FuturesUnordered<BatchFuture> =
         futures_util::stream::FuturesUnordered::new();
@@ -1370,6 +1511,8 @@ async fn run_parallel_batch<C: Provider>(
             }
             let ctx = ctx.clone();
             let events = events.clone();
+            let per_call = super::actor::CancelToken::new();
+            per_call_cancels.push(per_call.clone());
             let index = call.index;
             in_flight.push(Box::pin(async move {
                 let result = match call.route.builtin_kind() {
@@ -1404,19 +1547,16 @@ async fn run_parallel_batch<C: Provider>(
         let (index, call, result) = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                // Stop spawning; in-flight futures are dropped when
-                // `in_flight` goes out of scope. Queued calls are
-                // reported as cancelled in order; completed results are
-                // discarded so no message is recorded twice.
-                drop(in_flight);
-                let mut aborted: Vec<ResolvedCall> = pending.into_iter().collect();
-                aborted.sort_by_key(|c| c.index);
-                for c in aborted {
-                    push_tool_message(agent, c.call_id, "Execution cancelled by user.");
+                let user = cancel.is_user_interrupt();
+                let _ = stop_in_flight(std::mem::replace(&mut in_flight, futures_util::stream::FuturesUnordered::new()), &per_call_cancels, &cancel, std::time::Duration::from_secs(COOPERATIVE_GRACE_SECS)).await;
+                for c in pending.into_iter() {
+                    push_tool_message(agent, c.call_id, TOOL_INTERRUPTED_MSG);
                 }
-                return Err(TurnOutcome::Aborted(
-                    "Execution cancelled by user.".to_string(),
-                ));
+                if user {
+                    return Err(TurnOutcome::Aborted("Execution cancelled by user.".to_string()));
+                } else {
+                    return Err(TurnOutcome::Interrupted);
+                }
             }
             joined = in_flight.next() => match joined {
                 Some(v) => v,
@@ -1433,6 +1573,9 @@ async fn run_parallel_batch<C: Provider>(
         results.into_values().collect();
     ordered.sort_by_key(|(c, _)| c.index);
     for (resolved, mut result) in ordered {
+        if result.failed {
+            **batch_failed = true;
+        }
         if doom_loop_reason.is_some() {
             push_tool_message(
                 agent,
@@ -1793,4 +1936,70 @@ pub async fn run_turn_with_images<C: Provider>(
     .await;
     agent.refresh_snapshot();
     let _ = events.send(AgentEvent::TurnFinished);
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+    use crate::agent::actor::{CancelToken, InterruptKind};
+    use std::time::Duration;
+
+    #[test]
+    fn last_step_only_on_final() {
+        let one = NonZeroUsize::new(1);
+        let two = NonZeroUsize::new(2);
+        assert!(is_last_step(0, one));
+        assert!(is_last_step(1, two));
+        assert!(!is_last_step(0, two));
+        assert!(!is_last_step(9, None));
+    }
+
+    #[tokio::test]
+    async fn cooperative_tool_settles_within_grace() {
+        let cancel = CancelToken::new();
+        let c2 = cancel.clone();
+        let set = futures_util::stream::FuturesUnordered::from_iter([Box::pin(async move {
+            c2.cancelled().await;
+            42u32
+        })]);
+        let out = stop_in_flight(
+            set,
+            std::slice::from_ref(&cancel),
+            &CancelToken::new(),
+            Duration::from_secs(COOPERATIVE_GRACE_SECS),
+        )
+        .await;
+        // trigger() marks awaiting via cancelled() having run; verify result arrived
+        assert_eq!(out, vec![42]);
+    }
+
+    #[tokio::test]
+    async fn non_cooperative_tool_is_interrupted_after_grace() {
+        let parent = CancelToken::new();
+        let set = futures_util::stream::FuturesUnordered::from_iter([Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            7u32
+        })]);
+        let started = std::time::Instant::now();
+        let out = stop_in_flight(
+            set,
+            &[CancelToken::new()],
+            &parent,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(out.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn user_and_system_interrupts_distinct() {
+        let u = CancelToken::new();
+        u.cancel_as(InterruptKind::User);
+        assert!(u.is_user_interrupt());
+        let s = CancelToken::new();
+        s.cancel_as(InterruptKind::System);
+        assert!(!s.is_user_interrupt());
+        assert_eq!(s.interrupt_kind(), Some(InterruptKind::System));
+    }
 }

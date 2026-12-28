@@ -175,6 +175,11 @@ pub async fn run_goal_with_images<C: Provider>(
                 let _ = events.send(AgentEvent::TurnFinished);
                 return GoalOutcome::Blocked(reason);
             }
+            TurnOutcome::Interrupted => {
+                agent.refresh_snapshot();
+                let _ = events.send(AgentEvent::TurnFinished);
+                return GoalOutcome::Blocked("Step interrupted".to_string());
+            }
             TurnOutcome::Completed(result) => match parse_goal_signal(&result.text) {
                 Some(GoalSignal::Complete(summary)) => {
                     if let Some(code) = verify_code {
@@ -190,6 +195,8 @@ pub async fn run_goal_with_images<C: Provider>(
                             chunk_tx: None,
                             jobs_dir: None,
                             kill_process_group_on_drop: true,
+                            promote_on_timeout: false,
+                            cancel: None,
                         };
                         let cancel = agent.cancel.clone();
                         let verify_res = tokio::select! {
@@ -214,6 +221,8 @@ pub async fn run_goal_with_images<C: Provider>(
                                 timed_out: false,
                                 stdout: String::new(),
                                 stderr: format!("Verification error: {err:#}"),
+
+                                promoted_job_id: None,
                             },
                         };
                         if verify_out.exit_code == Some(0) && !verify_out.timed_out {

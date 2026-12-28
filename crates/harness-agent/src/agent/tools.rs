@@ -40,6 +40,7 @@ pub(super) struct ToolExecResult {
 /// sequential on the agent.
 #[derive(Clone)]
 pub(super) struct ToolExecContext {
+    pub cancel: super::actor::CancelToken,
     pub mcp: Arc<McpManager>,
     pub workdir: PathBuf,
     pub budgets: ModelBudgets,
@@ -53,6 +54,7 @@ pub(super) struct ToolExecContext {
 impl<C: Provider> Agent<C> {
     pub(super) fn tool_exec_context(&self) -> ToolExecContext {
         ToolExecContext {
+            cancel: self.cancel.clone(),
             mcp: Arc::clone(&self.mcp),
             workdir: self.workdir.clone(),
             budgets: self.budgets,
@@ -122,6 +124,7 @@ pub(super) async fn execute_mcp_tool(
                     timed_out: false,
                     stdout: String::new(),
                     stderr: err_text.clone(),
+                    promoted_job_id: None,
                 },
                 summary: None,
                 images: Vec::new(),
@@ -231,6 +234,8 @@ pub(super) async fn execute_mcp_tool(
                     timed_out: false,
                     stdout: ui_stdout,
                     stderr: String::new(),
+
+                    promoted_job_id: None,
                 },
                 summary: None,
                 images: attached_images.clone(),
@@ -260,6 +265,7 @@ pub(super) async fn execute_mcp_tool(
                     timed_out: false,
                     stdout: String::new(),
                     stderr: err_text.clone(),
+                    promoted_job_id: None,
                 },
                 summary: None,
                 images: Vec::new(),
@@ -285,6 +291,7 @@ pub(super) async fn execute_mcp_tool(
                     timed_out: true,
                     stdout: String::new(),
                     stderr: err_text.clone(),
+                    promoted_job_id: None,
                 },
                 summary: None,
                 images: Vec::new(),
@@ -411,12 +418,16 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                             stdout: serde_json::to_string(&detail)
                                 .unwrap_or_else(|error| format!("Error: {error}")),
                             stderr: String::new(),
+
+                            promoted_job_id: None,
                         },
                         None => ToolOutput {
                             exit_code: Some(1),
                             timed_out: false,
                             stdout: String::new(),
                             stderr: format!("Error: MCP tool '{name}' was not found"),
+
+                            promoted_job_id: None,
                         },
                     }
                 }
@@ -431,6 +442,8 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                         stdout: serde_json::to_string(&hits)
                             .unwrap_or_else(|error| format!("Error: {error}")),
                         stderr: String::new(),
+
+                        promoted_job_id: None,
                     }
                 }
                 Ok(_) => ToolOutput {
@@ -438,12 +451,16 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                     timed_out: false,
                     stdout: String::new(),
                     stderr: "Error: provide exactly one of query or name".to_string(),
+
+                    promoted_job_id: None,
                 },
                 Err(error) => ToolOutput {
                     exit_code: Some(1),
                     timed_out: false,
                     stdout: String::new(),
                     stderr: format!("Error: invalid tool_search arguments: {error}"),
+
+                    promoted_job_id: None,
                 },
             };
             Ok(output)
@@ -458,7 +475,9 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                         max_output_bytes,
                     ),
                     stderr: String::new(),
-                },
+
+                promoted_job_id: None,
+},
                 None => ToolOutput {
                     exit_code: Some(1),
                     timed_out: false,
@@ -466,7 +485,9 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                     stderr: format!(
                         "Error: skill '{payload}' is unknown, disabled, or not advertised. Use an exact ID from the available-skills list."
                     ),
-                },
+
+                promoted_job_id: None,
+},
             };
             Ok(output)
         }
@@ -475,6 +496,8 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
             timed_out: false,
             stdout: String::new(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         }),
     };
     finish_tool_output(FinishOutputArgs {
@@ -524,7 +547,8 @@ async fn finish_tool_output(args: FinishOutputArgs<'_>) -> ToolExecResult {
     let max_output_bytes = ctx.budgets.max_output_bytes;
     match output {
         Ok(tool_output) => {
-            let failed = tool_output.timed_out || tool_output.exit_code != Some(0);
+            let failed = tool_output.promoted_job_id.is_none()
+                && (tool_output.timed_out || tool_output.exit_code != Some(0));
             let mut attached_images = Vec::new();
             let mut image_notes = Vec::new();
             if !python_image_paths.is_empty() {
@@ -563,7 +587,11 @@ async fn finish_tool_output(args: FinishOutputArgs<'_>) -> ToolExecResult {
             } else {
                 (tool_output.format_for_llm(), None)
             };
-            if tool_output.timed_out {
+            if let Some(job_id) = tool_output.promoted_job_id {
+                formatted = format!(
+                    "Foreground timeout after {timeout}s: command promoted to background job={job_id}. It is still running; inspect with: harness jobs log {job_id} | harness jobs wait {job_id} --timeout <secs>\n{formatted}"
+                );
+            } else if tool_output.timed_out {
                 formatted = inject_timeout_hint(formatted, kind, timeout);
             }
             if !image_notes.is_empty() {
@@ -613,6 +641,7 @@ async fn finish_tool_output(args: FinishOutputArgs<'_>) -> ToolExecResult {
                     timed_out: tool_output.timed_out,
                     stdout: truncate_output(&tool_output.stdout, max_output_bytes),
                     stderr: truncate_output(&tool_output.stderr, max_output_bytes),
+                    promoted_job_id: tool_output.promoted_job_id,
                 }
             } else {
                 tool_output
@@ -665,6 +694,7 @@ async fn finish_tool_output(args: FinishOutputArgs<'_>) -> ToolExecResult {
                     timed_out: false,
                     stdout: String::new(),
                     stderr: err_text.clone(),
+                    promoted_job_id: None,
                 },
                 summary: None,
                 images: Vec::new(),
@@ -782,6 +812,8 @@ pub(super) async fn execute_bash_tool(
         }
     })));
     let opts = BashExecOptions {
+        promote_on_timeout: true,
+        cancel: Some(ctx.cancel.clone()),
         timeout_secs: timeout,
         max_output_bytes: capture_limit,
         extra_path_dirs: ctx.components.extra_path_dirs().to_vec(),

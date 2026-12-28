@@ -186,8 +186,11 @@ impl JobRegistry {
         let mut owned = child;
         let meta_for_task = meta.clone();
         tokio::spawn(async move {
-            let outcome =
-                tokio::time::timeout(Duration::from_secs(timeout_secs), owned.wait()).await;
+            let outcome = if timeout_secs == u64::MAX {
+                Ok(owned.wait().await)
+            } else {
+                tokio::time::timeout(Duration::from_secs(timeout_secs), owned.wait()).await
+            };
             let state = match outcome {
                 Ok(Ok(status)) => JobState::Done {
                     exit_code: status.code(),
@@ -219,6 +222,33 @@ impl JobRegistry {
 
         self.jobs.push(meta);
         Ok(SpawnedJob { id, pid, log_path })
+    }
+
+    pub fn adopt_running(
+        &mut self,
+        pid: u32,
+        command: &str,
+        _workdir: &Path,
+        log_path: PathBuf,
+        timeout_secs: u64,
+    ) -> SpawnedJob {
+        let dir = self.dir.clone();
+        let _ = std::fs::create_dir_all(&dir);
+        let id = self.next_id();
+        let meta = JobMeta {
+            id,
+            pid,
+            state: JobState::Running { pid },
+            command: command.to_string(),
+            started_at: unix_now(),
+            finished_at: None,
+            timeout_secs,
+            log_path: log_path.display().to_string(),
+            timeout: false,
+        };
+        write_meta_atomic_in(&dir, &meta);
+        self.jobs.push(meta);
+        SpawnedJob { id, pid, log_path }
     }
 
     pub fn cleanup_all(&mut self) {

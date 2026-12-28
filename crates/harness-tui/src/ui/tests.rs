@@ -184,6 +184,8 @@ fn renders_idle_transcript_and_tool_output() {
             timed_out: false,
             stdout: "hi\n".to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: None,
@@ -459,6 +461,8 @@ fn uses_only_terminal_theme_colors() {
             timed_out: false,
             stdout: "hi\n".to_string(),
             stderr: "warn\n".to_string(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: None,
@@ -688,6 +692,8 @@ fn collapses_and_expands_long_tool_output_and_reasoning() {
             timed_out: false,
             stdout: long_stdout,
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: Some(1_500),
@@ -1357,6 +1363,8 @@ fn filtered_tool_result_renders_summary_collapsed_and_raw_when_expanded() {
                 "Compiling ring v0.17.14\ntest a ... ok\ntest result: ok. 104 passed; 0 failed\n"
                     .to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: Some(
             "[cargo-test] PASS: 104 passed, 0 failed, 0 ignored (1 suite(s))".to_string(),
@@ -1418,6 +1426,8 @@ fn read_tool_command_renders_compact_shaded_band_with_line_range() {
             timed_out: false,
             stdout: "fn main() {}\n// line 2\n".to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: Some(120),
@@ -1500,6 +1510,8 @@ fn leading_cd_prefix_is_stripped_in_tool_band_headline() {
             timed_out: false,
             stdout: "diff --git a/src/theme.rs b/src/theme.rs\n".to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: Some(15),
@@ -1747,6 +1759,8 @@ fn transcript_row_map_attributes_visible_rows_to_tool_items() {
             timed_out: false,
             stdout: "fn main() {}\n".to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: None,
@@ -2342,6 +2356,8 @@ fn renders_attachment_chip_bar_and_multimodal_transcript_badges() {
             timed_out: false,
             stdout: "(see attached image)".to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: None,

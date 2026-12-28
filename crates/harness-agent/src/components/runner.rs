@@ -138,6 +138,8 @@ async fn run_component_inner(
             chunk_tx: None,
             jobs_dir: None,
             kill_process_group_on_drop: true,
+            promote_on_timeout: false,
+            cancel: None,
         };
         let tool_out = execute_bash_with_options(&full_cmd, workdir, opts).await?;
 

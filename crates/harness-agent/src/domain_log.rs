@@ -249,6 +249,8 @@ impl SessionLog {
                                         timed_out: false,
                                         stdout: text.clone(),
                                         stderr: String::new(),
+
+                                        promoted_job_id: None,
                                     },
                                     summary: None,
                                     duration_ms: None,
@@ -264,6 +266,8 @@ impl SessionLog {
                                         timed_out: false,
                                         stdout: String::new(),
                                         stderr: text.clone(),
+
+                                        promoted_job_id: None,
                                     },
                                     summary: None,
                                     duration_ms: None,
@@ -279,6 +283,8 @@ impl SessionLog {
                                         timed_out: false,
                                         stdout: String::new(),
                                         stderr: "Execution cancelled by user.".to_string(),
+
+                                        promoted_job_id: None,
                                     },
                                     summary: None,
                                     duration_ms: None,
@@ -302,6 +308,8 @@ impl SessionLog {
                             timed_out: false,
                             stdout: text.clone(),
                             stderr: String::new(),
+
+                            promoted_job_id: None,
                         },
                         summary: None,
                         duration_ms: None,
@@ -326,6 +334,8 @@ impl SessionLog {
                                             timed_out: false,
                                             stdout: message.text_lossy().into_owned(),
                                             stderr: String::new(),
+
+                                            promoted_job_id: None,
                                         },
                                         summary: None,
                                         duration_ms: None,

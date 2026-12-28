@@ -2793,16 +2793,15 @@ async fn disabling_tasks_mid_turn_preserves_pending_tool_call_pairing() {
             arguments: serde_json::json!({ "action": "plan", "steps": ["A"] }).to_string(),
         },
     }];
-    let res = super::turn::run_tool_calls(
-        &mut agent,
-        pending_call,
-        &tools,
-        &tx,
-        &mut loop_detector,
-        &mut doom,
-        &mut polls,
-    )
-    .await;
+    let mut ctx = super::turn::ToolCallsCtx {
+        events: &tx,
+        loop_detector: &mut loop_detector,
+        doom_loop_reason: &mut doom,
+        poll_log_lens: &mut polls,
+    };
+    let res =
+        super::turn::run_tool_calls_inner(&mut agent, pending_call, &tools, &mut ctx, None, false)
+            .await;
     let _ = drain_events(&mut rx);
     assert!(res.is_ok());
 
@@ -4056,12 +4055,9 @@ async fn agent_timeout_returns_hint_and_allows_retry_with_higher_timeout() {
         .map(|m| m.text_lossy().into_owned())
         .unwrap_or_default();
     assert!(
-        first_tool_msg.starts_with("status: timed_out\n"),
-        "expected timed_out status: {first_tool_msg}"
-    );
-    assert!(
-        first_tool_msg.contains("after 1s") && first_tool_msg.contains("timeout_secs up to 900"),
-        "expected actionable timeout hint: {first_tool_msg}"
+        first_tool_msg.contains("promoted to background job=")
+            && first_tool_msg.contains("after 1s"),
+        "expected foreground timeout to promote to background: {first_tool_msg}"
     );
 
     let second_tool_msg = requests[2]
@@ -4153,9 +4149,105 @@ async fn agent_bash_inherits_component_timeout_when_omitted_and_respects_explici
         .map(|m| m.text_lossy().into_owned())
         .unwrap_or_default();
     assert!(
-        explicit_msg.starts_with("status: timed_out\n") && explicit_msg.contains("after 1s"),
+        explicit_msg.contains("promoted to background job=") && explicit_msg.contains("after 1s"),
         "expected explicit timeout_secs=1 to override component timeout: {explicit_msg}"
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn last_step_refuses_non_ends_turn_tools() {
+    let client = Arc::new(MockProvider::new(Vec::new()));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut loop_detector = super::loop_detector::LoopDetector::default();
+    let mut doom = None;
+    let mut polls = std::collections::HashMap::new();
+    let tools = agent.all_tool_definitions().await;
+    let calls = vec![ToolCall {
+        id: "last1".to_string(),
+        kind: "function".to_string(),
+        function: FunctionCall {
+            name: "bash".to_string(),
+            arguments: serde_json::json!({"command": "echo hi"}).to_string(),
+        },
+    }];
+    let mut ctx = super::turn::ToolCallsCtx {
+        events: &tx,
+        loop_detector: &mut loop_detector,
+        doom_loop_reason: &mut doom,
+        poll_log_lens: &mut polls,
+    };
+    let res = super::turn::run_tool_calls_inner(
+        &mut agent,
+        calls,
+        &tools,
+        &mut ctx,
+        Some(super::turn::ENDS_TURN_TOOL_NAME.to_string()),
+        true,
+    )
+    .await;
+    assert!(matches!(res, Ok(false)));
+    let _ = drain_events(&mut rx);
+    let reply = agent
+        .messages()
+        .into_iter()
+        .find(|m| m.role == MessageRole::Tool && m.tool_call_id.as_deref() == Some("last1"));
+    let Some(reply) = reply else {
+        panic!("missing last-step tool reply")
+    };
+    assert!(reply.text_lossy().contains("Last step"));
+}
+
+#[tokio::test]
+async fn first_tool_failure_stops_siblings() {
+    let client = Arc::new(MockProvider::new(Vec::new()));
+    let mut cfg = test_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut loop_detector = super::loop_detector::LoopDetector::default();
+    let mut doom = None;
+    let mut polls = std::collections::HashMap::new();
+    let tools = agent.all_tool_definitions().await;
+    let marker =
+        std::env::temp_dir().join(format!("harness_sibling_marker_{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let calls = vec![
+        ToolCall {
+            id: "fail1".into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: "bash".into(),
+                arguments: serde_json::json!({"command": "exit 1"}).to_string(),
+            },
+        },
+        ToolCall {
+            id: "sib1".into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: "bash".into(),
+                arguments: serde_json::json!({"command": format!("touch {}", marker.display())})
+                    .to_string(),
+            },
+        },
+    ];
+    let mut ctx = super::turn::ToolCallsCtx {
+        events: &tx,
+        loop_detector: &mut loop_detector,
+        doom_loop_reason: &mut doom,
+        poll_log_lens: &mut polls,
+    };
+    let res =
+        super::turn::run_tool_calls_inner(&mut agent, calls, &tools, &mut ctx, None, false).await;
+    assert!(res.is_ok());
+    let _ = drain_events(&mut rx);
+    assert!(!marker.exists(), "sibling must not run after first failure");
+    assert!(agent.messages().iter().any(|m| m.role == MessageRole::Tool
+        && m.tool_call_id.as_deref() == Some("sib1")
+        && m.text_lossy().contains("Skipped")));
+    let _ = std::fs::remove_file(&marker);
 }

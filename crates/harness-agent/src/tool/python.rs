@@ -391,6 +391,7 @@ impl PythonSession {
                         timed_out: false,
                         stdout,
                         stderr,
+                        promoted_job_id: None,
                     },
                     attached_images: parsed
                         .attached_images
@@ -416,6 +417,7 @@ impl PythonSession {
                         timed_out: true,
                         stdout: String::new(),
                         stderr: String::new(),
+                        promoted_job_id: None,
                     },
                     attached_images: Vec::new(),
                 })

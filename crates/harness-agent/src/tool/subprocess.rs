@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use crate::agent::actor::CancelToken;
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ pub struct BashExecOptions {
     pub chunk_tx: Option<mpsc::UnboundedSender<String>>,
     pub jobs_dir: Option<PathBuf>,
     pub kill_process_group_on_drop: bool,
+    pub promote_on_timeout: bool,
+    pub cancel: Option<CancelToken>,
 }
 
 struct RunRequest<'a> {
@@ -33,6 +36,8 @@ struct RunRequest<'a> {
     chunk_tx: Option<mpsc::UnboundedSender<String>>,
     jobs_dir: Option<&'a Path>,
     kill_process_group_on_drop: bool,
+    promote_on_timeout: bool,
+    cancel: Option<CancelToken>,
 }
 
 pub async fn execute_bash_with_options(
@@ -50,6 +55,8 @@ pub async fn execute_bash_with_options(
         chunk_tx: opts.chunk_tx,
         jobs_dir: opts.jobs_dir.as_deref(),
         kill_process_group_on_drop: opts.kill_process_group_on_drop,
+        promote_on_timeout: opts.promote_on_timeout,
+        cancel: opts.cancel.clone(),
     })
     .await
 }
@@ -72,6 +79,8 @@ pub async fn execute_bash(
         chunk_tx: None,
         jobs_dir: None,
         kill_process_group_on_drop: false,
+        promote_on_timeout: false,
+        cancel: None,
     })
     .await
 }
@@ -94,6 +103,8 @@ pub async fn execute_code(
         chunk_tx: None,
         jobs_dir: None,
         kill_process_group_on_drop: false,
+        promote_on_timeout: false,
+        cancel: None,
     })
     .await
 }
@@ -294,16 +305,24 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
         chunk_tx,
         jobs_dir,
         kill_process_group_on_drop,
+        promote_on_timeout,
+        cancel,
     } = req;
     let clamped_timeout = timeout_secs.clamp(1, MAX_TIMEOUT_SECS);
 
+    if let Some(cancel) = &cancel {
+        if cancel.is_cancelled() {
+            return Err(anyhow::Error::msg("Tool execution interrupted"));
+        }
+        cancel.mark_awaiting();
+    }
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(workdir)
         .env("HARNESS", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(!promote_on_timeout);
     static EXE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     let exe_dir = EXE_DIR
         .get_or_init(|| {
@@ -377,20 +396,68 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
         format!("{program}-stderr"),
     ))));
 
-    let wait_result =
-        tokio::time::timeout(Duration::from_secs(clamped_timeout), child.wait()).await;
-
+    enum WaitOutcome {
+        Done(std::io::Result<std::process::ExitStatus>),
+        Timeout,
+        Cancelled,
+    }
+    let wait_result: WaitOutcome = if let Some(cancel) = &cancel {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => WaitOutcome::Cancelled,
+            status = tokio::time::timeout(Duration::from_secs(clamped_timeout), child.wait()) => {
+                match status { Ok(r) => WaitOutcome::Done(r), Err(_) => WaitOutcome::Timeout }
+            }
+        }
+    } else {
+        match tokio::time::timeout(Duration::from_secs(clamped_timeout), child.wait()).await {
+            Ok(r) => WaitOutcome::Done(r),
+            Err(_) => WaitOutcome::Timeout,
+        }
+    };
+    let mut promoted_job_id: Option<u64> = None;
     let (exit_code, timed_out) = match wait_result {
-        Ok(status_res) => {
+        WaitOutcome::Done(status_res) => {
             if let Some(guard) = pg_guard.as_mut() {
                 guard.disarm();
             }
             let status = status_res.context("Failed waiting on child process")?;
             (status.code(), false)
         }
-        Err(_) => {
-            // Keep `pg_guard` armed until `kill_process_group` finishes so a
-            // mid-teardown cancellation still kills the entire process group.
+        WaitOutcome::Cancelled => {
+            if let Some(guard) = pg_guard.as_mut() {
+                guard.disarm();
+            }
+            return Err(anyhow::Error::msg("Tool execution interrupted"));
+        }
+        WaitOutcome::Timeout if promote_on_timeout && program == "bash" => {
+            if let Some(guard) = pg_guard.as_mut() {
+                guard.disarm();
+            }
+            if let Some(dir) = jobs_dir {
+                let pid = child.id().unwrap_or(0);
+                let log_path = dir.join(format!("promoted-{pid}.log"));
+                let mut registry = crate::tool::jobs::JobRegistry::with_dir(dir.to_path_buf());
+                let command = args.get(1).copied().unwrap_or_default().to_string();
+                let spawned = registry.adopt_running(pid, &command, workdir, log_path, u64::MAX);
+                promoted_job_id = Some(spawned.id);
+                std::mem::forget(registry);
+            }
+            stdout_task
+                .join_with_timeout(Duration::from_millis(250))
+                .await;
+            stderr_task
+                .join_with_timeout(Duration::from_millis(250))
+                .await;
+            return Ok(ToolOutput {
+                exit_code: None,
+                timed_out: true,
+                stdout: String::new(),
+                stderr: String::new(),
+                promoted_job_id,
+            });
+        }
+        WaitOutcome::Timeout => {
             kill_process_group(&mut child).await;
             if let Some(guard) = pg_guard.as_mut() {
                 guard.disarm();
@@ -413,5 +480,6 @@ async fn run_subprocess(req: RunRequest<'_>) -> Result<ToolOutput> {
         timed_out,
         stdout,
         stderr,
+        promoted_job_id,
     })
 }

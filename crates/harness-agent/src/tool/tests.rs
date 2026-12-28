@@ -41,7 +41,7 @@ async fn captures_stderr_and_nonzero_exit_code() {
         4096,
     )
     .await
-    .unwrap();
+    .expect("bash run");
     assert_eq!(output.exit_code, Some(42));
     assert!(!output.timed_out);
     assert_eq!(output.stderr.trim(), "err_msg");
@@ -126,7 +126,7 @@ async fn bounded_pipe_read_truncates_large_bash_output() {
         200,
     )
     .await
-    .unwrap();
+    .expect("bash run");
     assert_eq!(output.exit_code, Some(0));
     assert!(output.stdout.starts_with("HHHH"));
     assert!(output.stdout.contains("[truncated "));
@@ -186,6 +186,7 @@ fn format_for_llm_sanitizes_ansi_and_progress_bars() {
         timed_out: false,
         stdout: "step 1\rstep 2\n\x1b[32mok\x1b[0m\n".to_string(),
         stderr: "\x1b[33mwarn\x1b[0m\n".to_string(),
+        promoted_job_id: None,
     };
     let formatted = out.format_for_llm();
     assert!(formatted.contains("step 2\nok\n"));
@@ -484,4 +485,49 @@ async fn harness_api_uses_300s_default_and_900s_max_timeouts() {
         output.stdout,
         output.stderr
     );
+}
+
+#[tokio::test]
+async fn shell_foreground_timeout_promotes_to_background() {
+    let dir = std::env::temp_dir().join(format!("harness_promote_{}", std::process::id()));
+    if std::fs::create_dir_all(&dir).is_err() {
+        panic!("create test dir")
+    }
+    let jobs_dir = dir.join("jobs");
+    let out = super::execute_bash_with_options(
+        "sleep 30",
+        &dir,
+        super::BashExecOptions {
+            timeout_secs: 1,
+            max_output_bytes: 4096,
+            extra_path_dirs: vec![],
+            chunk_tx: None,
+            jobs_dir: Some(jobs_dir.clone()),
+            kill_process_group_on_drop: false,
+            promote_on_timeout: true,
+            cancel: None,
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("bash run"));
+    assert!(out.timed_out);
+    let Some(id) = out.promoted_job_id else {
+        panic!("promoted job id missing")
+    };
+    let meta = super::jobs::load_meta_in(&jobs_dir, id);
+    assert!(
+        matches!(meta, Some(ref m) if m.state.is_running()),
+        "promoted job still running: {meta:?}"
+    );
+    let Some(pid) = meta.as_ref().and_then(|m| match m.state {
+        super::jobs::JobState::Running { pid } => Some(pid),
+        _ => None,
+    }) else {
+        panic!("promoted pid missing")
+    };
+    assert!(super::jobs::meta::pid_alive(pid));
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    let _ = std::fs::remove_dir_all(&dir);
 }

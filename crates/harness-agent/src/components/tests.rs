@@ -34,6 +34,8 @@ fn summary_only_filter_pass_hides_output_and_fail_keeps_full_output() {
         timed_out: false,
         stdout: format!("{noisy}\nPASS npm test\n"),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let res = filter_summary_only(&pass, None);
     assert_eq!(res.llm_text, "exit_code: 0\nPASS\n");
@@ -46,6 +48,8 @@ fn summary_only_filter_pass_hides_output_and_fail_keeps_full_output() {
         timed_out: false,
         stdout: noisy,
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let res = filter_summary_only(&fail, None);
     assert!(res.llm_text.contains("exit_code: 1"));
@@ -92,6 +96,8 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 "
         .to_string(),
         stderr: "   Compiling harness v0.1.0\n    Finished `test` profile\n".to_string(),
+
+        promoted_job_id: None,
     };
 
     let filtered = filter_cargo_test("cargo test", &raw);
@@ -130,6 +136,8 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 "
         .to_string(),
         stderr: "   Compiling harness v0.1.0\n".to_string(),
+
+        promoted_job_id: None,
     };
 
     let filtered = filter_cargo_test("cargo test", &raw);
@@ -156,6 +164,8 @@ fn cargo_test_filter_zero_suite_pass_includes_stdout_and_log_path() {
         timed_out: false,
         stdout: "warning: build failed, waiting for other jobs to finish...\n".to_string(),
         stderr: "   Compiling harness v0.1.0\n    Finished `dev` profile\n".to_string(),
+
+        promoted_job_id: None,
     };
 
     let filtered = filter_cargo_test("cargo test --lib", &raw);
@@ -176,7 +186,9 @@ fn cargo_test_filter_failure_without_failure_blocks_keeps_full_output() {
         timed_out: false,
         stdout: "running 1 test\nthread 'a' panicked at src/lib.rs:1:1:\nboom\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n".to_string(),
         stderr: String::new(),
-    };
+
+    promoted_job_id: None,
+};
 
     let filtered = filter_cargo_test("cargo test --lib a", &raw);
     assert!(filtered.llm_text.contains("[cargo-test] FAIL"));
@@ -203,6 +215,8 @@ error[E0425]: cannot find value `missing` in this scope
 error: could not compile `harness` (bin \"harness\") due to 1 previous error
 "
         .to_string(),
+
+        promoted_job_id: None,
     };
 
     let filtered = filter_cargo_test("cargo test", &raw);
@@ -221,6 +235,8 @@ fn clean_pass_filters_include_raw_log_path_when_summary_is_sparse() {
         timed_out: false,
         stdout: String::new(),
         stderr: "   Compiling harness v0.1.0\n    Finished `dev` profile\n".to_string(),
+
+        promoted_job_id: None,
     };
     let filtered = filter_rustc_diagnostics("cargo clippy", &rustc);
     assert!(filtered.llm_text.contains("[rustc] PASS: clean"));
@@ -234,6 +250,8 @@ fn clean_pass_filters_include_raw_log_path_when_summary_is_sparse() {
         timed_out: false,
         stdout: "no tests ran in 0.01s\n".to_string(),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let filtered = filter_pytest("pytest", &pytest);
     assert!(filtered.llm_text.contains("[pytest] PASS"));
@@ -247,6 +265,8 @@ fn clean_pass_filters_include_raw_log_path_when_summary_is_sparse() {
         timed_out: false,
         stdout: "?   pkg [no test files]\n".to_string(),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let filtered = filter_go_test("go test ./...", &go);
     assert!(filtered.llm_text.contains("[go-test] PASS"));
@@ -263,6 +283,8 @@ fn rustc_diagnostics_filter_clean_pass_and_fail() {
         timed_out: false,
         stdout: String::new(),
         stderr: "    Checking harness v0.1.0\n    Finished `dev` profile\n".to_string(),
+
+        promoted_job_id: None,
     };
     let res = filter_rustc_diagnostics("cargo clippy", &pass);
     assert!(res.llm_text.contains("[rustc] PASS: clean (0 warnings)"));
@@ -272,6 +294,8 @@ fn rustc_diagnostics_filter_clean_pass_and_fail() {
         timed_out: false,
         stdout: String::new(),
         stderr: "    Checking harness v0.1.0\nerror: unused variable `x`\n".to_string(),
+
+        promoted_job_id: None,
     };
     let res_fail = filter_rustc_diagnostics("cargo clippy", &fail);
     assert!(res_fail.llm_text.contains("error: unused variable `x`"));
@@ -289,6 +313,8 @@ fn pytest_filter_pass_and_fail() {
         stdout: "tests/test_a.py ....\n================ 4 passed in 0.10s ================\n"
             .to_string(),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let res = filter_pytest("pytest", &pass);
     assert!(res.llm_text.contains("[pytest] PASS: 4 passed in 0.10s"));
@@ -308,6 +334,8 @@ E       assert 1 == 2
 "
         .to_string(),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let res_fail = filter_pytest("pytest", &fail);
     assert!(res_fail
@@ -326,6 +354,8 @@ fn go_test_filter_pass_and_fail() {
         timed_out: false,
         stdout: "ok  \texample.com/pkg/a\t0.01s\nok  \texample.com/pkg/b\t0.02s\n".to_string(),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let res = filter_go_test("go test ./...", &pass);
     assert!(res
@@ -345,6 +375,8 @@ FAIL\texample.com/pkg/a\t0.01s
 "
         .to_string(),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let res_fail = filter_go_test("go test ./...", &fail);
     assert!(res_fail.llm_text.contains("--- FAIL: TestBad"));
@@ -525,6 +557,8 @@ fn rustc_diagnostics_filter_preserves_warnings_on_pass_and_handles_ansi() {
             "\x1b[1;32m    Finished\x1b[0m `dev` profile\n",
         )
         .to_string(),
+
+        promoted_job_id: None,
     };
     let res = filter_rustc_diagnostics("cargo check", &pass_with_warnings);
     assert!(res.llm_text.contains("[rustc] PASS: 1 warning(s)"));
@@ -547,6 +581,8 @@ fn rustc_diagnostics_filter_preserves_warnings_on_pass_and_handles_ansi() {
             "\x1b[1;31merror[E0425]\x1b[0m: cannot find value `x`\n",
         )
         .to_string(),
+
+        promoted_job_id: None,
     };
     let res_fail = filter_rustc_diagnostics("cargo clippy", &fail_ansi);
     assert!(res_fail
@@ -603,6 +639,8 @@ async fn script_filter_supports_json_plain_text_and_fallback() {
         timed_out: false,
         stdout: "verbose output".to_string(),
         stderr: String::new(),
+
+        promoted_job_id: None,
     };
     let out = apply_filter(
         &FilterSpec::Script {

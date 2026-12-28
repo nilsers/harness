@@ -325,6 +325,8 @@ pub(super) async fn dispatch_user_shell(
                 chunk_tx: None,
                 jobs_dir: Some(jobs_dir),
                 kill_process_group_on_drop: true,
+                promote_on_timeout: false,
+                cancel: None,
             },
         )
         .await;
@@ -339,6 +341,7 @@ pub(super) async fn dispatch_user_shell(
                     timed_out: false,
                     stdout: String::new(),
                     stderr: format!("{err:#}"),
+                    promoted_job_id: None,
                 },
                 false,
             ),

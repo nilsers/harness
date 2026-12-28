@@ -47,6 +47,50 @@ pub const TASKS_TOOL_NAME: &str = "tasks";
 pub const TOOL_SEARCH_TOOL_NAME: &str = "tool_search";
 pub use crate::config::DEFAULT_TIMEOUT_SECS;
 pub use harness_code::process::MAX_TIMEOUT_SECS;
+pub const SHELL_FOREGROUND_DEFAULT_SECS: u64 = 120;
+pub const SHELL_FOREGROUND_CAP_SECS: u64 = 600;
+pub const WEB_FETCH_DEFAULT_SECS: u64 = 30;
+pub const WEB_FETCH_CAP_SECS: u64 = 120;
+pub fn resolve_shell_foreground_timeout(requested: Option<u64>) -> u64 {
+    match requested {
+        None | Some(0) => SHELL_FOREGROUND_DEFAULT_SECS,
+        Some(v) => v.min(SHELL_FOREGROUND_CAP_SECS),
+    }
+}
+pub fn resolve_background_job_timeout(requested: Option<u64>) -> Option<u64> {
+    match requested {
+        None | Some(0) => None,
+        Some(v) => Some(v),
+    }
+}
+pub fn resolve_web_fetch_timeout(requested: Option<u64>) -> Result<u64, &'static str> {
+    match requested {
+        None => Ok(WEB_FETCH_DEFAULT_SECS),
+        Some(0) => Err("timeout must be > 0"),
+        Some(v) => Ok(v.min(WEB_FETCH_CAP_SECS)),
+    }
+}
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+    #[test]
+    fn shell_default_cap_zero() {
+        assert_eq!(resolve_shell_foreground_timeout(None), 120);
+        assert_eq!(resolve_shell_foreground_timeout(Some(0)), 120);
+        assert_eq!(resolve_shell_foreground_timeout(Some(10_000)), 600);
+    }
+    #[test]
+    fn bg_zero_no_deadline() {
+        assert_eq!(resolve_background_job_timeout(Some(0)), None);
+        assert_eq!(resolve_background_job_timeout(Some(45)), Some(45));
+    }
+    #[test]
+    fn web_default_cap_zero_rejected() {
+        assert_eq!(resolve_web_fetch_timeout(None), Ok(30));
+        assert_eq!(resolve_web_fetch_timeout(Some(999)), Ok(120));
+        assert!(resolve_web_fetch_timeout(Some(0)).is_err());
+    }
+}
 pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 pub const DEFAULT_INLINE_TOOL_OUTPUT_BYTES: usize = 4_096;
 
@@ -280,6 +324,8 @@ pub struct ToolOutput {
     pub timed_out: bool,
     pub stdout: String,
     pub stderr: String,
+    #[serde(default)]
+    pub promoted_job_id: Option<u64>,
 }
 
 impl ToolOutput {

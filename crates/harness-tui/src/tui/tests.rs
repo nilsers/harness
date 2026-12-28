@@ -46,6 +46,8 @@ fn extracts_last_assistant_tool_and_full_transcript() {
             timed_out: false,
             stdout: "4\n".to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: None,
@@ -140,6 +142,8 @@ fn manual_scroll_is_preserved_across_agent_events() {
                 timed_out: false,
                 stdout: "hi\n".to_string(),
                 stderr: String::new(),
+
+                promoted_job_id: None,
             },
             summary: None,
             images: Vec::new(),
@@ -651,6 +655,8 @@ fn resolves_and_copies_path_for_tool_result_cell() {
             timed_out: false,
             stdout: "fn main() {}\n".to_string(),
             stderr: String::new(),
+
+            promoted_job_id: None,
         },
         summary: None,
         duration_ms: None,
@@ -2178,6 +2184,8 @@ async fn cancelling_background_shell_drains_queued_prompt_and_ignores_stale_done
                 timed_out: false,
                 stdout: String::new(),
                 stderr: String::new(),
+
+                promoted_job_id: None,
             },
             success: true,
             duration_ms: 10,

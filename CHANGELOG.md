@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Implement opencode-style step limits, per-call cancellation, and shell timeout promotion: per-agent step limit via existing `max_turns`, last-step notice with refusal of non-ends-turn tool calls, per-tool-call `cancel` with 5s cooperative grace before forced interrupt, first-failure stops siblings, user vs system/handoff interrupts distinguished, foreground shell timeout (default 120s, cap 600s) promotes to a background job instead of killing, `background: true` timeouts keep killing, `timeout: 0` falls back to the default for foreground and means no deadline for background, and web-fetch timeout validation (default 30s, cap 120s, reject 0). Verified by `./scripts/check.sh` (all checks passed). [#uncommitted]
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

@@ -105,6 +105,8 @@ impl Tool for BashTool {
                 chunk_tx: None,
                 jobs_dir: None,
                 kill_process_group_on_drop: true,
+                promote_on_timeout: false,
+                cancel: None,
             },
         )
         .await
