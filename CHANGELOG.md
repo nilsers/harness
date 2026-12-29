@@ -4,7 +4,7 @@
 
 ### Added
 
-- Wire the engineering decision log into the agent: `h.decisions.append(...)` / `h.decisions.list()` / `h.decisions.markdown()` over host IPC, per-session append-only JSONL storage in `~/.harness/decisions/<session-id>.jsonl` via `DecisionStore`, `--no-decisions` / `HARNESS_NO_DECISIONS` opt-out, a `# Decision Log` system-prompt section plus goal/plan-mode addenda, decision-context injection on compaction, and a one-per-turn end-of-turn nudge when a mutating turn recorded no decision. `DecisionEntry` gains `assumptions`, `risks`, and `reversible`, and duplicate entry ids are rejected. Verified by `cargo test -p harness-agent -- decisions` (15 passed), the mock-server eval suite (`decision_log` case, 8/8 passed), and `./scripts/check.sh`.
+- Wire the engineering decision log into the agent: `h.decisions.append(...)` / `h.decisions.list()` / `h.decisions.markdown()` over host IPC, per-session append-only JSONL storage in `~/.harness/decisions/<session-id>.jsonl` via `DecisionStore`, `--no-decisions` / `HARNESS_NO_DECISIONS` opt-out, a `# Decision Log` system-prompt section plus goal/plan-mode addenda, decision-context injection on compaction, and a one-per-turn end-of-turn nudge when a mutating turn recorded no decision. `DecisionEntry` gains `assumptions`, `risks`, and `reversible`, and duplicate entry ids are rejected. Verified by `cargo test -p harness-agent -- decisions` (15 passed), the mock-server eval suite (`decision_log` case, 8/8 passed), and `./scripts/check.sh`. [#ae8c63c]
 
 ## [3.10.0] – 2026-12-29
 
