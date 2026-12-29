@@ -415,10 +415,12 @@ async fn main() -> Result<()> {
         }
     };
     let tasks_enabled = !config.no_tasks && saved_prefs.tasks_enabled.unwrap_or(true);
+    let decisions_enabled = !config.no_decisions;
     let mut agent = Agent::new(client, &config, mode)
         .with_mcp_manager(Arc::clone(&mcp_manager))
         .await;
     agent.set_tasks_enabled(tasks_enabled);
+    agent.set_decisions_enabled(decisions_enabled);
     if !saved_prefs.context_windows_by_model.is_empty() {
         agent.seed_context_window_prefs(saved_prefs.context_windows_by_model.clone());
     }

@@ -4,7 +4,7 @@ use std::fs;
 use tokio::sync::mpsc;
 
 use crate::debug_log;
-use crate::goal::build_post_compaction_prompt_with_tasks;
+use crate::goal::build_post_compaction_prompt_with_tasks_and_decisions;
 use crate::image::{estimate_image_tokens, parse_attachment_uri_with_dims, ImageAttachment};
 use crate::llm::{ContentPart, ImageDetail, Message, MessageContent, MessageRole, ToolDefinition};
 use crate::model_limits::{
@@ -849,6 +849,11 @@ impl<C: Provider> Agent<C> {
             self.tasks
                 .format_for_context(task_context_budget_bytes(self.budgets.context_window))
         });
+        let decision_ctx =
+            (self.decisions_enabled && !self.decisions.entries().is_empty()).then(|| {
+                self.decisions
+                    .format_for_context(task_context_budget_bytes(self.budgets.context_window))
+            });
 
         if let Some(summary) = summary {
             self.last_summary = Some(summary.clone());
@@ -857,17 +862,21 @@ impl<C: Provider> Agent<C> {
                 Some(ctx) if !ctx.trim().is_empty() => format!("\n\n{ctx}"),
                 _ => String::new(),
             };
+            let decision_suffix = match decision_ctx.as_deref() {
+                Some(ctx) if !ctx.trim().is_empty() => format!("\n\n{ctx}"),
+                _ => String::new(),
+            };
             let mut head = match mode {
                 CompactionMode::BetweenTurns => vec![
                     Message::system(self.system_prompt.clone()),
                     Message::user(format!(
-                        "Conversation summary so far:\n{summary}{task_suffix}"
+                        "Conversation summary so far:\n{summary}{task_suffix}{decision_suffix}"
                     )),
                 ],
                 CompactionMode::MidTurnInteractive { user_input } => vec![
                     Message::system(self.system_prompt.clone()),
                     Message::user(format!(
-                        "{}{task_suffix}",
+                        "{}{task_suffix}{decision_suffix}",
                         build_mid_turn_resume_prompt(user_input, &summary)
                     )),
                 ],
@@ -879,12 +888,14 @@ impl<C: Provider> Agent<C> {
                     verify_code,
                 } => vec![
                     Message::system(self.system_prompt.clone()),
-                    Message::user(build_post_compaction_prompt_with_tasks(
+                    Message::user(build_post_compaction_prompt_with_tasks_and_decisions(
                         objective,
                         &summary,
                         verify_code,
                         self.tasks_enabled,
                         task_ctx.as_deref(),
+                        self.decisions_enabled,
+                        decision_ctx.as_deref(),
                     )),
                 ],
             };

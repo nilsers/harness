@@ -12,6 +12,7 @@ use crate::code::targets::{
 };
 use crate::code::CodeWorkspace;
 use crate::debug_log;
+use crate::decisions::{DecisionEntry, DecisionLog, DecisionStore};
 use crate::hooks::{HookEvent, HookRegistry};
 use crate::mcp::types::ElicitExchange;
 use crate::mcp::McpManager;
@@ -43,6 +44,14 @@ pub(super) struct HostTaskSync {
     pub(super) context_tokens: u64,
 }
 
+#[derive(Default)]
+pub(super) struct HostDecisionSync {
+    pub(super) decisions: DecisionLog,
+    pub(super) decisions_enabled: bool,
+    pub(super) decision_store: Option<DecisionStore>,
+    pub(super) decision_session_id: Option<String>,
+}
+
 pub(super) struct AgentHostHandler {
     workdir: PathBuf,
     code: Arc<CodeWorkspace>,
@@ -54,6 +63,7 @@ pub(super) struct AgentHostHandler {
     default_timeout: u64,
     max_output_bytes: usize,
     tasks_state: Arc<Mutex<HostTaskSync>>,
+    decisions_state: Arc<Mutex<HostDecisionSync>>,
     active_turn: Arc<RwLock<Option<HostActiveTurn>>>,
 }
 
@@ -67,6 +77,7 @@ pub(super) struct HostHandlerInit {
     pub(super) default_timeout: u64,
     pub(super) max_output_bytes: usize,
     pub(super) tasks_state: Arc<Mutex<HostTaskSync>>,
+    pub(super) decisions_state: Arc<Mutex<HostDecisionSync>>,
     pub(super) active_turn: Arc<RwLock<Option<HostActiveTurn>>>,
 }
 
@@ -84,6 +95,7 @@ impl AgentHostHandler {
             default_timeout: init.default_timeout,
             max_output_bytes: init.max_output_bytes,
             tasks_state: init.tasks_state,
+            decisions_state: init.decisions_state,
             active_turn: init.active_turn,
         }
     }
@@ -675,6 +687,96 @@ impl AgentHostHandler {
     }
 }
 
+#[derive(Deserialize, Default)]
+struct DecisionAppendArgs {
+    id: Option<String>,
+    context: Option<String>,
+    decision: Option<String>,
+    rationale: Option<String>,
+    alternatives: Option<Vec<serde_json::Value>>,
+    supersedes: Option<String>,
+    related: Option<Vec<String>>,
+    assumptions: Option<String>,
+    risks: Option<String>,
+    reversible: Option<bool>,
+    approval: Option<String>,
+    outcome: Option<String>,
+}
+
+impl AgentHostHandler {
+    async fn handle_decisions(&self, action: &str, params: Value) -> Result<Value> {
+        let mut guard = self.decisions_state.lock().await;
+        if !guard.decisions_enabled {
+            bail!("decision log is disabled");
+        }
+        match action {
+            "append" => {
+                let args: DecisionAppendArgs =
+                    serde_json::from_value(params).context("invalid decisions.append args")?;
+                let context = args.context.as_deref().unwrap_or("");
+                let decision = args.decision.as_deref().unwrap_or("");
+                if context.trim().is_empty() || decision.trim().is_empty() {
+                    bail!("decisions.append requires non-empty `context` and `decision`");
+                }
+                let id = args
+                    .id
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or_else(|| format!("D-{}", guard.decisions.entries().len() + 1));
+                let mut entry = DecisionEntry::new(&id, context, decision)?;
+                entry.rationale = args.rationale;
+                if let Some(alts) = args.alternatives {
+                    entry.alternatives = alts
+                        .iter()
+                        .map(|value| {
+                            serde_json::from_value::<crate::decisions::Alternative>(value.clone())
+                                .map_err(|err| anyhow!("invalid alternative: {err}"))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                }
+                entry.supersedes = args.supersedes;
+                entry.related = args.related.unwrap_or_default();
+                entry.assumptions = args.assumptions;
+                entry.risks = args.risks;
+                entry.reversible = args.reversible;
+                if let Some(approval) = args.approval {
+                    entry.approval = match approval.as_str() {
+                        "pending" => crate::decisions::Approval::Pending,
+                        "approved" => crate::decisions::Approval::Approved,
+                        other => bail!("invalid approval `{other}`"),
+                    };
+                }
+                if let Some(outcome) = args.outcome {
+                    entry.outcome = Some(match outcome.as_str() {
+                        "accepted" => crate::decisions::Outcome::Accepted,
+                        "rejected" => crate::decisions::Outcome::Rejected,
+                        other => bail!("invalid outcome `{other}`"),
+                    });
+                }
+                if let (Some(store), Some(session_id)) =
+                    (&guard.decision_store, &guard.decision_session_id)
+                {
+                    let mut log = store.load(session_id)?;
+                    log.append(&entry)?;
+                    guard.decisions = log;
+                } else {
+                    guard.decisions.append(&entry)?;
+                }
+                Ok(json!({
+                    "text": format!("Recorded decision `{}`.", entry.id),
+                    "id": entry.id,
+                    "entries": guard.decisions.entries().len(),
+                }))
+            }
+            "list" => Ok(json!({
+                "text": guard.decisions.to_markdown(),
+                "entries": serde_json::to_value(guard.decisions.entries())?,
+            })),
+            "markdown" => Ok(json!({ "text": guard.decisions.to_markdown() })),
+            other => bail!("unknown decisions IPC method: decisions.{other}"),
+        }
+    }
+}
+
 #[async_trait]
 impl HostIpcHandler for AgentHostHandler {
     async fn handle(&self, method: &str, params: Value) -> Result<Value> {
@@ -686,6 +788,7 @@ impl HostIpcHandler for AgentHostHandler {
             "mcp" => self.handle_mcp(action, params).await,
             "skills" => self.handle_skills(action, params).await,
             "tasks" => self.handle_tasks(action, params).await,
+            "decisions" => self.handle_decisions(action, params).await,
             _ => bail!("unknown IPC namespace '{ns}'"),
         }
     }

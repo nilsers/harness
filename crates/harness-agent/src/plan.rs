@@ -16,14 +16,25 @@ pub const PLAN_MODE_SYSTEM_ADDENDUM: &str =
      - Ask clarifying questions when requirements are ambiguous.";
 
 pub fn plan_mode_system_addendum(tasks_enabled: bool) -> String {
+    plan_mode_system_addendum_with_decisions(tasks_enabled, false)
+}
+
+pub fn plan_mode_system_addendum_with_decisions(
+    tasks_enabled: bool,
+    decisions_enabled: bool,
+) -> String {
+    let mut text = PLAN_MODE_SYSTEM_ADDENDUM.to_string();
     if tasks_enabled {
-        format!(
-            "{PLAN_MODE_SYSTEM_ADDENDUM}\n\
-             - You may use the `tasks` tool (`plan`, `add`, `start`, `done`, `skip`, `fail`, `list`, `clear`) to maintain your step checklist while planning."
-        )
-    } else {
-        PLAN_MODE_SYSTEM_ADDENDUM.to_string()
+        text.push_str(
+            "\n- You may use the `tasks` tool (`plan`, `add`, `start`, `done`, `skip`, `fail`, `list`, `clear`) to maintain your step checklist while planning.",
+        );
     }
+    if decisions_enabled {
+        text.push_str(
+            "\n- Record material decisions you make while planning with `h.decisions.append(...)` (via `execute_code`) and consult `h.decisions.list()` first.",
+        );
+    }
+    text
 }
 
 pub fn build_execute_plan_prompt(extra_notes: Option<&str>) -> String {

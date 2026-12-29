@@ -186,6 +186,10 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
         app.context_tokens = agent.context_tokens();
     }
     agent.bind_task_session(app.session.id.clone(), TaskStore::global().ok());
+    agent.bind_decision_session(
+        app.session.id.clone(),
+        harness_agent::decisions::DecisionStore::global().ok(),
+    );
     app.tasks = agent.tasks().clone();
     if let Some(log_path) = debug_log::log_path() {
         app.debug_mode = true;

@@ -60,6 +60,10 @@ pub async fn run_headless_goal<C: Provider + 'static>(
     let mut active_session =
         initial_session.unwrap_or_else(|| Session::new(model, agent.workdir().clone()));
     agent.bind_task_session(active_session.id.clone(), TaskStore::global().ok());
+    agent.bind_decision_session(
+        active_session.id.clone(),
+        harness_agent::decisions::DecisionStore::global().ok(),
+    );
     let actor = AgentHandle::spawn(agent, tx);
     let (cancel, mut goal_rx) = actor.submit_goal(
         objective.to_string(),

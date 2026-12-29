@@ -372,6 +372,13 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 sync.compact_tokens = agent.budgets.compact_tokens;
                 sync.context_tokens = agent.context_tokens;
             }
+            {
+                let mut decisions = agent.host_decisions_sync.lock().await;
+                decisions.decisions = agent.decisions.clone();
+                decisions.decisions_enabled = agent.decisions_enabled;
+                decisions.decision_store = agent.decision_store.clone();
+                decisions.decision_session_id = agent.decision_session_id.clone();
+            }
             let exec_cancel = super::actor::CancelToken::new();
             let turn_cancel = agent.cancel.clone();
             let exec_cancel_fwd = exec_cancel.clone();
@@ -403,6 +410,10 @@ pub(super) async fn execute_builtin_tool_call<C: Provider>(
                 let sync = agent.host_tasks_sync.lock().await;
                 agent.tasks = sync.tasks.clone();
                 agent.task_file_stamp = sync.task_file_stamp.clone();
+            }
+            {
+                let sync = agent.host_decisions_sync.lock().await;
+                agent.decisions = sync.decisions.clone();
             }
             res
         }

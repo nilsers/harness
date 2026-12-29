@@ -18,8 +18,9 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, watch};
 
 use crate::components::ComponentRegistry;
-use crate::config::prompt::append_tasks_section;
+use crate::config::prompt::{append_decisions_section, append_tasks_section};
 use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
+use crate::decisions::{DecisionLog, DecisionStore};
 use crate::domain_log::SessionLog;
 use crate::hooks::HookRegistry;
 use crate::image::AttachmentStore;
@@ -33,9 +34,10 @@ use crate::rules::expectations::{Expectations, PendingReminder};
 use crate::skills::SkillRegistry;
 use crate::tasks::{FileStamp, TaskList, TaskStore};
 use crate::tool::{tool_definitions_for, JobRegistry, PythonSession, ToolKind, ToolRoute};
+use anyhow::Result;
 use compaction::{estimate_tools_tokens, CompactionMode};
 use harness_providers::Provider;
-use ipc_host::{AgentHostHandler, HostActiveTurn, HostHandlerInit, HostTaskSync};
+use ipc_host::{AgentHostHandler, HostActiveTurn, HostDecisionSync, HostHandlerInit, HostTaskSync};
 use progress::ProgressTracker;
 
 pub use actor::{AgentHandle, AgentSnapshot, CancelToken};
@@ -63,6 +65,14 @@ pub struct Agent<C: Provider> {
     pub(super) explicit_max_output_bytes: Option<usize>,
     pub(super) progress_updates: bool,
     pub(super) tasks_enabled: bool,
+    pub(super) decisions_enabled: bool,
+    pub(super) decisions: DecisionLog,
+    pub(super) decision_store: Option<DecisionStore>,
+    pub(super) decision_session_id: Option<String>,
+    pub(super) decision_log_count_at_turn_start: usize,
+    pub(super) decision_nudged_this_turn: bool,
+    pub(super) used_mutating_tool: bool,
+    pub(super) pending_decision_nudge: bool,
     pub(super) budgets: ModelBudgets,
     pub(super) log: SessionLog,
     pub(super) configured_system_prompt: String,
@@ -94,6 +104,7 @@ pub struct Agent<C: Provider> {
     pub(super) eager_mcp: bool,
     pub(super) consolidate_tools: bool,
     host_tasks_sync: Arc<tokio::sync::Mutex<HostTaskSync>>,
+    host_decisions_sync: Arc<tokio::sync::Mutex<HostDecisionSync>>,
     host_active_turn: Arc<RwLock<Option<HostActiveTurn>>>,
     pub(super) current_tool_definitions: Vec<crate::llm::ToolDefinition>,
     pub(super) tool_definition_cache: Option<ToolDefinitionCache>,
@@ -119,6 +130,7 @@ impl<C: Provider> Agent<C> {
         let skills = Arc::new(SkillRegistry::load(&workdir));
         let configured_system_prompt = config.resolved_system_prompt();
         let tasks_enabled = !config.no_tasks;
+        let decisions_enabled = !config.no_decisions;
         let workdir = workdir.canonicalize().unwrap_or(workdir);
         let components = ComponentRegistry::load(&workdir);
         let model = client
@@ -148,6 +160,12 @@ impl<C: Provider> Agent<C> {
             compact_tokens: budgets.compact_tokens,
             context_tokens: 0,
         }));
+        let host_decisions_sync = Arc::new(tokio::sync::Mutex::new(HostDecisionSync {
+            decisions: DecisionLog::open_in_memory(),
+            decisions_enabled,
+            decision_store: None,
+            decision_session_id: None,
+        }));
         let (mode_tx, mode_rx) = watch::channel(mode);
         let host_active_turn = Arc::new(RwLock::new(None));
         let current_tool_definitions = if config.consolidate_tools {
@@ -170,6 +188,14 @@ impl<C: Provider> Agent<C> {
             explicit_max_output_bytes: config.max_output_bytes,
             progress_updates: config.progress_updates,
             tasks_enabled,
+            decisions_enabled,
+            decisions: DecisionLog::open_in_memory(),
+            decision_store: None,
+            decision_session_id: None,
+            decision_log_count_at_turn_start: 0,
+            decision_nudged_this_turn: false,
+            used_mutating_tool: false,
+            pending_decision_nudge: false,
             budgets,
             log: SessionLog::new(),
             configured_system_prompt,
@@ -204,6 +230,7 @@ impl<C: Provider> Agent<C> {
             eager_mcp: config.eager_mcp,
             consolidate_tools: config.consolidate_tools,
             host_tasks_sync,
+            host_decisions_sync,
             host_active_turn,
             current_tool_definitions,
             tool_definition_cache: None,
@@ -231,6 +258,7 @@ impl<C: Provider> Agent<C> {
             default_timeout: self.default_timeout,
             max_output_bytes: self.budgets.max_output_bytes,
             tasks_state: Arc::clone(&self.host_tasks_sync),
+            decisions_state: Arc::clone(&self.host_decisions_sync),
             active_turn: Arc::clone(&self.host_active_turn),
         }));
         self.python.set_host_handler(handler);
@@ -257,7 +285,10 @@ impl<C: Provider> Agent<C> {
         let with_progress = append_progress_section(base, self.progress_updates);
         // MCP resources/prompts are surfaced via `h.mcp` discovery and the
         // `/mcp` inventory, never injected into the system prompt.
-        append_tasks_section(with_progress, self.tasks_enabled)
+        append_decisions_section(
+            append_tasks_section(with_progress, self.tasks_enabled),
+            self.decisions_enabled,
+        )
     }
 
     fn rebuild_system_prompt(&mut self) {
@@ -272,6 +303,64 @@ impl<C: Provider> Agent<C> {
 
     pub fn tasks_enabled(&self) -> bool {
         self.tasks_enabled
+    }
+
+    pub fn decisions_enabled(&self) -> bool {
+        self.decisions_enabled
+    }
+
+    pub fn set_decisions_enabled(&mut self, enabled: bool) {
+        if self.decisions_enabled == enabled {
+            return;
+        }
+        self.decisions_enabled = enabled;
+        self.rebuild_system_prompt();
+        if enabled {
+            self.reload_bound_decisions();
+        } else {
+            self.decisions = DecisionLog::open_in_memory();
+        }
+        self.recompute_context_tokens();
+        self.refresh_snapshot();
+    }
+
+    pub fn bind_decision_session(&mut self, session_id: String, store: Option<DecisionStore>) {
+        self.decision_session_id = Some(session_id);
+        self.decision_store = store;
+        if self.decisions_enabled {
+            self.reload_bound_decisions();
+        } else {
+            self.decisions = DecisionLog::open_in_memory();
+        }
+    }
+
+    fn reload_bound_decisions(&mut self) {
+        let (Some(store), Some(id)) = (&self.decision_store, &self.decision_session_id) else {
+            self.decisions = DecisionLog::open_in_memory();
+            return;
+        };
+        match store.load_if_exists(id) {
+            Ok(Some(log)) => self.decisions = log,
+            Ok(None) => self.decisions = DecisionLog::open_in_memory(),
+            Err(err) => {
+                debug_log::log(
+                    "decisions.load",
+                    &format!("failed to load decision log for {id}: {err:#}"),
+                );
+                self.decisions = DecisionLog::open_in_memory();
+            }
+        }
+    }
+
+    pub fn decisions(&self) -> &DecisionLog {
+        &self.decisions
+    }
+
+    pub fn record_decision(
+        &mut self,
+        entry: &crate::decisions::DecisionEntry,
+    ) -> Result<(), String> {
+        self.decisions.append(entry).map_err(|err| err.to_string())
     }
 
     pub fn set_tasks_enabled(&mut self, enabled: bool) {

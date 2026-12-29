@@ -25,6 +25,17 @@ pub fn append_tasks_section(system_prompt: String, enabled: bool) -> String {
     }
 }
 
+pub const DECISIONS_PROMPT_SECTION: &str = "# Decision Log
+Use `h.decisions.append(...)` from `execute_code` to record material taste and design decisions that were not specified in the prompt, at the moment you make them. Record the context, the chosen option, genuine alternatives considered with trade-offs, rationale, assumptions, risks, and whether the choice is reversible. Flag decisions that need human approval with `approval='pending'` (the default) and review prior entries with `h.decisions.list()` / `h.decisions.markdown()` before resuming work. Do not log routine syntax, formatting, secrets, or private chain-of-thought.";
+
+pub fn append_decisions_section(system_prompt: String, enabled: bool) -> String {
+    if enabled {
+        format!("{system_prompt}\n\n{DECISIONS_PROMPT_SECTION}")
+    } else {
+        system_prompt
+    }
+}
+
 pub fn build_default_prompt(
     workdir: &std::path::Path,
     read_agents_md: bool,

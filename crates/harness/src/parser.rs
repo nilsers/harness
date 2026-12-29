@@ -297,6 +297,16 @@ pub struct Config {
     )]
     pub no_tasks: bool,
 
+    /// Disable the append-only engineering decision log
+    #[arg(
+        long,
+        global = true,
+        env = "HARNESS_NO_DECISIONS",
+        default_value_t = false,
+        help_heading = "Execution & Safety"
+    )]
+    pub no_decisions: bool,
+
     /// Default per-tool execution timeout in seconds
     #[arg(
         long,
@@ -540,6 +550,7 @@ impl Default for Config {
             reasoning_effort: None,
             workdir: None,
             no_tasks: false,
+            no_decisions: false,
             timeout: harness_agent::config::DEFAULT_TIMEOUT_SECS,
             max_turns: None,
             max_goal_iterations: 30,
@@ -675,6 +686,7 @@ impl From<Config> for harness_agent::config::Config {
             reasoning_effort: config.reasoning_effort.map(Into::into),
             workdir: config.workdir,
             no_tasks: config.no_tasks,
+            no_decisions: config.no_decisions,
             timeout: config.timeout,
             max_turns: config.max_turns,
             max_goal_iterations: config.max_goal_iterations,
@@ -840,6 +852,7 @@ mod tests {
             reasoning_effort: None,
             workdir: Some(tmpdir.clone()),
             no_tasks: false,
+            no_decisions: false,
             timeout: harness_agent::config::DEFAULT_TIMEOUT_SECS,
             max_turns: None,
             max_output_bytes: None,

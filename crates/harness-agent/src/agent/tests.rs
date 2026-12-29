@@ -336,6 +336,7 @@ fn expectation_agent(
     let mut cfg = test_config();
     cfg.workdir = Some(workdir.to_path_buf());
     cfg.expectations = Some(expectation_test_pack(max_reminders));
+    cfg.no_decisions = true;
     cfg.yolo = true;
     let mut agent = Agent::new(client, &cfg, ExecutionMode::Yolo);
     agent.jobs = crate::tool::JobRegistry::with_dir(workdir.join("jobs"));
@@ -438,6 +439,7 @@ async fn expectation_without_flag_keeps_single_finish_request() {
     ]));
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
+    cfg.no_decisions = true;
     cfg.yolo = true;
     let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Yolo);
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -743,6 +745,7 @@ async fn expectation_reference_pack_runs_harness_test_component() {
             "../../tests/fixtures/expectations-harness.json"
         )),
     ));
+    cfg.no_decisions = true;
     cfg.yolo = true;
     let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Yolo);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -819,6 +822,7 @@ async fn skill_tool_loads_advertised_skill_in_plan_mode() {
     ]));
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
+    cfg.no_decisions = true;
     let mode = ExecutionMode::Plan;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let system = client.seen_requests();
@@ -1235,7 +1239,8 @@ async fn preflight_tool_output_tokens_trigger_compaction_before_next_llm_call() 
         text_response("Finished cleanly without overflowing!", 220),
     ]));
 
-    let cfg = test_config();
+    let mut cfg = test_config();
+    cfg.no_decisions = true;
     let mode = ExecutionMode::Auto;
     let mut agent = Agent::new(client.clone(), &cfg, mode);
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -2934,6 +2939,7 @@ async fn python_attach_image_batches_image_into_trailing_user_message() {
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
     cfg.compact_tokens = Some(100_000);
+    cfg.no_decisions = true;
     let mut agent =
         Agent::new(client.clone(), &cfg, ExecutionMode::Auto).with_attachment_store(store);
 
@@ -4036,7 +4042,8 @@ async fn agent_timeout_returns_hint_and_allows_retry_with_higher_timeout() {
         text_response("Tests passed after raising timeout.", 200),
     ]));
 
-    let cfg = test_config();
+    let mut cfg = test_config();
+    cfg.no_decisions = true;
     let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
     let (tx, _rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "Run slow test", &tx).await;
@@ -4121,6 +4128,7 @@ async fn agent_bash_inherits_component_timeout_when_omitted_and_respects_explici
     let mut cfg = test_config();
     cfg.workdir = Some(dir.clone());
     cfg.timeout = 1;
+    cfg.no_decisions = true;
     let mut agent = Agent::new(client.clone(), &cfg, ExecutionMode::Auto);
     let (tx, _rx) = mpsc::unbounded_channel();
     run_turn(&mut agent, "Run component", &tx).await;
@@ -4250,4 +4258,152 @@ async fn first_tool_failure_stops_siblings() {
         && m.tool_call_id.as_deref() == Some("sib1")
         && m.text_lossy().contains("Skipped")));
     let _ = std::fs::remove_file(&marker);
+}
+
+#[test]
+fn decisions_prompt_section_follows_flag() {
+    let mut cfg = base_config();
+    cfg.no_decisions = true;
+    let agent = Agent::new(
+        Arc::new(MockProvider::new(vec![])),
+        &cfg,
+        ExecutionMode::Auto,
+    );
+    assert!(!agent.decisions_enabled());
+    assert!(!agent.system_prompt_text().contains("# Decision Log"));
+
+    let cfg = base_config();
+    let mut agent = Agent::new(
+        Arc::new(MockProvider::new(vec![])),
+        &cfg,
+        ExecutionMode::Auto,
+    );
+    assert!(agent.decisions_enabled());
+    assert!(agent.system_prompt_text().contains("# Decision Log"));
+    assert!(
+        crate::plan::plan_mode_system_addendum_with_decisions(false, true)
+            .contains("h.decisions.append")
+    );
+    assert!(
+        !crate::plan::plan_mode_system_addendum_with_decisions(false, false)
+            .contains("h.decisions.append")
+    );
+    agent.set_decisions_enabled(false);
+    assert!(!agent.system_prompt_text().contains("# Decision Log"));
+    assert!(
+        crate::goal::build_goal_initial_prompt_with_tasks_and_decisions("obj", None, false, true)
+            .contains("h.decisions.append")
+    );
+    assert!(
+        !crate::goal::build_goal_initial_prompt_with_tasks_and_decisions("obj", None, false, false)
+            .contains("h.decisions.append")
+    );
+}
+
+#[tokio::test]
+async fn python_ipc_decisions_append_persists_per_session() {
+    let store_dir = skill_test_dir("ipc_decisions");
+    let store = crate::decisions::DecisionStore::in_dir(store_dir.clone());
+    let py_code = "\
+r = h.decisions.append('Pick a store format', 'Use JSONL', rationale='Append-only', alternatives=[{'name': 'SQLite', 'tradeoffs': 'More setup'}], risks='None yet', reversible=True)\nprint('ACK=' + r)\nmd = h.decisions.markdown()\nprint('HAS=' + str('Use JSONL' in md))\nprint('COUNT=' + str(len(h.decisions.list())))\n";
+    let client = Arc::new(MockProvider::new(vec![
+        tool_response(
+            "call_dec_1",
+            "execute_code",
+            serde_json::json!({ "code": py_code }),
+            200,
+        ),
+        text_response("Recorded.", 120),
+    ]));
+    let mut cfg = base_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+    agent.bind_task_session("dec-sess".to_string(), None);
+    agent.bind_decision_session("dec-sess".to_string(), Some(store.clone()));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Log a decision", &tx).await;
+    let events = drain_events(&mut rx);
+    let tool_out = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolResult {
+                kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::ExecuteCode),
+                output,
+                ..
+            } => Some(output.stdout.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(
+        tool_out.contains("ACK=Recorded decision"),
+        "got: {tool_out}"
+    );
+    assert!(tool_out.contains("HAS=True"), "got: {tool_out}");
+    assert!(tool_out.contains("COUNT=1"), "got: {tool_out}");
+    assert_eq!(agent.decisions().entries().len(), 1);
+    assert_eq!(
+        agent.decisions().entries()[0].risks.as_deref(),
+        Some("None yet")
+    );
+    assert_eq!(agent.decisions().entries()[0].reversible, Some(true));
+    assert!(store.log_path("dec-sess").unwrap().exists());
+    assert_eq!(store.load("dec-sess").unwrap().entries().len(), 1);
+}
+
+#[tokio::test]
+async fn decisions_append_rejected_when_disabled() {
+    let py_code = "print(h.decisions.append('ctx', 'decision'))\n";
+    let client = Arc::new(MockProvider::new(vec![
+        tool_response(
+            "call_dis_1",
+            "execute_code",
+            serde_json::json!({ "code": py_code }),
+            200,
+        ),
+        text_response("Ignored.", 120),
+    ]));
+    let mut cfg = base_config();
+    cfg.no_decisions = true;
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Try to log", &tx).await;
+    let events = drain_events(&mut rx);
+    assert!(agent.decisions().entries().is_empty());
+    let tool_out = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolResult {
+                kind: crate::tool::ToolRoute::Builtin(crate::tool::ToolKind::ExecuteCode),
+                output,
+                ..
+            } => Some(format!("{}{}", output.stdout, output.stderr)),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(
+        tool_out.contains("decision log is disabled"),
+        "got: {tool_out}"
+    );
+}
+
+#[tokio::test]
+async fn mutating_turn_without_decisions_gets_one_nudge() {
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response("n1", "touch nudge-marker.txt", 100),
+        text_response("Done.", 120),
+        text_response("No decisions needed.", 120),
+    ]));
+    let mut cfg = base_config();
+    cfg.compact_tokens = Some(100_000);
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Do something", &tx).await;
+    let _ = drain_events(&mut rx);
+    assert!(agent.decision_nudged_this_turn);
+    assert!(agent
+        .messages()
+        .iter()
+        .any(|m| m.text_lossy().contains("h.decisions.append")));
 }

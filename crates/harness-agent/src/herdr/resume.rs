@@ -160,6 +160,9 @@ impl HerdrResumeDefaults {
         if config.no_tasks {
             args.push("--no-tasks".to_string());
         }
+        if config.no_decisions {
+            args.push("--no-decisions".to_string());
+        }
         Self { static_args: args }
     }
 }

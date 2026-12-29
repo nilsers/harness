@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::config::ReasoningEffort;
+use crate::decisions::DecisionStore;
 use crate::domain_log::SessionLog;
 use crate::image::ImageAttachment;
 use crate::llm::Message;
@@ -320,7 +321,8 @@ impl AgentHandle {
                         store,
                         reply,
                     } => {
-                        agent.bind_task_session(session_id, store);
+                        agent.bind_task_session(session_id.clone(), store);
+                        agent.bind_decision_session(session_id, DecisionStore::global().ok());
                         agent.refresh_snapshot();
                         let _ = reply.send(agent.tasks().clone());
                     }
@@ -332,6 +334,10 @@ impl AgentHandle {
                         agent.load_session(&session);
                         agent.set_cumulative_tokens(total_tokens);
                         agent.bind_task_session(session.id.clone(), TaskStore::global().ok());
+                        agent.bind_decision_session(
+                            session.id.clone(),
+                            DecisionStore::global().ok(),
+                        );
                         agent.refresh_snapshot();
                         let _ = reply.send((agent.tasks().clone(), agent.context_tokens()));
                     }

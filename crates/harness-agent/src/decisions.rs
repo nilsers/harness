@@ -98,6 +98,15 @@ pub struct DecisionEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related: Vec<String>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumptions: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risks: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
+
     #[serde(default)]
     pub approval: Approval,
 
@@ -176,6 +185,12 @@ impl DecisionEntry {
             )?;
         }
 
+        if let Some(assumptions) = &self.assumptions {
+            validate_string_field("assumptions", assumptions, MAX_DECISION_FIELD_BYTES)?;
+        }
+        if let Some(risks) = &self.risks {
+            validate_string_field("risks", risks, MAX_DECISION_FIELD_BYTES)?;
+        }
         if let Some(supersedes) = &self.supersedes {
             validate_string_field("supersedes", supersedes, MAX_DECISION_FIELD_BYTES)?;
         }
@@ -188,12 +203,24 @@ impl DecisionEntry {
     }
 }
 
+#[derive(Debug, Clone, Default)]
 pub struct DecisionLog {
     path: PathBuf,
     entries: Vec<DecisionEntry>,
 }
 
 impl DecisionLog {
+    pub fn open_in_memory() -> Self {
+        Self {
+            path: PathBuf::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn is_in_memory(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
+
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
 
@@ -226,6 +253,20 @@ impl DecisionLog {
 
     pub fn append(&mut self, entry: &DecisionEntry) -> Result<()> {
         entry.validate()?;
+        if self.entries.iter().any(|existing| existing.id == entry.id) {
+            bail!("duplicate decision id `{}`", entry.id);
+        }
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    anyhow::anyhow!(
+                        "failed to create decision log directory {}: {}",
+                        parent.display(),
+                        error
+                    )
+                })?;
+            }
+        }
 
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -303,6 +344,18 @@ impl DecisionLog {
             if let Some(rationale) = &entry.rationale {
                 out.push_str(&format!("**Rationale:** {}\n\n", sanitize_text(rationale)));
             }
+            if let Some(assumptions) = &entry.assumptions {
+                out.push_str(&format!(
+                    "**Assumptions:** {}\n\n",
+                    sanitize_text(assumptions)
+                ));
+            }
+            if let Some(risks) = &entry.risks {
+                out.push_str(&format!("**Risks:** {}\n\n", sanitize_text(risks)));
+            }
+            if let Some(reversible) = entry.reversible {
+                out.push_str(&format!("**Reversible:** {}\n\n", reversible));
+            }
 
             if !entry.alternatives.is_empty() {
                 out.push_str("**Alternatives:**\n");
@@ -357,6 +410,77 @@ impl DecisionLog {
         ));
 
         out
+    }
+}
+
+pub const MAX_DECISION_LOG_CONTEXT_BYTES: usize = 2048;
+
+impl DecisionLog {
+    pub fn format_for_context(&self, max_bytes: usize) -> String {
+        let md = self.to_markdown();
+        if md.len() <= max_bytes {
+            return md;
+        }
+        let budget = max_bytes.min(MAX_DECISION_LOG_CONTEXT_BYTES);
+        let mut out = String::from("# Decision Log (truncated)\n\n");
+        let mut used = out.len();
+        for line in md.lines() {
+            if used + line.len() + 1 > budget {
+                break;
+            }
+            out.push_str(line);
+            out.push('\n');
+            used += line.len() + 1;
+        }
+        out
+    }
+}
+
+fn validate_session_id(session_id: &str) -> Result<()> {
+    if session_id.is_empty()
+        || session_id.contains('/')
+        || session_id.contains('\\')
+        || session_id == ".."
+        || session_id.contains('\0')
+    {
+        bail!("invalid session id");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct DecisionStore {
+    dir: PathBuf,
+}
+
+impl DecisionStore {
+    pub fn global() -> Result<Self> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| anyhow::anyhow!("HOME environment variable is not set"))?;
+        Ok(Self {
+            dir: home.join(".harness").join("decisions"),
+        })
+    }
+
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    pub fn log_path(&self, session_id: &str) -> Result<PathBuf> {
+        validate_session_id(session_id)?;
+        Ok(self.dir.join(format!("{session_id}.jsonl")))
+    }
+
+    pub fn load(&self, session_id: &str) -> Result<DecisionLog> {
+        DecisionLog::open(self.log_path(session_id)?)
+    }
+
+    pub fn load_if_exists(&self, session_id: &str) -> Result<Option<DecisionLog>> {
+        if !self.log_path(session_id)?.exists() {
+            return Ok(None);
+        }
+        Ok(Some(self.load(session_id)?))
     }
 }
 
@@ -436,6 +560,9 @@ mod tests {
             }],
             supersedes: None,
             related: vec!["tasks".to_string()],
+            assumptions: None,
+            risks: None,
+            reversible: None,
             approval: Approval::Pending,
             outcome: None,
         }
@@ -457,6 +584,7 @@ mod tests {
         let mut entry = sample_entry();
         log.append(&entry)?;
 
+        entry.id = "D-2".to_string();
         entry.approval = Approval::Approved;
         entry.outcome = Some(Outcome::Rejected);
         log.append(&entry)?;
@@ -532,6 +660,76 @@ mod tests {
 
         let log = DecisionLog::open(&path)?;
         assert_eq!(log.entries().len(), 1);
+        let _ = fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_ids_are_rejected() -> Result<()> {
+        let path = temp_path("dup");
+        let _ = fs::remove_file(&path);
+        let mut log = DecisionLog::open(&path)?;
+        log.append(&sample_entry())?;
+        assert!(log.append(&sample_entry()).is_err());
+        let _ = fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn new_fields_round_trip_and_render() -> Result<()> {
+        let path = temp_path("fields");
+        let _ = fs::remove_file(&path);
+        let mut entry = sample_entry();
+        entry.assumptions = Some("Assumption text".to_string());
+        entry.risks = Some("Risk text".to_string());
+        entry.reversible = Some(false);
+        let mut log = DecisionLog::open(&path)?;
+        log.append(&entry)?;
+        let reopened = DecisionLog::open(&path)?;
+        assert_eq!(
+            reopened.entries()[0].assumptions,
+            Some("Assumption text".to_string())
+        );
+        assert_eq!(reopened.entries()[0].risks, Some("Risk text".to_string()));
+        assert_eq!(reopened.entries()[0].reversible, Some(false));
+        let md = reopened.to_markdown();
+        assert!(md.contains("**Assumptions:** Assumption text"));
+        assert!(md.contains("**Risks:** Risk text"));
+        assert!(md.contains("**Reversible:** false"));
+        let _ = fs::remove_file(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn store_loads_per_session_and_rejects_bad_ids() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("harness-decision-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let store = DecisionStore::in_dir(dir.clone());
+        let mut log = store.load("sess-1")?;
+        log.append(&sample_entry())?;
+        assert_eq!(store.load("sess-1")?.entries().len(), 1);
+        assert!(store.load_if_exists("nope")?.is_none());
+        assert!(store.log_path("../escape").is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn format_for_context_truncates_on_line_boundaries() -> Result<()> {
+        let path = temp_path("ctx");
+        let _ = fs::remove_file(&path);
+        let mut log = DecisionLog::open(&path)?;
+        for i in 0..10 {
+            let mut entry = sample_entry();
+            entry.id = format!("D-{i}");
+            entry.decision = Some(format!("Decision number {i} with some detail"));
+            log.append(&entry)?;
+        }
+        let ctx = log.format_for_context(300);
+        assert!(ctx.len() <= 300 + 64);
+        assert!(ctx.contains("# Decision Log"));
         let _ = fs::remove_file(&path);
         Ok(())
     }

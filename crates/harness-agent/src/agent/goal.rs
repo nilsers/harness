@@ -5,9 +5,10 @@ use tokio::sync::mpsc;
 use crate::config::GOAL_MAX_TURNS;
 use crate::debug_log;
 use crate::goal::{
-    build_goal_initial_prompt_with_tasks, build_goal_nudge_prompt_with_tasks,
-    build_post_compaction_prompt_with_tasks, build_verification_failed_prompt, parse_goal_signal,
-    GoalOutcome, GoalSignal,
+    build_goal_initial_prompt_with_tasks_and_decisions,
+    build_goal_nudge_prompt_with_tasks_and_decisions,
+    build_post_compaction_prompt_with_tasks_and_decisions, build_verification_failed_prompt,
+    parse_goal_signal, GoalOutcome, GoalSignal,
 };
 use crate::model_limits::ContextWindowSource;
 use crate::tasks::task_context_budget_bytes;
@@ -92,8 +93,12 @@ pub async fn run_goal_with_images<C: Provider>(
         max_iterations,
     });
 
-    let mut prompt =
-        build_goal_initial_prompt_with_tasks(objective, verify_code, agent.tasks_enabled);
+    let mut prompt = build_goal_initial_prompt_with_tasks_and_decisions(
+        objective,
+        verify_code,
+        agent.tasks_enabled,
+        agent.decisions_enabled,
+    );
     let goal_turn_limit = NonZeroUsize::new(agent.max_turns.unwrap_or(GOAL_MAX_TURNS));
     let mut idle_rounds = 0usize;
     let mut iteration = 0usize;
@@ -139,12 +144,21 @@ pub async fn run_goal_with_images<C: Provider>(
                         .tasks
                         .format_for_context(task_context_budget_bytes(agent.budgets.context_window))
                 });
-                prompt = build_post_compaction_prompt_with_tasks(
+                let decision_ctx = (agent.decisions_enabled
+                    && !agent.decisions.entries().is_empty())
+                .then(|| {
+                    agent
+                        .decisions
+                        .format_for_context(task_context_budget_bytes(agent.budgets.context_window))
+                });
+                prompt = build_post_compaction_prompt_with_tasks_and_decisions(
                     objective,
                     &summary,
                     verify_code,
                     agent.tasks_enabled,
                     task_ctx.as_deref(),
+                    agent.decisions_enabled,
+                    decision_ctx.as_deref(),
                 );
             }
         }
@@ -288,11 +302,12 @@ pub async fn run_goal_with_images<C: Provider>(
                             return GoalOutcome::Blocked(reason);
                         }
                     }
-                    prompt = build_goal_nudge_prompt_with_tasks(
+                    prompt = build_goal_nudge_prompt_with_tasks_and_decisions(
                         iteration,
                         max_iterations,
                         objective,
                         agent.tasks_enabled,
+                        agent.decisions_enabled,
                     );
                 }
             },

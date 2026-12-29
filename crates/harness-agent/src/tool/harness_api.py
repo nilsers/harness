@@ -1178,9 +1178,64 @@ class _TasksNamespace:
         return self._apply({"action": "clear"})
 
 
+
+class _DecisionsNamespace:
+    """`h.decisions` append-only engineering decision log over host IPC."""
+
+    def append(self, context: str, decision: str, id: Optional[str] = None,
+               rationale: Optional[str] = None,
+               alternatives: Optional[list[dict]] = None,
+               supersedes: Optional[str] = None,
+               related: Optional[list[str]] = None,
+               assumptions: Optional[str] = None,
+               risks: Optional[str] = None,
+               reversible: Optional[bool] = None,
+               approval: Optional[str] = None,
+               outcome: Optional[str] = None) -> str:
+        payload: dict[str, Any] = {"context": context, "decision": decision}
+        if id is not None:
+            payload["id"] = id
+        if rationale is not None:
+            payload["rationale"] = rationale
+        if alternatives is not None:
+            payload["alternatives"] = alternatives
+        if supersedes is not None:
+            payload["supersedes"] = supersedes
+        if related is not None:
+            payload["related"] = list(related)
+        if assumptions is not None:
+            payload["assumptions"] = assumptions
+        if risks is not None:
+            payload["risks"] = risks
+        if reversible is not None:
+            payload["reversible"] = bool(reversible)
+        if approval is not None:
+            payload["approval"] = approval
+        if outcome is not None:
+            payload["outcome"] = outcome
+        res = _ipc_call("decisions.append", payload)
+        if isinstance(res, dict):
+            return str(res.get("text") or "")
+        return str(res)
+
+    def list(self) -> list[dict]:
+        res = _ipc_call("decisions.list", {})
+        if isinstance(res, dict):
+            entries = res.get("entries")
+            return entries if isinstance(entries, list) else []
+        return []
+
+    def markdown(self) -> str:
+        res = _ipc_call("decisions.markdown", {})
+        if isinstance(res, dict):
+            return str(res.get("text") or "")
+        return str(res)
+
+
 mcp = _McpNamespace()
 skills = _SkillsNamespace()
 tasks = _TasksNamespace()
+decisions = _DecisionsNamespace()
 
 
 _HELP_TOPICS = {
@@ -1289,6 +1344,7 @@ def help(topic: Optional[str] = None) -> str:
         "- h.code.status()/explore/map/outline/show/search/definition/references/callers/callees/impact/implementations/check/index -> CodeResult\n"
         "- h.mcp.search(query='') / h.mcp.describe(name) / h.mcp.call(name, arguments={}) -> lazy MCP tools\n"
         "- h.skills.list() / h.skills.load(skill_id) | h.tasks.plan(steps)/start(id)/done(id, next_id=None)\n"
+        "- h.decisions.append(context, decision, ...)/list()/markdown() -> append-only decision log\n"
         "- CodeResult: .ok, .data, .provenance, .stale_files, .items, .summary(max_items=20)\n"
         "- h.help(topic=None): topics = 'verify', 'fmt_check', 'clippy', 'run_tests', 'TestRun', 'TestFailure', 'code', 'CodeResult'"
     )
@@ -1302,6 +1358,7 @@ __all__ = [
     "VerifyRun",
     "attach_image",
     "clippy",
+    "decisions",
     "fmt_check",
     "help",
     "mcp",

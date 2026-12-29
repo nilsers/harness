@@ -298,6 +298,34 @@ class MockScriptedServer:
                 ])
             return make_text_response("[!SUMMARY] Checksummed the fixture three times in parallel.")
 
+        if mode == "decision_log":
+            if step == 1:
+                py = (
+                    "print(h.decisions.append("
+                    "'Choose a storage format for the audit trail', "
+                    "'Use JSONL', "
+                    "rationale='Append-only and easy to inspect.', "
+                    "alternatives=[{'name': 'SQLite', 'tradeoffs': 'More setup.'}], "
+                    "risks='None yet.', reversible=True))"
+                )
+                return make_tool_call_response("dl1", "execute_code", {"code": py})
+            if step == 2:
+                cmd = (
+                    "cat <<'EOF' > src/lib.rs\n"
+                    "pub const AUDIT_TRAIL_FORMAT: &str = \"jsonl\";\n"
+                    "pub fn audit_trail_format() -> &'static str { AUDIT_TRAIL_FORMAT }\n\n"
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    use super::*;\n"
+                    "    #[test]\n"
+                    "    fn format_is_jsonl() { assert_eq!(audit_trail_format(), \"jsonl\"); }\n"
+                    "}\nEOF"
+                )
+                return make_tool_call_response("dl2", "bash", {"command": cmd})
+            if step == 3:
+                return make_tool_call_response("dl3", "bash", {"command": "cargo test"})
+            return make_text_response("[!SUMMARY] Decision logged and audit_trail_format implemented.")
+
         if mode == "trivial":
             if step == 1:
                 return make_tool_call_response("tv1", "bash", {"command": "grep -n '^pub fn' src/lib.rs"})
@@ -555,6 +583,29 @@ def run_mock_suite(harness_bin, cases_by_id, report_path):
         results.append({"id": "unsolvable_stall_guard", "passed": assert_ok4, "run_count": 1, "limiter": "IDLE_GOAL_ROUNDS=3", "trial": {k: v for k, v in r4.items() if k not in ("events", "workdir", "home_dir")}})
         shutil.rmtree(r4["workdir"], ignore_errors=True)
         shutil.rmtree(r4["home_dir"], ignore_errors=True)
+
+        # decision_log: mock records a decision via h.decisions.append, then
+        # the harness must have written a parseable JSONL entry under the
+        # trial HOME and the work must complete.
+        controller.set_mode("decision_log")
+        r_dec = run_trial(harness_bin, cases_by_id["decision_log"], True, base_url=base_url)
+        decision_files = list((Path(r_dec["home_dir"]) / ".harness" / "decisions").glob("*.jsonl")) if (Path(r_dec["home_dir"]) / ".harness" / "decisions").is_dir() else []
+        decision_ok = False
+        if len(decision_files) == 1:
+            try:
+                entries = [json.loads(l) for l in decision_files[0].read_text().splitlines() if l.strip()]
+                decision_ok = (
+                    len(entries) == 1
+                    and entries[0].get("decision") == "Use JSONL"
+                    and entries[0].get("rationale")
+                    and len(entries[0].get("alternatives", [])) >= 1
+                )
+            except (ValueError, OSError):
+                decision_ok = False
+        assert_dec = r_dec["ground_truth_ok"] and r_dec["completed"] and decision_ok
+        results.append({"id": "decision_log", "passed": assert_dec, "run_count": 1, "limiter": "mock-server", "decision_files": len(decision_files), "trial": {k: v for k, v in r_dec.items() if k not in ("events", "workdir", "home_dir")}})
+        shutil.rmtree(r_dec["workdir"], ignore_errors=True)
+        shutil.rmtree(r_dec["home_dir"], ignore_errors=True)
 
         # 7. parallel_latency: three read-only cksum calls in one round.
         #    Ground truth: completed and summary present; latency is

@@ -16,7 +16,7 @@ use crate::hooks::HookEvent;
 use crate::image::{parse_attachment_uri, ImageAttachment, MAX_IMAGES_PER_TURN};
 use crate::llm::{ContentPart, Message, MessageContent, MessageRole};
 use crate::model_limits::ContextWindowSource;
-use crate::plan::plan_mode_system_addendum;
+use crate::plan::plan_mode_system_addendum_with_decisions;
 use crate::tasks::{TaskActionOutcome, TaskList};
 use crate::tool::{jobs, BashArgs, ExecuteCodeArgs, SkillArgs, TasksArgs, ToolKind, ToolRoute};
 use harness_providers::Provider;
@@ -222,6 +222,9 @@ async fn run_turn_inner_with_expectations<C: Provider>(
     agent.progress = crate::agent::progress::ProgressTracker::new();
     let mut poll_log_lens: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
 
+    agent.decision_log_count_at_turn_start = agent.decisions.entries().len();
+    agent.decision_nudged_this_turn = false;
+    agent.used_mutating_tool = false;
     let mut turn_idx = 0usize;
     let mut used_tools = false;
     let tools_used_this_round = false;
@@ -309,6 +312,7 @@ async fn run_turn_inner_with_expectations<C: Provider>(
                 Err(outcome) => return outcome,
             };
         agent.pending_ephemeral_nudge = None;
+        agent.pending_decision_nudge = false;
 
         agent.record_message(&assistant_msg);
 
@@ -327,6 +331,16 @@ async fn run_turn_inner_with_expectations<C: Provider>(
 
         if tool_calls.is_empty() {
             notify_finished_jobs(agent, events);
+            if agent.decisions_enabled
+                && agent.used_mutating_tool
+                && !agent.decision_nudged_this_turn
+                && agent.decisions.entries().len() == agent.decision_log_count_at_turn_start
+            {
+                agent.decision_nudged_this_turn = true;
+                agent.pending_decision_nudge = true;
+                turn_idx += 1;
+                continue;
+            }
             let reminder = agent
                 .expectations
                 .as_mut()
@@ -699,6 +713,9 @@ async fn check_pre_tool_hooks<C: Provider>(
 }
 
 const PARALLEL_BATCH_MAX: usize = 6;
+
+pub(super) const DECISIONS_NUDGE_TEXT: &str =
+    "Before finishing: if you made any material taste or design decisions this turn that were not specified in the prompt, record them now with `h.decisions.append(...)` (context, chosen option, alternatives and trade-offs, rationale, assumptions, risks, reversibility) and flag any that need human approval. If there were no such decisions, say so briefly and finish.";
 
 type BatchFuture = std::pin::Pin<
     Box<
@@ -1417,6 +1434,7 @@ async fn execute_sequential<C: Provider>(
     agent.observe_tool_expectation(&route, &resolved.raw_arguments, failed);
     append_round_images(round_images, images);
     **tools_used_this_round = true;
+    agent.used_mutating_tool = true;
     let record = if kind == Some(ToolKind::Bash) {
         match crate::tool::jobs::poll_job_log(&resolved.payload) {
             Some(id) => {
@@ -1640,8 +1658,10 @@ pub(super) fn build_messages_for_llm<C: Provider>(agent: &Agent<C>) -> Cow<'_, [
     let needs_plan = agent.execution_mode().is_plan();
     let needs_hydrate = agent.projected_messages().iter().any(Message::has_images);
     let needs_nudge = agent.pending_ephemeral_nudge.is_some();
+    let needs_decision_nudge = agent.pending_decision_nudge;
     let needs_expectation = agent.pending_expectation_reminder.is_some();
-    if !needs_plan && !needs_hydrate && !needs_nudge && !needs_expectation {
+    if !needs_plan && !needs_hydrate && !needs_nudge && !needs_decision_nudge && !needs_expectation
+    {
         return Cow::Owned(agent.projected_messages());
     }
     let mut msgs = agent.projected_messages();
@@ -1670,12 +1690,16 @@ pub(super) fn build_messages_for_llm<C: Provider>(agent: &Agent<C>) -> Cow<'_, [
         }
     }
     if needs_plan {
-        msgs.push(Message::user(plan_mode_system_addendum(
+        msgs.push(Message::user(plan_mode_system_addendum_with_decisions(
             agent.tasks_enabled,
+            agent.decisions_enabled,
         )));
     }
     if let Some(nudge) = agent.pending_ephemeral_nudge {
         msgs.push(Message::user(nudge));
+    }
+    if agent.pending_decision_nudge {
+        msgs.push(Message::user(DECISIONS_NUDGE_TEXT));
     }
     if let Some(reminder) = &agent.pending_expectation_reminder {
         msgs.push(Message::user(reminder.message()));
