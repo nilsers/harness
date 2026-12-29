@@ -4301,7 +4301,7 @@ fn decisions_prompt_section_follows_flag() {
 }
 
 #[tokio::test]
-async fn python_ipc_decisions_append_persists_per_session() {
+async fn python_ipc_decisions_append_persists_per_session() -> Result<()> {
     let store_dir = skill_test_dir("ipc_decisions");
     let store = crate::decisions::DecisionStore::in_dir(store_dir.clone());
     let py_code = "\
@@ -4347,8 +4347,9 @@ r = h.decisions.append('Pick a store format', 'Use JSONL', rationale='Append-onl
         Some("None yet")
     );
     assert_eq!(agent.decisions().entries()[0].reversible, Some(true));
-    assert!(store.log_path("dec-sess").unwrap().exists());
-    assert_eq!(store.load("dec-sess").unwrap().entries().len(), 1);
+    assert!(store.log_path("dec-sess")?.exists());
+    assert_eq!(store.load("dec-sess")?.entries().len(), 1);
+    Ok(())
 }
 
 #[tokio::test]
