@@ -3027,7 +3027,7 @@ async fn usage_anchor_survives_turn_start_repair_and_falls_back_when_usage_omitt
 #[tokio::test]
 async fn inline_tool_output_offloads_oversized_result_at_return_time() {
     let client = Arc::new(MockProvider::new(vec![
-        bash_tool_response("call_big", "python3 -c 'print(\"A\" * 12000)'", 200),
+        bash_tool_response("call_big", "python3 -c 'print(\"A\" * 30000)'", 200),
         text_response("Inspected offloaded summary.", 300),
     ]));
     let mut cfg = test_config();
@@ -3050,9 +3050,81 @@ async fn inline_tool_output_offloads_oversized_result_at_return_time() {
         "expected inline offload marker, got: {tool_msg}"
     );
     assert!(
-        tool_msg.len() <= 4_500,
-        "offloaded message should stay compact, got {} bytes",
+        tool_msg.len() <= 25_000,
+        "offloaded message should stay within 24 KiB inline cap, got {} bytes",
         tool_msg.len()
+    );
+}
+
+#[tokio::test]
+async fn inline_tool_output_keeps_medium_source_inspection_inline_on_large_context() {
+    let client = Arc::new(MockProvider::new(vec![
+        bash_tool_response(
+            "call_med",
+            "python3 -c 'print(\"line of code\\n\" * 800)'",
+            200,
+        ),
+        text_response("Read full source inline.", 300),
+    ]));
+    let mut cfg = test_config();
+    cfg.context_window = Some(128_000);
+    cfg.compact_tokens = Some(100_000);
+    cfg.max_output_bytes = None;
+    let mut agent = Agent::new(client, &cfg, ExecutionMode::Auto);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_turn(&mut agent, "Inspect medium source", &tx).await;
+    let _ = drain_events(&mut rx);
+
+    let tool_msg = agent
+        .messages()
+        .into_iter()
+        .find(|m| m.role == MessageRole::Tool && m.tool_call_id.as_deref() == Some("call_med"))
+        .and_then(|message| message.text().map(str::to_owned))
+        .unwrap_or_default();
+    assert!(
+        !tool_msg.contains("tool output offloaded to "),
+        "10 KiB output on 128k context should stay inline, got: {}",
+        &tool_msg[..tool_msg.len().min(300)]
+    );
+    assert!(tool_msg.len() > 10_000);
+}
+
+#[test]
+fn offload_inline_reuses_existing_spill_path_and_snaps_newlines() {
+    let existing_path = "/tmp/harness-logs/already-spilled-python-stdout.log";
+    let mut body = String::new();
+    for i in 0..200 {
+        body.push_str(&format!("line {i:03}: café résumé source code\n"));
+    }
+    body.push_str(&format!(
+        "... [truncated 50000 chars; full output: {existing_path}] ...\n"
+    ));
+    for i in 200..400 {
+        body.push_str(&format!("line {i:03}: trailing source code\n"));
+    }
+
+    let offloaded = super::tools::offload_inline_tool_output(&body, 2_048, "execute_code");
+    assert!(
+        offloaded.contains(&format!("offloaded to {existing_path} (")),
+        "should reuse existing spill path instead of double-spilling, got: {offloaded}"
+    );
+    assert!(
+        !offloaded.contains("execute_code-inline"),
+        "should not create a second inline spill file"
+    );
+    let Some((head, rest)) = offloaded.split_once("\n... [truncated middle]") else {
+        panic!("should contain truncation marker, got: {offloaded}");
+    };
+    assert!(
+        head.ends_with("source code"),
+        "head should snap to a complete line boundary, ended with: {:?}",
+        head.lines().last()
+    );
+    let tail_first_line = rest.lines().nth(2).unwrap_or_default();
+    assert!(
+        tail_first_line.starts_with("line "),
+        "tail should snap to a complete line boundary, started with: {tail_first_line:?}"
     );
 }
 

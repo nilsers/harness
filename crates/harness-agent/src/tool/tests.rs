@@ -531,3 +531,30 @@ async fn shell_foreground_timeout_promotes_to_background() {
         .status();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn extract_existing_spill_path_recognizes_all_markers() {
+    assert_eq!(
+        super::extract_existing_spill_path(
+            "head\n... [truncated 100 chars; full output: /tmp/harness-logs/py.log] ...\ntail"
+        ),
+        Some("/tmp/harness-logs/py.log")
+    );
+    assert_eq!(
+        super::extract_existing_spill_path(
+            "head\n... [truncated 100 bytes; full output: /tmp/harness-logs/bash.log] ...\ntail"
+        ),
+        Some("/tmp/harness-logs/bash.log")
+    );
+    assert_eq!(
+        super::extract_existing_spill_path("truncated\n[full output: /tmp/harness-logs/alt.log]\n"),
+        Some("/tmp/harness-logs/alt.log")
+    );
+    assert_eq!(
+        super::extract_existing_spill_path(
+            "head\n... [tool output offloaded to /tmp/harness-logs/inline.log (999 bytes, 10 lines)]"
+        ),
+        Some("/tmp/harness-logs/inline.log")
+    );
+    assert_eq!(super::extract_existing_spill_path("plain output"), None);
+}

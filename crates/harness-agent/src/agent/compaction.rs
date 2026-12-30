@@ -12,7 +12,10 @@ use crate::model_limits::{
     summary_input_target_tokens,
 };
 use crate::tasks::task_context_budget_bytes;
-use crate::tool::{floor_char_boundary, next_spill_log_path, MAX_SPILL_BYTES, TASKS_TOOL_NAME};
+use crate::tool::{
+    extract_existing_spill_path, floor_char_boundary, next_spill_log_path, MAX_SPILL_BYTES,
+    TASKS_TOOL_NAME,
+};
 use harness_providers::Provider;
 
 use super::{Agent, AgentEvent};
@@ -631,22 +634,6 @@ pub(super) fn mask_aged_tool_observations(
         changed = true;
     }
     (changed, saved_tokens)
-}
-
-fn extract_existing_spill_path(content: &str) -> Option<&str> {
-    if let Some(after) = content.split("offloaded to ").nth(1) {
-        let path = after.split(" (").next()?.trim();
-        if !path.is_empty() {
-            return Some(path);
-        }
-    }
-    if let Some(after) = content.split("[full output: ").nth(1) {
-        let path = after.split(']').next()?.trim();
-        if !path.is_empty() {
-            return Some(path);
-        }
-    }
-    None
 }
 
 fn spill_tool_payload(content: &str, label: &str, spill_idx: &mut usize) -> Option<String> {

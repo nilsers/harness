@@ -7,6 +7,8 @@ pub const MAX_PLAUSIBLE_CONTEXT_WINDOW: u64 = 10_000_000;
 
 pub const DEFAULT_MAX_OUTPUT_BYTES_CAP: usize = 32_768;
 pub const MIN_DERIVED_MAX_OUTPUT_BYTES: usize = 4_096;
+pub const MIN_INLINE_TOOL_OUTPUT_BYTES: usize = 4_096;
+pub const MAX_INLINE_TOOL_OUTPUT_BYTES: usize = 24_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContextWindowSource {
@@ -149,6 +151,19 @@ pub fn derive_max_output_bytes(context_window: u64) -> usize {
     fifteen_pct.clamp(
         MIN_DERIVED_MAX_OUTPUT_BYTES as u64,
         DEFAULT_MAX_OUTPUT_BYTES_CAP as u64,
+    ) as usize
+}
+
+/// Scale inline tool output cap (before offloading to disk) to ~8% of the
+/// context window (~4 bytes/tok), clamped between 4 KiB (small local models)
+/// and 24 KiB (128k+ models) so source inspection returns inline without
+/// unnecessary spill round-trips while compaction still masks aged turns.
+pub fn derive_inline_tool_output_bytes(context_window: u64) -> usize {
+    let approx_window_bytes = context_window.saturating_mul(4);
+    let eight_pct = (approx_window_bytes.saturating_mul(8)) / 100;
+    eight_pct.clamp(
+        MIN_INLINE_TOOL_OUTPUT_BYTES as u64,
+        MAX_INLINE_TOOL_OUTPUT_BYTES as u64,
     ) as usize
 }
 
@@ -448,6 +463,17 @@ mod tests {
         assert_eq!(learned.context_window, 24_576);
         assert_eq!(learned.source, ContextWindowSource::RuntimeLearned);
         assert_eq!(learned.compact_tokens, 19_660);
+    }
+
+    #[test]
+    fn inline_tool_output_cap_scales_with_context_window() {
+        assert_eq!(derive_inline_tool_output_bytes(4_096), 4_096);
+        assert_eq!(derive_inline_tool_output_bytes(8_192), 4_096);
+        assert_eq!(derive_inline_tool_output_bytes(16_384), 5_242);
+        assert_eq!(derive_inline_tool_output_bytes(32_768), 10_485);
+        assert_eq!(derive_inline_tool_output_bytes(65_536), 20_971);
+        assert_eq!(derive_inline_tool_output_bytes(128_000), 24_576);
+        assert_eq!(derive_inline_tool_output_bytes(200_000), 24_576);
     }
 
     #[test]

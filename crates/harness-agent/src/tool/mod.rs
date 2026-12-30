@@ -92,7 +92,25 @@ mod timeout_tests {
     }
 }
 pub const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
-pub const DEFAULT_INLINE_TOOL_OUTPUT_BYTES: usize = 4_096;
+
+/// Extract a spill log path already embedded in a truncated/offloaded tool output.
+pub fn extract_existing_spill_path(content: &str) -> Option<&str> {
+    if let Some(after) = content.split("offloaded to ").nth(1) {
+        let path = after.split(" (").next()?.trim();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    for marker in ["; full output: ", "[full output: "] {
+        if let Some(after) = content.split(marker).nth(1) {
+            let path = after.split(']').next()?.trim();
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
 
 static SPILL_LOG_COUNTER: AtomicU64 = AtomicU64::new(0);
 

@@ -13,9 +13,9 @@ use crate::image::{ImageAttachment, MAX_IMAGES_PER_TURN};
 use crate::llm::Message;
 use crate::mcp::types::ElicitExchange;
 use crate::tool::{
-    execute_bash_with_options, floor_char_boundary, inject_timeout_hint, jobs, next_spill_log_path,
-    sanitize_terminal_output, truncate_output, truncate_output_with_spill, BashExecOptions,
-    ToolKind, ToolOutput, ToolRoute, DEFAULT_INLINE_TOOL_OUTPUT_BYTES, MAX_SPILL_BYTES,
+    execute_bash_with_options, extract_existing_spill_path, floor_char_boundary,
+    inject_timeout_hint, jobs, next_spill_log_path, sanitize_terminal_output, truncate_output,
+    truncate_output_with_spill, BashExecOptions, ToolKind, ToolOutput, ToolRoute, MAX_SPILL_BYTES,
     MAX_TIMEOUT_SECS,
 };
 use harness_providers::Provider;
@@ -25,7 +25,7 @@ use crate::components::ComponentRegistry;
 use crate::hooks::HookRegistry;
 use crate::image::AttachmentStore;
 use crate::mcp::McpManager;
-use crate::model_limits::ModelBudgets;
+use crate::model_limits::{derive_inline_tool_output_bytes, ModelBudgets};
 
 pub(super) struct ToolExecResult {
     pub text: String,
@@ -202,7 +202,7 @@ pub(super) async fn execute_mcp_tool(
             let formatted = if ctx.explicit_max_output_bytes.is_some() {
                 formatted
             } else {
-                let inline_cap = DEFAULT_INLINE_TOOL_OUTPUT_BYTES
+                let inline_cap = derive_inline_tool_output_bytes(ctx.budgets.context_window)
                     .min(max_output_bytes)
                     .max(256);
                 offload_inline_tool_output(&formatted, inline_cap, &wire_name)
@@ -614,7 +614,7 @@ async fn finish_tool_output(args: FinishOutputArgs<'_>) -> ToolExecResult {
             let formatted = if ctx.explicit_max_output_bytes.is_some() || kind == ToolKind::Skill {
                 formatted
             } else {
-                let inline_cap = DEFAULT_INLINE_TOOL_OUTPUT_BYTES
+                let inline_cap = derive_inline_tool_output_bytes(ctx.budgets.context_window)
                     .min(max_output_bytes)
                     .max(256);
                 offload_inline_tool_output(&formatted, inline_cap, kind.name())
@@ -907,20 +907,25 @@ pub(super) fn offload_inline_tool_output(
         return formatted.to_string();
     }
     let lines = formatted.lines().count();
-    let Some(path) = next_spill_log_path(&format!("{label}-inline")) else {
-        return truncate_output(formatted, inline_cap);
-    };
-    let capped = if formatted.len() > MAX_SPILL_BYTES {
-        &formatted[..floor_char_boundary(formatted, MAX_SPILL_BYTES)]
+    let spill_path_display = if let Some(existing) = extract_existing_spill_path(formatted) {
+        existing.to_string()
     } else {
-        formatted
+        let Some(path) = next_spill_log_path(&format!("{label}-inline")) else {
+            return truncate_output(formatted, inline_cap);
+        };
+        let capped = if formatted.len() > MAX_SPILL_BYTES {
+            &formatted[..floor_char_boundary(formatted, MAX_SPILL_BYTES)]
+        } else {
+            formatted
+        };
+        if std::fs::write(&path, capped).is_err() {
+            return truncate_output(formatted, inline_cap);
+        }
+        path.display().to_string()
     };
-    if std::fs::write(&path, capped).is_err() {
-        return truncate_output(formatted, inline_cap);
-    }
     let footer = format!(
         "\n... [tool output offloaded to {} ({} bytes, {} lines); inspect slices via bash/execute_code]",
-        path.display(),
+        spill_path_display,
         formatted.len(),
         lines
     );
@@ -928,19 +933,28 @@ pub(super) fn offload_inline_tool_output(
     if preview_budget < 128 {
         return format!(
             "[tool output offloaded to {} ({} bytes, {} lines); inspect slices via bash/execute_code]",
-            path.display(),
+            spill_path_display,
             formatted.len(),
             lines
         );
     }
     let head_budget = preview_budget / 2;
     let tail_budget = preview_budget - head_budget;
-    let head_end = floor_char_boundary(formatted, head_budget);
-    let mut tail_start =
+    let raw_head_end = floor_char_boundary(formatted, head_budget);
+    let head_end = formatted[..raw_head_end]
+        .rfind('\n')
+        .filter(|&pos| pos >= head_budget / 2)
+        .unwrap_or(raw_head_end);
+    let mut raw_tail_start =
         floor_char_boundary(formatted, formatted.len().saturating_sub(tail_budget));
-    while tail_start < formatted.len() && !formatted.is_char_boundary(tail_start) {
-        tail_start += 1;
+    while raw_tail_start < formatted.len() && !formatted.is_char_boundary(raw_tail_start) {
+        raw_tail_start += 1;
     }
+    let tail_start = formatted[raw_tail_start..]
+        .find('\n')
+        .filter(|&rel| rel <= tail_budget / 2)
+        .map(|rel| raw_tail_start + rel + 1)
+        .unwrap_or(raw_tail_start);
     if head_end >= tail_start {
         return formatted.to_string();
     }
