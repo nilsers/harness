@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Scale the inline tool-output offload cap with the model context window (`derive_inline_tool_output_bytes`, 4 KiB to 24 KiB) instead of truncating every response at 4 KiB, reuse existing spill log paths to prevent double-spilling, and snap offloaded head/tail previews to newline boundaries (`model_limits::tests::inline_tool_output_cap_scales_with_context_window`, `agent::tests::inline_tool_output_keeps_medium_source_inspection_inline_on_large_context`, `agent::tests::offload_inline_reuses_existing_spill_path_and_snaps_newlines`, `./scripts/check.sh`). [#c7a39e6]
+
 ## [3.11.0] – 2026-12-29
 
 ### Added
