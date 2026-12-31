@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Instruct the agent in `TASKS_PROMPT_SECTION` and the `tasks` tool description to update the task list between turns when scope changes or large tasks should be split into smaller steps, keeping at most 9 tasks at a time (`./scripts/check.sh` passed, clippy clean, tests green). [#d9278b4]
+
 ## [3.12.3] – 2026-12-31
 
 ### Fixed
