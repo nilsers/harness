@@ -191,6 +191,8 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
         harness_agent::decisions::DecisionStore::global().ok(),
     );
     app.tasks = agent.tasks().clone();
+    app.decisions_enabled = agent.decisions_enabled();
+    app.decisions = agent.decisions().clone();
     if let Some(log_path) = debug_log::log_path() {
         app.debug_mode = true;
         app.show_toast(
@@ -645,6 +647,7 @@ pub(crate) fn handle_paste_event(app: &mut UiState, text: &str) -> bool {
         return false;
     }
     if app.show_help_modal
+        || app.show_decisions_modal
         || app.show_system_prompt_modal
         || app.upgrade_selection.is_some()
         || app.effort_selection.is_some()

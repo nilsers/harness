@@ -188,6 +188,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         takes_args: true,
     },
     SlashCommandSpec {
+        name: "/decisions",
+        args: "[print|on|off|path]",
+        description: "Inspect, print, toggle, or locate the session decision log (Ctrl+L)",
+        takes_args: true,
+    },
+    SlashCommandSpec {
         name: "/image",
         args: "[paste|<path>|list|rm <n>|clear]",
         description: "Attach, inspect, or remove pending image attachments",

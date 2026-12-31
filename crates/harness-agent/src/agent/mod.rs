@@ -549,6 +549,8 @@ impl<C: Provider> Agent<C> {
             log: self.log.clone(),
             message_count: self.projected_messages().len(),
             tasks: self.tasks.clone(),
+            decisions_enabled: self.decisions_enabled,
+            decisions: self.decisions.clone(),
         }
     }
 

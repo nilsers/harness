@@ -450,6 +450,21 @@ pub async fn run_headless_goal<C: Provider + 'static>(
                     }
                 }
             }
+            AgentEvent::DecisionsUpdated(decisions) => {
+                if let Some(latest) = decisions.entries().last() {
+                    if stdout_needs_newline {
+                        println!();
+                        stdout_needs_newline = false;
+                    }
+                    let summary = latest.decision.as_deref().unwrap_or("");
+                    let suffix = if latest.needs_human_approval() {
+                        " (pending HITL)"
+                    } else {
+                        ""
+                    };
+                    println!("[decision] {}: {summary}{suffix}", latest.id);
+                }
+            }
             AgentEvent::TurnFinished => break,
             AgentEvent::Thinking
             | AgentEvent::ReasoningDelta(_)
@@ -485,6 +500,9 @@ pub async fn run_headless_goal<C: Provider + 'static>(
         let snap = actor.snapshot();
         let entries = harness_agent::agent::collect_trail_entries(&snap.messages, &mut seen);
         print!("{}", harness_agent::goal::format_goal_trail(&entries));
+        if !snap.decisions.entries().is_empty() {
+            println!("\n{}", snap.decisions.to_markdown());
+        }
     }
 
     let exit_code = match goal_result {

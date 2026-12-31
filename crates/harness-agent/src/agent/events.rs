@@ -69,6 +69,7 @@ pub enum AgentEvent {
     },
     AutoApproveChanged(bool),
     TasksUpdated(crate::tasks::TaskList),
+    DecisionsUpdated(crate::decisions::DecisionLog),
     ProgressNudge {
         reminder: progress::Reminder,
         sent: usize,

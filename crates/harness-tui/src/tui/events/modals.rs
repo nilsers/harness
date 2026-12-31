@@ -248,6 +248,38 @@ pub(super) fn handle_system_prompt_modal_key(app: &mut UiState, key: KeyEvent) {
         _ => {}
     }
 }
+
+pub(super) fn handle_decisions_modal_key(app: &mut UiState, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            app.show_decisions_modal = false;
+            app.decisions_scroll = 0;
+        }
+        KeyCode::Char('l') if key.modifiers == KeyModifiers::CONTROL => {
+            app.show_decisions_modal = false;
+            app.decisions_scroll = 0;
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.decisions_scroll = app.decisions_scroll.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.decisions_scroll = app.decisions_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            app.decisions_scroll = app.decisions_scroll.saturating_sub(10);
+        }
+        KeyCode::PageDown => {
+            app.decisions_scroll = app.decisions_scroll.saturating_add(10);
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            app.decisions_scroll = 0;
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            app.decisions_scroll = u16::MAX;
+        }
+        _ => {}
+    }
+}
 pub(super) fn handle_search_key(app: &mut UiState, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {

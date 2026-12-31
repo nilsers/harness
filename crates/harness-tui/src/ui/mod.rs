@@ -30,10 +30,11 @@ pub use format::suggest_error_remediation;
 pub(crate) use input::compute_visual_input_lines;
 use input::{input_prefix, render_input, InputView};
 use overlays::{
-    render_approval_modal, render_effort_selection, render_elicitation_modal, render_help_overlay,
-    render_mcp_selection, render_mention_autocomplete, render_model_selection,
-    render_session_selection, render_session_sidebar, render_skill_selection,
-    render_slash_autocomplete, render_system_prompt_modal, render_upgrade_selection,
+    render_approval_modal, render_decisions_modal, render_effort_selection,
+    render_elicitation_modal, render_help_overlay, render_mcp_selection,
+    render_mention_autocomplete, render_model_selection, render_session_selection,
+    render_session_sidebar, render_skill_selection, render_slash_autocomplete,
+    render_system_prompt_modal, render_upgrade_selection,
 };
 use tasks::{
     render_tasks_bar, render_tasks_drawer, tasks_bar_height, tasks_drawer_height, TasksBarProps,
@@ -353,6 +354,9 @@ pub fn render(
     }
     if app.show_system_prompt_modal {
         render_system_prompt_modal(frame, area, app, palette);
+    }
+    if app.show_decisions_modal {
+        render_decisions_modal(frame, area, app, palette);
     }
     if app.show_help_modal {
         render_help_overlay(frame, area, app, palette);
@@ -706,6 +710,20 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &UiState, palette: &
             badge_style(palette.green),
         ));
     }
+    if app.decisions_enabled && !app.decisions.entries().is_empty() {
+        let total = app.decisions.entries().len();
+        let pending = app.decisions.pending_approvals().len();
+        let (label, color) = if pending > 0 {
+            (
+                format!(" DECISIONS {total} ({pending} HITL) "),
+                palette.yellow,
+            )
+        } else {
+            (format!(" DECISIONS {total} "), palette.green)
+        };
+        left_spans.push(Span::raw(" "));
+        left_spans.push(Span::styled(label, badge_style(color)));
+    }
     if let Some(goal) = app.active_goal.as_ref() {
         let preview_cap = if total_w >= 90 { 28 } else { 14 };
         let preview: String = goal.objective.chars().take(preview_cap).collect();
@@ -811,6 +829,10 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &UiState, palette: &
         push_shortcut(&mut modal_spans, " j/k ", "Scroll", Some(palette.cyan));
         push_shortcut(&mut modal_spans, " PgUp/Dn ", "Page", None);
         push_shortcut(&mut modal_spans, " Esc ", "Close", None);
+    } else if app.show_decisions_modal {
+        push_shortcut(&mut modal_spans, " j/k ", "Scroll", Some(palette.cyan));
+        push_shortcut(&mut modal_spans, " PgUp/Dn ", "Page", None);
+        push_shortcut(&mut modal_spans, " Esc/Ctrl+L ", "Close", None);
     } else if app.search.active {
         push_shortcut(&mut modal_spans, " Enter/↓ ", "Next", Some(palette.cyan));
         push_shortcut(&mut modal_spans, " Shift+Enter/↑ ", "Prev", None);

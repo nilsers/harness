@@ -2525,3 +2525,61 @@ fn renders_colorized_mcp_list_transcript_item() {
     assert!(saw_green_up, "expected [up] styled green");
     assert!(saw_red_down, "expected [down] styled red");
 }
+
+#[test]
+fn decisions_footer_pill_and_modal_render_entries() -> anyhow::Result<()> {
+    let mut app = UiState::new(
+        "gpt-4o".to_string(),
+        "/tmp/test".to_string(),
+        false,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let palette = Palette::ansi();
+    let Some(mut term) = make_terminal(110, 28) else {
+        panic!("terminal");
+    };
+
+    let empty_rendered = draw_to_string(&mut term, &mut app, &palette);
+    assert!(
+        !empty_rendered.contains("DECISIONS"),
+        "empty log should not show footer pill:\n{empty_rendered}"
+    );
+
+    let tmp =
+        std::env::temp_dir().join(format!("harness-ui-decisions-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut log = harness_agent::decisions::DecisionLog::open(&tmp)?;
+    let mut first = harness_agent::decisions::DecisionEntry::new(
+        "D-1",
+        "Need append-only audit trail",
+        "Use JSONL per session",
+    )?;
+    first.rationale = Some("Simple to inspect and stream".to_string());
+    first.alternatives = vec![harness_agent::decisions::Alternative {
+        name: "SQLite".to_string(),
+        tradeoffs: "Heavier schema migrations".to_string(),
+    }];
+    first.risks = Some("No indexed queries".to_string());
+    first.reversible = Some(true);
+    log.append(&first)?;
+    let _ = std::fs::remove_file(&tmp);
+
+    app.decisions = log;
+    let with_pill = draw_to_string(&mut term, &mut app, &palette);
+    assert!(
+        with_pill.contains("DECISIONS 1 (1 HITL)"),
+        "expected HITL pill in footer:\n{with_pill}"
+    );
+
+    app.show_decisions_modal = true;
+    assert!(app.has_blocking_modal());
+    let modal = draw_to_string(&mut term, &mut app, &palette);
+    assert!(modal.contains("Decision Log (Ctrl+L)"), "modal:\n{modal}");
+    assert!(modal.contains("D-1"), "modal:\n{modal}");
+    assert!(modal.contains("HITL"), "modal:\n{modal}");
+    assert!(modal.contains("Use JSONL per session"), "modal:\n{modal}");
+    assert!(modal.contains("SQLite"), "modal:\n{modal}");
+    assert!(modal.contains("No indexed queries"), "modal:\n{modal}");
+    Ok(())
+}

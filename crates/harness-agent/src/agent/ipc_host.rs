@@ -761,6 +761,9 @@ impl AgentHostHandler {
                 } else {
                     guard.decisions.append(&entry)?;
                 }
+                if let Some(tx) = self.current_events() {
+                    let _ = tx.send(AgentEvent::DecisionsUpdated(guard.decisions.clone()));
+                }
                 Ok(json!({
                     "text": format!("Recorded decision `{}`.", entry.id),
                     "id": entry.id,

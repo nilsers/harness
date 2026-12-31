@@ -63,8 +63,8 @@ pub(crate) use agent::{
     handle_agent_event, handle_user_shell_done, load_selected_session, UserShellResult,
 };
 use modals::{
-    handle_approval_key, handle_elicitation_key, handle_help_modal_key, handle_search_key,
-    handle_system_prompt_modal_key,
+    handle_approval_key, handle_decisions_modal_key, handle_elicitation_key, handle_help_modal_key,
+    handle_search_key, handle_system_prompt_modal_key,
 };
 
 pub(super) fn try_intercept_oauth_callback_paste(app: &mut UiState, input: &str) -> bool {
@@ -476,6 +476,7 @@ async fn apply_key_effect(
         KeyEffect::Approval => handle_approval_key(app, key),
         KeyEffect::Elicitation => handle_elicitation_key(app, key),
         KeyEffect::Help => handle_help_modal_key(app, key),
+        KeyEffect::Decisions => handle_decisions_modal_key(app, key),
         KeyEffect::SystemPrompt => handle_system_prompt_modal_key(app, key),
         KeyEffect::Upgrade => {
             if handle_upgrade_selection_key(&mut app.upgrade_selection, key) {
@@ -531,6 +532,8 @@ pub(super) async fn handle_mouse_event(
                 app.approval_scroll = app.approval_scroll.saturating_sub(2);
             } else if app.show_help_modal {
                 app.help_scroll = app.help_scroll.saturating_sub(2);
+            } else if app.show_decisions_modal {
+                app.decisions_scroll = app.decisions_scroll.saturating_sub(2);
             } else if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(2);
             } else if let Some(ref mut sel) = app.model_selection {
@@ -567,6 +570,8 @@ pub(super) async fn handle_mouse_event(
                 app.approval_scroll = app.approval_scroll.saturating_add(2);
             } else if app.show_help_modal {
                 app.help_scroll = app.help_scroll.saturating_add(2);
+            } else if app.show_decisions_modal {
+                app.decisions_scroll = app.decisions_scroll.saturating_add(2);
             } else if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(2);
             } else if let Some(ref mut sel) = app.model_selection {

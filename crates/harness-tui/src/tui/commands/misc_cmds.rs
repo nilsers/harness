@@ -139,6 +139,72 @@ pub(super) async fn tasks_cmd(
         }
     }
 }
+
+pub(super) async fn decisions_cmd(
+    app: &mut UiState,
+    agent: &AgentHandle,
+    active_task: &mut Option<ActiveTask>,
+    rest: &str,
+) {
+    let sub = rest.trim().to_ascii_lowercase();
+    match sub.as_str() {
+        "" => {
+            app.show_decisions_modal = true;
+            app.decisions_scroll = 0;
+        }
+        "print" => {
+            app.push_transcript(TranscriptItem::System(app.decisions.to_markdown()));
+            app.scroll_to_bottom();
+        }
+        "path" => match harness_agent::decisions::DecisionStore::global()
+            .and_then(|s| s.log_path(&app.session.id))
+        {
+            Ok(path) => {
+                app.push_transcript(TranscriptItem::System(format!(
+                    "Decision log file: {}",
+                    path.display()
+                )));
+                app.scroll_to_bottom();
+            }
+            Err(err) => {
+                app.push_transcript(TranscriptItem::Error(format!(
+                    "Failed to resolve decision log path: {err:#}"
+                )));
+                app.scroll_to_bottom();
+            }
+        },
+        "on" | "off" => {
+            if active_task.is_some() {
+                app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                return;
+            }
+            let enabled = sub == "on";
+            if let Some((sys_text, sys_tokens, ctx_tokens, decisions)) =
+                agent.set_decisions_enabled(enabled).await
+            {
+                app.decisions_enabled = enabled;
+                app.system_prompt_text = sys_text;
+                app.system_prompt_tokens = sys_tokens;
+                app.context_tokens = ctx_tokens;
+                app.decisions = decisions;
+            }
+            let msg = if enabled {
+                "Decision logging enabled."
+            } else {
+                "Decision logging disabled."
+            };
+            app.show_toast(msg, ToastLevel::Success);
+            app.push_transcript(TranscriptItem::System(msg.to_string()));
+            app.scroll_to_bottom();
+        }
+        _ => {
+            app.push_transcript(TranscriptItem::Error(
+                "Usage: /decisions [print|on|off|path]".to_string(),
+            ));
+            app.scroll_to_bottom();
+        }
+    }
+}
 pub(super) async fn mcp_cmd(
     app: &mut UiState,
     rest: &str,

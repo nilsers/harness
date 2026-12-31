@@ -119,6 +119,9 @@ pub(super) async fn handle_slash_command(
         "/tasks" => {
             tasks_cmd(app, agent, active_task, rest).await;
         }
+        "/decisions" => {
+            decisions_cmd(app, agent, active_task, rest).await;
+        }
         "/image" | "/attach" => {
             image_cmd(app, rest);
         }

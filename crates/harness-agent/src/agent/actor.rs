@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::config::ReasoningEffort;
-use crate::decisions::DecisionStore;
+use crate::decisions::{DecisionLog, DecisionStore};
 use crate::domain_log::SessionLog;
 use crate::image::ImageAttachment;
 use crate::llm::Message;
@@ -130,6 +130,8 @@ pub struct AgentSnapshot {
     pub log: SessionLog,
     pub message_count: usize,
     pub tasks: TaskList,
+    pub decisions_enabled: bool,
+    pub decisions: DecisionLog,
 }
 
 enum AgentCommand {
@@ -167,6 +169,10 @@ enum AgentCommand {
     SetTasksEnabled {
         enabled: bool,
         reply: oneshot::Sender<(String, u64, u64, TaskList)>,
+    },
+    SetDecisionsEnabled {
+        enabled: bool,
+        reply: oneshot::Sender<(String, u64, u64, DecisionLog)>,
     },
     ClearTasks {
         reply: oneshot::Sender<()>,
@@ -306,6 +312,16 @@ impl AgentHandle {
                             agent.tasks().clone(),
                         ));
                     }
+                    AgentCommand::SetDecisionsEnabled { enabled, reply } => {
+                        agent.set_decisions_enabled(enabled);
+                        agent.refresh_snapshot();
+                        let _ = reply.send((
+                            agent.system_prompt_text().to_string(),
+                            agent.system_prompt_tokens(),
+                            agent.context_tokens(),
+                            agent.decisions().clone(),
+                        ));
+                    }
                     AgentCommand::ClearTasks { reply } => {
                         agent.clear_tasks();
                         agent.refresh_snapshot();
@@ -324,6 +340,8 @@ impl AgentHandle {
                         agent.bind_task_session(session_id.clone(), store);
                         agent.bind_decision_session(session_id, DecisionStore::global().ok());
                         agent.refresh_snapshot();
+                        let _ =
+                            events.send(AgentEvent::DecisionsUpdated(agent.decisions().clone()));
                         let _ = reply.send(agent.tasks().clone());
                     }
                     AgentCommand::LoadSession {
@@ -339,6 +357,8 @@ impl AgentHandle {
                             DecisionStore::global().ok(),
                         );
                         agent.refresh_snapshot();
+                        let _ =
+                            events.send(AgentEvent::DecisionsUpdated(agent.decisions().clone()));
                         let _ = reply.send((agent.tasks().clone(), agent.context_tokens()));
                     }
                     AgentCommand::InjectUserContext { content, reply } => {
@@ -452,6 +472,17 @@ impl AgentHandle {
         let _ = self
             .cmd_tx
             .send(AgentCommand::SetTasksEnabled { enabled, reply });
+        rx.await.ok()
+    }
+
+    pub async fn set_decisions_enabled(
+        &self,
+        enabled: bool,
+    ) -> Option<(String, u64, u64, DecisionLog)> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self
+            .cmd_tx
+            .send(AgentCommand::SetDecisionsEnabled { enabled, reply });
         rx.await.ok()
     }
 

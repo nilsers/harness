@@ -1,6 +1,7 @@
 //! Overlay modals (pickers, approvals, sidebar, skills, prompt viewer, autocomplete).
 
 mod approval;
+mod decisions;
 mod elicitation;
 mod help;
 mod mcp;
@@ -21,6 +22,7 @@ use crate::theme::Palette;
 use crate::ui::{badge_style, muted_style};
 
 pub(super) use approval::render_approval_modal;
+pub(super) use decisions::render_decisions_modal;
 pub(super) use elicitation::render_elicitation_modal;
 pub(super) use help::render_help_overlay;
 pub(super) use mcp::render_mcp_selection;

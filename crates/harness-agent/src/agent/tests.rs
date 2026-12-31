@@ -4414,6 +4414,12 @@ r = h.decisions.append('Pick a store format', 'Use JSONL', rationale='Append-onl
     assert!(tool_out.contains("HAS=True"), "got: {tool_out}");
     assert!(tool_out.contains("COUNT=1"), "got: {tool_out}");
     assert_eq!(agent.decisions().entries().len(), 1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::DecisionsUpdated(log) if log.entries().len() == 1)),
+        "expected AgentEvent::DecisionsUpdated after h.decisions.append"
+    );
     assert_eq!(
         agent.decisions().entries()[0].risks.as_deref(),
         Some("None yet")

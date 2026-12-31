@@ -150,6 +150,12 @@ pub fn json_event_payload(ev: &AgentEvent) -> Option<serde_json::Value> {
             "current": tasks.current_item().map(|i| i.title.as_str()),
             "items": tasks.items,
         }),
+        AgentEvent::DecisionsUpdated(decisions) => serde_json::json!({
+            "type": "decisions_updated",
+            "total": decisions.entries().len(),
+            "pending_approval": decisions.pending_approvals().len(),
+            "entries": decisions.entries(),
+        }),
         AgentEvent::TurnFinished => serde_json::json!({ "type": "turn_finished" }),
         _ => return None,
     };
@@ -221,5 +227,30 @@ mod tests {
         assert_eq!(payload["prompt_tokens"], 1200);
         assert_eq!(payload["cached_tokens"], 800);
         assert_eq!(payload["reasoning_tokens"], 100);
+    }
+
+    #[test]
+    fn decisions_updated_json_payload_has_expected_schema() -> anyhow::Result<()> {
+        let entry = harness_agent::decisions::DecisionEntry::new(
+            "D-1",
+            "Need storage format",
+            "Use JSONL",
+        )?;
+        let tmp =
+            std::env::temp_dir().join(format!("harness-events-dec-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let mut log = harness_agent::decisions::DecisionLog::open(&tmp)?;
+        log.append(&entry)?;
+        let _ = std::fs::remove_file(&tmp);
+
+        let payload = match json_event_payload(&AgentEvent::DecisionsUpdated(log)) {
+            Some(v) => v,
+            None => panic!("expected decisions_updated payload"),
+        };
+        assert_eq!(payload["type"], "decisions_updated");
+        assert_eq!(payload["total"], 1);
+        assert_eq!(payload["pending_approval"], 1);
+        assert_eq!(payload["entries"].as_array().map(Vec::len), Some(1));
+        Ok(())
     }
 }

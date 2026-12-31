@@ -10,6 +10,7 @@ pub(super) enum KeyEffect {
     Elicitation,
     Help,
     SystemPrompt,
+    Decisions,
     Upgrade,
     Picker,
     Search,
@@ -59,6 +60,9 @@ pub(super) fn reduce_key(app: &UiState, key: KeyEvent, busy: bool) -> KeyEffect 
     }
     if app.show_help_modal {
         return KeyEffect::Help;
+    }
+    if app.show_decisions_modal {
+        return KeyEffect::Decisions;
     }
     if app.show_system_prompt_modal {
         return KeyEffect::SystemPrompt;

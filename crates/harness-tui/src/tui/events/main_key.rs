@@ -152,6 +152,10 @@ pub(super) async fn handle_main_key(
             app.show_system_prompt_modal = !app.show_system_prompt_modal;
             app.system_prompt_scroll = 0;
         }
+        KeyCode::Char('l') if key.modifiers == KeyModifiers::CONTROL => {
+            app.show_decisions_modal = !app.show_decisions_modal;
+            app.decisions_scroll = 0;
+        }
         KeyCode::Char('?')
             if (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
                 && app.input.is_empty() =>

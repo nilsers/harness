@@ -150,6 +150,10 @@ impl UiState {
             tasks: harness_agent::tasks::TaskList::default(),
             show_tasks_drawer: false,
             tasks_bar_area: None,
+            decisions_enabled: true,
+            decisions: harness_agent::decisions::DecisionLog::open_in_memory(),
+            show_decisions_modal: false,
+            decisions_scroll: 0,
             sidebar_area: None,
             sidebar_item_rects: Vec::new(),
             collapsible_header_rows: Vec::new(),
@@ -459,6 +463,7 @@ impl UiState {
             || self.pending_elicitation.is_some()
             || self.show_help_modal
             || self.show_system_prompt_modal
+            || self.show_decisions_modal
             || self.effort_selection.is_some()
             || self.model_selection.is_some()
             || self.session_selection.is_some()

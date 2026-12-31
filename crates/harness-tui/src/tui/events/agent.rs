@@ -63,6 +63,7 @@ pub(crate) fn handle_agent_event(
         } => {
             app.show_help_modal = false;
             app.show_system_prompt_modal = false;
+            app.show_decisions_modal = false;
             app.set_status(AgentStatus::AwaitingApproval);
             let pending = PendingApproval {
                 kind,
@@ -87,6 +88,7 @@ pub(crate) fn handle_agent_event(
         } => {
             app.show_help_modal = false;
             app.show_system_prompt_modal = false;
+            app.show_decisions_modal = false;
             app.set_status(AgentStatus::AwaitingApproval);
             let pending = PendingElicitation {
                 server,
@@ -212,6 +214,26 @@ pub(crate) fn handle_agent_event(
         }
         AgentEvent::TasksUpdated(tasks) => {
             app.tasks = tasks;
+        }
+        AgentEvent::DecisionsUpdated(decisions) => {
+            let prev_len = app.decisions.entries().len();
+            if decisions.entries().len() > prev_len {
+                if let Some(latest) = decisions.entries().last() {
+                    let (msg, level) = if latest.needs_human_approval() {
+                        (
+                            format!("Decision logged: {} (pending HITL · Ctrl+L)", latest.id),
+                            ToastLevel::Warning,
+                        )
+                    } else {
+                        (
+                            format!("Decision logged: {} (Ctrl+L)", latest.id),
+                            ToastLevel::Info,
+                        )
+                    };
+                    app.show_toast(msg, level);
+                }
+            }
+            app.decisions = decisions;
         }
         AgentEvent::GoalStarted {
             objective,
