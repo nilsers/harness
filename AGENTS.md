@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`harness` is a Rust program. It has a text user interface (TUI) and a headless mode with `--goal`. It gives the AI agent built-in tools: `bash`, `execute_code` (a stateful Python 3 REPL), `skill`, and `tasks` (durable per-session Markdown task tracking, opt-out via `--no-tasks` / `/tasks off`). You can add MCP server tools in the configuration.
+`harness` is a Rust program. It has a text user interface (TUI) and a headless mode with `--goal`. It gives the AI agent built-in tools: `bash`, `execute_code` (a stateful Python 3 REPL), `skill`, `tasks` (durable per-session Markdown task tracking, opt-out via `--no-tasks` / `/tasks off`), and `tool_search` (MCP tool discovery). You can add MCP server tools in the configuration.
 
 ## Verification
 
@@ -22,7 +22,7 @@ Use `./scripts/release.sh <version> --local-macos`.
 
 ## Design and Coding Rules
 
-- **Built-in tool guardrail:** Do not add further built-in LLM tools beyond `bash`, `execute_code`, `skill`, and `tasks` without asking the user first.
+- **Built-in tool guardrail:** Do not add further built-in LLM tools beyond `bash`, `execute_code`, `skill`, `tasks`, and `tool_search` without asking the user first.
 - **Safety and protocol rules:**
   - Cut strings only at valid UTF-8 character boundaries. This applies to the input cursor, `truncate_output`, and markdown/tag parsing.
   - Limit tool time to `MAX_TIMEOUT_SECS`. Stop child processes that time out or are dropped. Limit output to `max_output_bytes`.

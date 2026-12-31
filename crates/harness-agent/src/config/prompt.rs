@@ -3,19 +3,39 @@
 use crate::components::ComponentRegistry;
 
 const BASE_PROMPT_BODY: &str = "\
-Pragmatic coding assistant. Prefer minimal, clean solutions using existing primitives; never skip error handling, security, or edge cases.
-
-Tools: `bash` (files, git, builds, processes; chain commands with `&&`/pipes), `execute_code` (persistent Python 3 REPL with `h.code`, `h.mcp`, `h.skills`, `h.tasks`, `h.run_tests`), `skill`, `tasks`, `tool_search` (discover MCP tools and schemas).
+Prefer minimal, clean solutions using existing primitives; never skip error handling, security, or edge cases.
 
 Rules:
 - Never remove or override uncommitted work; stop and ask the user first.
 - Do not add comments to code unless the user requests them.
-- For code navigation, call `explore` (for flows/architecture) or `impact` (for blast radius/refactoring) FIRST via connected MCP code tools or `execute_code` (`h.code.explore(...)`, `h.code.impact(...)`, `h.code.show(...)`). Treat returned slices and call chains as already read; do not re-open those files or chain redundant `search`/`callers`/`refs`/`rg` calls.
+- For code navigation, call `explore` (flows/architecture) or `impact` (blast radius/refactoring) FIRST via connected MCP code tools or `execute_code` (`h.code.explore(...)`, `h.code.impact(...)`, `h.code.show(...)`). Treat returned slices and call chains as already read; do not re-open those files or chain redundant `search`/`callers`/`refs`/`rg` calls.
 - Always use `rg` (ripgrep); use `grep` only when `rg` is unavailable.
+- Chain related shell commands with `&&` or pipes in one `bash` call instead of splitting trivial steps across turns.
 - Format git commits as Conventional Commits (`feat(scope): ...`, `fix(scope): ...`).
 - Verify changes against the real artifact before reporting success; test behavior, not implementation; remove dead code.
-- Define success criteria. Loop until verified. Strong success criteria let you loop independently. Weak criteria require constant clarification.
+- Define success criteria and loop until verified.
 ";
+
+pub fn append_tools_section(
+    system_prompt: String,
+    tasks_enabled: bool,
+    consolidate_tools: bool,
+) -> String {
+    if consolidate_tools {
+        let tasks_ref = if tasks_enabled { ", `h.tasks`" } else { "" };
+        format!(
+            "{system_prompt}\n\n# Tools\n\
+             Available tools are consolidated to `bash` and `execute_code`. \
+             Access MCP tools, skills, and helpers from `execute_code` via `h.mcp`, `h.skills`{tasks_ref}, `h.code`, `h.decisions`, and `h.run_tests`."
+        )
+    } else {
+        let tasks_item = if tasks_enabled { ", `tasks`" } else { "" };
+        format!(
+            "{system_prompt}\n\n# Tools\n\
+             Built-in tools: `bash`, `execute_code`, `skill`, `tool_search`{tasks_item}."
+        )
+    }
+}
 
 pub const TASKS_PROMPT_SECTION: &str = "# Task Tracking
 Use `tasks` (`plan`, `start`, `done` with `next_id`, `skip`, `fail`, `clear`) for multi-step work instead of repeating checklists in prose. Call `clear` when tasks are completed and you move on to new work that does not need tasks.
@@ -33,7 +53,9 @@ pub fn append_tasks_section(system_prompt: String, enabled: bool) -> String {
 }
 
 pub const DECISIONS_PROMPT_SECTION: &str = "# Decision Log
-Use `h.decisions.append(...)` from `execute_code` to record material taste and design decisions that were not specified in the prompt, at the moment you make them. Record the context, the chosen option, genuine alternatives considered with trade-offs, rationale, assumptions, risks, and whether the choice is reversible. Flag decisions that need human approval with `approval='pending'` (the default) and review prior entries with `h.decisions.list()` / `h.decisions.markdown()` before resuming work. Do not log routine syntax, formatting, secrets, or private chain-of-thought.";
+Record material taste and design decisions not specified in the prompt at decision time via `execute_code`:
+`h.decisions.append(context=..., decision=..., rationale=..., alternatives=[{\"name\": ..., \"tradeoffs\": ...}], assumptions=..., risks=..., reversible=..., approval='pending')`
+Flag choices that need human approval with `approval='pending'` (the default), and review prior entries with `h.decisions.list()` / `h.decisions.markdown()` before resuming work. Do not log routine syntax, formatting, secrets, or private chain-of-thought.";
 
 pub fn append_decisions_section(system_prompt: String, enabled: bool) -> String {
     if enabled {
@@ -51,7 +73,7 @@ pub fn build_default_prompt(
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let mut prompt = format!(
-        "You are a capable, concise AI coding assistant running inside a terminal harness.\n\
+        "You are a pragmatic, concise AI coding assistant running inside a terminal harness.\n\
          Environment: OS={os}, ARCH={arch}, working_directory={workdir}.\n\
          {BASE_PROMPT_BODY}",
         workdir = workdir.display()

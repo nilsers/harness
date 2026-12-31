@@ -18,7 +18,7 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::{mpsc, watch};
 
 use crate::components::ComponentRegistry;
-use crate::config::prompt::{append_decisions_section, append_tasks_section};
+use crate::config::prompt::{append_decisions_section, append_tasks_section, append_tools_section};
 use crate::config::{Config, ReasoningEffort, DEFAULT_OPENAI_MODEL};
 use crate::decisions::{DecisionLog, DecisionStore};
 use crate::domain_log::SessionLog;
@@ -283,10 +283,12 @@ impl<C: Provider> Agent<C> {
             self.skills.model_prompt()
         );
         let with_progress = append_progress_section(base, self.progress_updates);
+        let with_tools =
+            append_tools_section(with_progress, self.tasks_enabled, self.consolidate_tools);
         // MCP resources/prompts are surfaced via `h.mcp` discovery and the
         // `/mcp` inventory, never injected into the system prompt.
         append_decisions_section(
-            append_tasks_section(with_progress, self.tasks_enabled),
+            append_tasks_section(with_tools, self.tasks_enabled),
             self.decisions_enabled,
         )
     }

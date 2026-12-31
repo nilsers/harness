@@ -364,7 +364,7 @@ pub struct Config {
     #[arg(long, help_heading = "Goal Mode")]
     pub goal: Option<String>,
 
-    /// Shell command executed via bash to verify completion after <GOAL_COMPLETE>
+    /// Shell command executed via bash to verify completion after `[!SUMMARY]` (or `<GOAL_COMPLETE>`)
     #[arg(long, help_heading = "Goal Mode")]
     pub verify: Option<String>,
 

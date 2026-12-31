@@ -506,7 +506,7 @@ pub fn tasks_tool_definition() -> ToolDefinition {
                     },
                     "note": {
                         "type": "string",
-                        "description": "Optional single-line note for `skip` or `fail`."
+                        "description": "Optional single-line note for `done`, `skip`, or `fail`."
                     }
                 },
                 "required": ["action"]
@@ -525,9 +525,9 @@ pub fn bash_tool_definition() -> ToolDefinition {
                           stderr, and whether execution timed out. For long-running commands set \
                           `background: true` to start a detached job and get its id immediately; \
                           then inspect it with `harness jobs list|log <id>|wait <id>|kill <id>`. \
-                          Guidelines: prefer `rg` over `grep` for codebase search; use \
-                          `sed -n 'A,Bp'` to page through large files instead of `cat`; prefer \
-                          `git apply` or heredocs for file edits over ad-hoc rewriting."
+                          Guidelines: use `sed -n 'A,Bp'` to page through large files instead of \
+                          `cat`; prefer `git apply` or heredocs for file edits over ad-hoc \
+                          rewriting."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -564,16 +564,13 @@ pub fn execute_code_tool_definition() -> ToolDefinition {
         function: FunctionDefinition {
             name: PYTHON_TOOL_NAME.to_string(),
             description: "Execute Python 3 code in a persistent stateful session (variables and \
-                          imports persist across calls until reset or timeout). Preloaded `h.code` \
-                          provides one-shot structural code intelligence: call \
-                          `h.code.explore(query)` FIRST for flows/architecture (returns call paths \
-                          + verbatim slices in one call) or `h.code.impact(target)` FIRST for \
-                          blast radius; also `callers`, `callees`, `show('path:symbol')`, \
-                          `references`, `definition`, `outline`, `search` (inspect `.data` or \
-                          `.summary()`, and do not re-read returned files via bash). Also use for \
-                          computation, data processing, structured transforms, and \
-                          `h.attach_image(path)` to inspect an image visually. Guidelines: batch \
-                          related queries in one Python call instead of splitting across turns."
+                          imports persist across calls until reset or timeout). Preloaded `h` \
+                          helpers: `h.code.explore(query)`, `h.code.impact(target)`, `show`, \
+                          `callers`, `callees`, `references`, `definition`, `outline`, `search` \
+                          (inspect `.data` or `.summary()`), `h.mcp`, `h.skills`, `h.tasks`, \
+                          `h.decisions`, `h.run_tests`, `h.verify`, and `h.attach_image(path)` \
+                          for visual inspection. Also use for computation, data processing, and \
+                          structured transforms; batch related queries in one call."
                 .to_string(),
             parameters: json!({
                 "type": "object",

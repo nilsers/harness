@@ -2,8 +2,10 @@ pub const PLAN_MODE_SYSTEM_ADDENDUM: &str =
     "You are in **read-only Plan Mode**. Your task is to research and plan — \
      NOT to modify anything.\n\n\
      Rules:\n\
-     - Use read-only `bash` commands only: `rg`, `cat`, `ls`, `find`, `git status`/`diff`/`log`/`show`, \
-       `head`, `tail`, `wc`, `jq`, `sed -n`, `grep`, `awk` (without system/redirection), etc.\n\
+     - Use read-only tools only: read-only `bash` commands (prefer `rg`; also `cat`, `ls`, `find`, \
+       `git status`/`diff`/`log`/`show`, `head`, `tail`, `wc`, `jq`, `sed -n`, `awk` without \
+       system/redirection), read-only `harness run <name>` components, read-only MCP tools (e.g. \
+       `explore`, `impact`), `skill`, and `tool_search`.\n\
      - **Never** attempt file edits, builds, installs, deletions, or any mutating command — \
        they will be blocked.\n\
      - Do NOT use `execute_code` (Python) — it is disabled in Plan Mode.\n\
@@ -26,12 +28,12 @@ pub fn plan_mode_system_addendum_with_decisions(
     let mut text = PLAN_MODE_SYSTEM_ADDENDUM.to_string();
     if tasks_enabled {
         text.push_str(
-            "\n- You may use the `tasks` tool (`plan`, `add`, `start`, `done`, `skip`, `fail`, `list`, `clear`) to maintain your step checklist while planning.",
+            "\n- You may use the `tasks` tool to maintain your step checklist while planning.",
         );
     }
     if decisions_enabled {
         text.push_str(
-            "\n- Record material decisions you make while planning with `h.decisions.append(...)` (via `execute_code`) and consult `h.decisions.list()` first.",
+            "\n- Include a Decisions section in your plan for any material taste or design choices (rationale, alternatives/trade-offs, risks, reversibility, and whether human approval is needed); record them with `h.decisions.append(...)` once Plan Mode exits (since `execute_code` is disabled in Plan Mode).",
         );
     }
     text
@@ -50,19 +52,15 @@ pub fn build_execute_plan_prompt_with_tasks(
         _ => String::new(),
     };
     let tasks_note = if tasks_enabled {
-        " Advance your `tasks` checklist as you complete each step (`start` / `done` with `next_id`)."
+        " Advance your `tasks` checklist as you complete each step."
     } else {
         ""
     };
 
     format!(
         "PLAN MODE EXIT — EXECUTE PHASE ACTIVATED.\n\
-         You were previously in read-only Plan Mode where you researched the codebase and \
-         produced an implementation plan. Now Plan Mode is exited and you have full write access.\n\
-         Implement the plan you developed during Plan Mode.{notes}\n\
-         Use `bash` for files/processes and `execute_code` (stateful Python 3) for computation.{tasks_note} \
-         Chain and batch related commands (e.g., using `&&`, `;`, pipes, or subshells) together \
-         within a single `bash` call rather than issuing separate tool calls for each step."
+         Plan Mode is exited and you now have full write access. \
+         Implement the plan you developed during Plan Mode.{notes}{tasks_note}"
     )
 }
 
@@ -75,6 +73,15 @@ mod tests {
         assert!(PLAN_MODE_SYSTEM_ADDENDUM.contains("read-only Plan Mode"));
         assert!(PLAN_MODE_SYSTEM_ADDENDUM.contains("rg"));
         assert!(PLAN_MODE_SYSTEM_ADDENDUM.contains("execute_code"));
+        assert!(PLAN_MODE_SYSTEM_ADDENDUM.contains("read-only MCP tools"));
+    }
+
+    #[test]
+    fn plan_mode_decisions_addendum_defers_execute_code_until_exit() {
+        let addendum = plan_mode_system_addendum_with_decisions(false, true);
+        assert!(addendum.contains("h.decisions.append"));
+        assert!(addendum.contains("once Plan Mode exits"));
+        assert!(!addendum.contains("(via `execute_code`)"));
     }
 
     #[test]

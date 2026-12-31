@@ -174,8 +174,8 @@ impl SkillRegistry {
             return String::new();
         }
         format!(
-            "\n\n## Available skills\nUse the `skill` tool with an exact ID to load a skill. \
-             Only load a skill when its description matches the task.\n{}",
+            "\n\n# Available Skills\nUse the `skill` tool with an exact ID to load a skill \
+             when its description matches the task.\n{}",
             skills.join("\n")
         )
     }

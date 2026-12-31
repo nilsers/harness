@@ -13,7 +13,7 @@ update with your next tool call in the same response.";
 
 /// Prompt section appended to the system prompt when progress updates are enabled.
 pub const PROMPT_SECTION: &str = "\
-## Progress updates\n\
+# Progress Updates\n\
 Give brief one-sentence progress updates before starting and when findings, plan changes, or blockers occur.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

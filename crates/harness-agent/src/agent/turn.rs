@@ -374,16 +374,21 @@ async fn run_turn_inner_with_expectations<C: Provider>(
         }
 
         let tools = agent.refresh_tool_definitions().await;
+        let ends_turn = tools
+            .iter()
+            .any(|t| t.function.name == ENDS_TURN_TOOL_NAME)
+            .then(|| ENDS_TURN_TOOL_NAME.to_string());
         let last_step = is_last_step(turn_idx, max_turns);
         if last_step {
-            let notice = Message::system(format!(
-                "This is your last step (step limit reached). You have one step left: do not call tools except the ends-turn tool '{}'. Finish with a plain-text reply or the ends-turn tool.",
-                ENDS_TURN_TOOL_NAME
-            ));
-            agent.record_message(&notice);
-            let _ = events.send(AgentEvent::AssistantMessage(
-                "Last step: tool calls are refused except the ends-turn tool.".to_string(),
-            ));
+            if let Some(tool_name) = &ends_turn {
+                let notice = Message::system(format!(
+                    "This is your last step (step limit reached). You have one step left: do not call tools except the ends-turn tool '{tool_name}'. Finish with a plain-text reply or the ends-turn tool."
+                ));
+                agent.record_message(&notice);
+                let _ = events.send(AgentEvent::AssistantMessage(
+                    "Last step: tool calls are refused except the ends-turn tool.".to_string(),
+                ));
+            }
         }
         let mut doom_loop_reason: Option<String> = None;
         let mut ctx = ToolCallsCtx {
@@ -392,10 +397,6 @@ async fn run_turn_inner_with_expectations<C: Provider>(
             doom_loop_reason: &mut doom_loop_reason,
             poll_log_lens: &mut poll_log_lens,
         };
-        let ends_turn = tools
-            .iter()
-            .any(|t| t.function.name == ENDS_TURN_TOOL_NAME)
-            .then(|| ENDS_TURN_TOOL_NAME.to_string());
         let tools_used_this_round =
             match run_tool_calls_inner(agent, tool_calls, &tools, &mut ctx, ends_turn, last_step)
                 .await
@@ -715,7 +716,7 @@ async fn check_pre_tool_hooks<C: Provider>(
 const PARALLEL_BATCH_MAX: usize = 6;
 
 pub(super) const DECISIONS_NUDGE_TEXT: &str =
-    "Before finishing: if you made any material taste or design decisions this turn that were not specified in the prompt, record them now with `h.decisions.append(...)` (context, chosen option, alternatives and trade-offs, rationale, assumptions, risks, reversibility) and flag any that need human approval. If there were no such decisions, say so briefly and finish.";
+    "Before finishing: if you made any material taste or design decisions this turn that were not specified in the prompt, record them now with `h.decisions.append(...)` and flag any needing human approval. Otherwise say so briefly and finish.";
 
 type BatchFuture = std::pin::Pin<
     Box<

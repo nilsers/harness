@@ -105,18 +105,18 @@ pub fn build_goal_initial_prompt_with_tasks_and_decisions(
 ) -> String {
     let verify_note = match verify_code {
         Some(code) => format!(
-            "\n\nVerification gate: When you emit <GOAL_COMPLETE>, the harness will automatically \
+            "\n\nVerification gate: When you emit `[!SUMMARY]`, the harness will automatically \
              run the following shell verification command via bash and require exit_code == 0:\n```bash\n{code}\n```"
         ),
         None => String::new(),
     };
     let tasks_line = if tasks_enabled {
-        "\n- Track multi-step progress in the `tasks` tool (`plan` once, then `start` / `done` with `next_id`) rather than rewriting full checklists in prose."
+        "\n- Track multi-step progress with the `tasks` tool."
     } else {
         ""
     };
     let decisions_line = if decisions_enabled {
-        "\n- Record material taste and design decisions not specified in the objective in the decision log (`h.decisions.append(...)` via `execute_code`) at decision time, with context, chosen option, alternatives and trade-offs, rationale, assumptions, risks, and reversibility; flag approval-required decisions and include the log in the final summary."
+        "\n- Log material design decisions not specified in the objective via `h.decisions.append(...)` at decision time and include them in the final summary."
     } else {
         ""
     };
@@ -125,10 +125,9 @@ pub fn build_goal_initial_prompt_with_tasks_and_decisions(
         "GOAL MODE ACTIVATED.\n\
          Objective: {objective}{verify_note}\n\n\
          Instructions:\n\
-         - Work autonomously using `bash` (files/processes) and `execute_code` (stateful Python 3) until the objective is completely achieved and verified. Chain and batch related commands (e.g., using `&&`, `;`, pipes, or subshells) together within a single `bash` call rather than issuing separate tool calls for each step.{tasks_line}{decisions_line}\n\
-         - Test and verify your work before finishing.\n\
-         - Keep a work trail: after each phase, note the decision, why you chose it, the evidence (commit SHA or check output), and the result (green / reverted / INCONCLUSIVE / open). When wrong, add a new trail entry; never edit history.\n\
-         - When finished and verified, report the outcome as a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (the title after `[!SUMMARY]` becomes the callout heading, e.g. `[!SUMMARY] Goal achieved`).\n\
+         - Work autonomously until the objective is completely achieved and verified.{tasks_line}{decisions_line}\n\
+         - Keep a brief work trail in prose after each phase (decision, rationale, evidence such as commit SHA or check output, and result: green / reverted / INCONCLUSIVE / open). Never edit prior trail entries; reserve `[!SUMMARY]` strictly for final completion.\n\
+         - When finished and verified, report the outcome as a single contiguous summary callout (no blank lines inside the block): a line starting with `[!SUMMARY]` followed by the outcome (e.g. `[!SUMMARY] Goal achieved`).\n\
          - Only if you are genuinely blocked and cannot proceed, include `<GOAL_BLOCKED>reason</GOAL_BLOCKED>`."
     )
 }
@@ -180,7 +179,7 @@ pub fn build_goal_nudge_prompt_with_tasks_and_decisions(
     format!(
         "Goal iteration {iter_label} — the goal is not marked complete yet.\n\
          Objective: {objective}\n\
-         Continue working toward the goal, chaining and batching related commands within single `bash` calls when possible.{tasks_hint}{decisions_hint} Verify your results using `bash` or `execute_code`, and once done report a summary callout: a line starting with `[!SUMMARY]` followed by a brief summary of what was achieved (or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if stuck)."
+         Continue working toward the goal.{tasks_hint}{decisions_hint} Once verified, emit a single contiguous `[!SUMMARY]` block (no blank lines inside), or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if stuck."
     )
 }
 
@@ -227,12 +226,22 @@ pub fn build_post_compaction_prompt_with_tasks_and_decisions(
     decisions_enabled: bool,
     decision_context: Option<&str>,
 ) -> String {
-    let initial = build_goal_initial_prompt_with_tasks_and_decisions(
-        objective,
-        verify_code,
-        tasks_enabled,
-        decisions_enabled,
-    );
+    let verify_note = match verify_code {
+        Some(code) => format!(
+            "\n\nVerification gate (runs automatically on `[!SUMMARY]`, requires exit_code == 0):\n```bash\n{code}\n```"
+        ),
+        None => String::new(),
+    };
+    let tasks_hint = if tasks_enabled {
+        " Keep `tasks` updated."
+    } else {
+        ""
+    };
+    let decisions_hint = if decisions_enabled {
+        " Log material decisions with `h.decisions.append(...)`."
+    } else {
+        ""
+    };
     let task_block = match task_context {
         Some(ctx) if !ctx.trim().is_empty() => format!("\n\n{ctx}"),
         _ => String::new(),
@@ -242,11 +251,13 @@ pub fn build_post_compaction_prompt_with_tasks_and_decisions(
         _ => String::new(),
     };
     format!(
-        "{initial}\n\n\
+        "GOAL MODE RESUMED AFTER COMPACTION.\n\
+         Objective: {objective}{verify_note}\n\n\
          --- Progress Checkpoint (from earlier iterations) ---\n\
          {summary}\n\
-         --- End Checkpoint ---{task_block}{decision_block}\n\
-         Continue from the next remaining step."
+         --- End Checkpoint ---{task_block}{decision_block}\n\n\
+         Continue from the next remaining step.{tasks_hint}{decisions_hint} \
+         When finished and verified, emit a single contiguous `[!SUMMARY]` block (no blank lines inside), or `<GOAL_BLOCKED>reason</GOAL_BLOCKED>` if blocked."
     )
 }
 
@@ -277,6 +288,13 @@ mod tests {
     #[test]
     fn returns_none_when_no_signal_present() {
         assert_eq!(parse_goal_signal("Still working on step 2..."), None);
+    }
+
+    #[test]
+    fn verify_gate_prompt_references_summary_callout_not_legacy_tag() {
+        let prompt = build_goal_initial_prompt("Ship feature", Some("cargo test"));
+        assert!(prompt.contains("[!SUMMARY]"));
+        assert!(!prompt.contains("<GOAL_COMPLETE>"));
     }
 }
 
