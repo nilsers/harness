@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Resolve contradictory, duplicate, and missing prompt instructions across system, Plan Mode, Goal Mode, compaction, turn-limit, and tool-schema prompts: defer `h.decisions.append` recording until Plan Mode exits, restore newlines in `CHECKPOINT_TEMPLATE`, update the goal verification gate and work-trail guidance to align with contiguous `[!SUMMARY]` blocks, adapt the `# Tools` system-prompt section to `--no-tasks` and `--consolidate-tools`, document exact `h.decisions.append` parameters and `h.*` helpers, preserve decision context in fallback compaction trimming, guard the last-step `submit_final_answer` notice, and list `tool_search` in `AGENTS.md` (`./scripts/check.sh` passed, clippy clean, tests green). [#57d0604]
+
 ## [3.12.2] – 2026-12-31
 
 ### Changed
