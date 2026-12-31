@@ -199,6 +199,8 @@ except BaseException as _exc:
     _h = None
     _real_stdout.write(f"harness API preload failed: {_exc}\n")
 if _h is not None:
+    sys.modules.setdefault("h", _h)
+    sys.modules.setdefault("harness", _h)
     _globals["h"] = _h
     _globals["harness"] = _h
 

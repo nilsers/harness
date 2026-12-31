@@ -333,6 +333,22 @@ async fn h_code_outline_returns_structured_items() {
 }
 
 #[tokio::test]
+async fn h_and_harness_can_be_imported_as_modules() {
+    let mut session = PythonSession::new(PathBuf::from("."));
+    let output = unwrap_tool_result(
+        session
+            .execute(
+                "orig = h\nimport h\nimport harness\nfrom h import help as h_help\nprint(h is orig, harness is orig, callable(h_help))",
+                30,
+                4096,
+            )
+            .await,
+    );
+    assert_eq!(output.exit_code, Some(0), "stderr: {}", output.stderr);
+    assert_eq!(output.stdout.trim(), "True True True");
+}
+
+#[tokio::test]
 async fn h_help_covers_code_topics() {
     let mut session = PythonSession::new(PathBuf::from("."));
     let output = unwrap_tool_result(
