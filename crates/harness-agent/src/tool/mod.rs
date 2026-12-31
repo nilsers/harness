@@ -481,7 +481,7 @@ pub fn tasks_tool_definition() -> ToolDefinition {
                           ~/.harness/tasks/<session-id>.md. Use `plan` once to set steps, \
                           `start` to begin a step, `done` (with optional `next_id`) to finish and \
                           advance in one call, `skip` or `fail` with an optional `note`, `add` to \
-                          append steps, `list` to view all steps, and `clear` to remove all."
+                          append steps, `list` to view all steps, and `clear` when done to reset."
                 .to_string(),
             parameters: json!({
                 "type": "object",

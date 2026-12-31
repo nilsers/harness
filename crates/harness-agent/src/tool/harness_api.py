@@ -1343,7 +1343,7 @@ def help(topic: Optional[str] = None) -> str:
         "- TestFailure: .name, .location, .message, .output, .snippet(max_lines=12)\n"
         "- h.code.status()/explore/map/outline/show/search/definition/references/callers/callees/impact/implementations/check/index -> CodeResult\n"
         "- h.mcp.search(query='') / h.mcp.describe(name) / h.mcp.call(name, arguments={}) -> lazy MCP tools\n"
-        "- h.skills.list() / h.skills.load(skill_id) | h.tasks.plan(steps)/start(id)/done(id, next_id=None)\n"
+        "- h.skills.list() / h.skills.load(skill_id) | h.tasks.plan(steps)/start(id)/done(id, next_id=None)/clear()\n"
         "- h.decisions.append(context, decision, ...)/list()/markdown() -> append-only decision log\n"
         "- CodeResult: .ok, .data, .provenance, .stale_files, .items, .summary(max_items=20)\n"
         "- h.help(topic=None): topics = 'verify', 'fmt_check', 'clippy', 'run_tests', 'TestRun', 'TestFailure', 'code', 'CodeResult'"
