@@ -478,10 +478,12 @@ pub fn tasks_tool_definition() -> ToolDefinition {
         function: FunctionDefinition {
             name: TASKS_TOOL_NAME.to_string(),
             description: "Manage a durable per-session checklist stored outside context in \
-                          ~/.harness/tasks/<session-id>.md. Use `plan` once to set steps, \
-                          `start` to begin a step, `done` (with optional `next_id`) to finish and \
-                          advance in one call, `skip` or `fail` with an optional `note`, `add` to \
-                          append steps, `list` to view all steps, and `clear` when done to reset."
+                          ~/.harness/tasks/<session-id>.md. Use `plan` to set or replace steps \
+                          (keep at most 9 tasks at a time; split large tasks between turns when \
+                          needed), `start` to begin a step, `done` (with optional `next_id`) to \
+                          finish and advance in one call, `skip` or `fail` with an optional \
+                          `note`, `add` to append steps, `list` to view all steps, and `clear` \
+                          when done to reset."
                 .to_string(),
             parameters: json!({
                 "type": "object",

@@ -38,7 +38,7 @@ pub fn append_tools_section(
 }
 
 pub const TASKS_PROMPT_SECTION: &str = "# Task Tracking
-Use `tasks` (`plan`, `start`, `done` with `next_id`, `skip`, `fail`, `clear`) for multi-step work instead of repeating checklists in prose. Call `clear` when tasks are completed and you move on to new work that does not need tasks.
+Use `tasks` (`plan`, `add`, `start`, `done` with `next_id`, `skip`, `fail`, `clear`) for multi-step work instead of repeating checklists in prose. Update the task list between turns when scope changes or a large task should be split into smaller steps, keeping at most 9 tasks at a time. Call `clear` when tasks are completed and you move on to new work that does not need tasks.
 Transform tasks into verifiable goals:
 - Add validation → Write tests for invalid inputs, then make them pass
 - Fix the bug → Write a test that reproduces it, then make it pass
