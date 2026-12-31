@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Surface the engineering decision log to users in both the TUI and headless `--goal` mode: emit `AgentEvent::DecisionsUpdated` from `h.decisions.append` and session load/bind, expose `decisions` and `decisions_enabled` on `AgentSnapshot`, show a toast on new entries and a `DECISIONS n (m HITL)` status-footer pill when entries exist, add a scrollable decision log modal (`Ctrl+L`) plus `/decisions [print|on|off|path]`, print live `[decision]` lines and an end-of-goal Markdown log in headless mode, and emit `decisions_updated` payloads in `--json` mode (`agent::tests::python_ipc_decisions_append_persists_per_session`, `ui::tests::decisions_footer_pill_and_modal_render_entries`, `events::tests::decisions_updated_json_payload_has_expected_schema`, `./scripts/check.sh`). [#786632b]
+
 ## [3.11.1] – 2026-12-30
 
 ### Fixed
