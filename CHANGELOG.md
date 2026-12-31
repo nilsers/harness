@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Register the preloaded `execute_code` harness API module under `sys.modules["h"]` and `sys.modules["harness"]` in addition to `sys.modules["harness_api"]` so `import h`, `import harness`, and `from h import ...` resolve to the preloaded `h` global instead of raising `ModuleNotFoundError` (`tool::tests::h_and_harness_can_be_imported_as_modules`, `./scripts/check.sh`). [#1f10f0f]
+
 ## [3.12.0] – 2026-12-31
 
 ### Added
