@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Add success-criteria rules to the base system prompt, instruct the agent in `TASKS_PROMPT_SECTION` to turn tasks into verifiable goals and call `clear` when moving to work that does not need tasks, and document `clear` in the `tasks` tool description and `h.help()` (`./scripts/check.sh` passed, clippy clean, tests green). [#be27945]
+
 ## [3.12.1] – 2026-12-31
 
 ### Fixed
