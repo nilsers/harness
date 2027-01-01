@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Add named provider profiles (`~/.harness/providers.json`, `harness providers`, `--provider`) and a two-step Provider → Model picker in `harness-tui` with live endpoint discovery (`AgentHandle::list_models_for_endpoint`) and live provider/model switching (`AgentHandle::set_provider_model`). Add `crates/harness-server` and `harness serve` (`serve`, `pair`, `token`, `install`, `uninstall`) exposing a Tailscale-ready `/v1` REST + WebSocket daemon with bearer-token QR pairing, `launchd` installation, `caffeinate` idle-sleep prevention, and direct APNs HTTP/2 push notifications. Add the native SwiftUI iOS client under `mobile/ios/` with TUI-styled Markdown rendering, interactive approvals/elicitations, inline/viewport-scaled image previews, keyboard dismissal, and searchable Provider/Model/Reasoning-Effort pickers (`./scripts/check.sh` passed, `cargo test -p harness-server` 3/3 green, `HarnessAppTests` 4/4 green). [#ce7c0f2]
+
 ## [3.12.4] – 2026-12-31
 
 ### Changed
