@@ -1,6 +1,6 @@
 [package]
 name = "harness"
-version = "3.12.4"
+version = "3.13.0"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
@@ -12,7 +12,7 @@ clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
 harness_providers = { path = "../harness-providers", version = "3.0.1", package = "harness-providers" }
 harness_agent = { path = "../harness-agent", version = "3.0.0", package = "harness-agent" }
-harness_server = { path = "../harness-server", version = "3.12.4", package = "harness-server" }
+harness_server = { path = "../harness-server", version = "3.13.0", package = "harness-server" }
 harness-tui = { path = "../harness-tui", version = "3.0.0", package = "harness-tui" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
