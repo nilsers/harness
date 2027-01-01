@@ -778,6 +778,7 @@ pub trait Provider: Send + Sync {
     }
     fn set_reasoning_effort(&self, _effort: Option<ReasoningEffort>) {}
     fn set_model(&self, _model: String) {}
+    fn set_endpoint(&self, _base_url: String, _api_key: Option<String>) {}
     fn reported_context_window(&self, _model: &str) -> Option<u64> {
         None
     }
@@ -789,6 +790,13 @@ pub trait Provider: Send + Sync {
     }
     async fn list_models(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
+    }
+    async fn list_models_for_endpoint(
+        &self,
+        _base_url: &str,
+        _api_key: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.list_models().await
     }
     async fn chat_completion(
         &self,

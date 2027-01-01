@@ -6,5 +6,6 @@ members = [
     "crates/harness-code",
     "crates/harness-mcp",
     "crates/harness-providers",
+    "crates/harness-server",
     "crates/harness-tui",
 ]

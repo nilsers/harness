@@ -258,14 +258,24 @@ pub(super) fn handle_effort_picker_key(
         _ => None,
     }
 }
-pub(super) fn handle_model_picker_key(
-    picker: &mut Option<crate::state::ModelSelection>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui) enum ModelPickerAction {
+    None,
+    Select {
+        model: String,
+        provider: Option<crate::state::ProviderOption>,
+    },
+    BackToProviders,
+}
+
+pub(in crate::tui) fn handle_provider_picker_key(
+    picker: &mut Option<crate::state::ProviderSelection>,
     key: KeyEvent,
-) -> Option<String> {
+) -> Option<crate::state::ProviderOption> {
     let sel = picker.as_mut()?;
 
     if sel.filter.active {
-        let len = sel.filtered_models().len();
+        let len = sel.filtered_providers().len();
         handle_filter_keys(
             &mut sel.filter,
             &mut sel.selected_index,
@@ -277,7 +287,7 @@ pub(super) fn handle_model_picker_key(
         return None;
     }
 
-    let filtered_len = sel.filtered_models().len();
+    let filtered_len = sel.filtered_providers().len();
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             sel.selected_index = sel.selected_index.saturating_sub(1);
@@ -295,9 +305,9 @@ pub(super) fn handle_model_picker_key(
         }
         KeyCode::Enter => {
             let chosen = sel
-                .filtered_models()
+                .filtered_providers()
                 .get(sel.selected_index)
-                .map(|m| (*m).to_string());
+                .map(|p| (*p).clone());
             *picker = None;
             chosen
         }
@@ -311,6 +321,76 @@ pub(super) fn handle_model_picker_key(
             None
         }
         _ => None,
+    }
+}
+
+pub(in crate::tui) fn handle_model_picker_key(
+    picker: &mut Option<crate::state::ModelSelection>,
+    key: KeyEvent,
+) -> ModelPickerAction {
+    let Some(sel) = picker.as_mut() else {
+        return ModelPickerAction::None;
+    };
+
+    if sel.filter.active {
+        let len = sel.filtered_models().len();
+        handle_filter_keys(
+            &mut sel.filter,
+            &mut sel.selected_index,
+            &mut sel.scroll_offset,
+            &key,
+            len,
+        );
+        sel.clamp_selection();
+        return ModelPickerAction::None;
+    }
+
+    let filtered_len = sel.filtered_models().len();
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            sel.selected_index = sel.selected_index.saturating_sub(1);
+            ModelPickerAction::None
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if sel.selected_index + 1 < filtered_len {
+                sel.selected_index += 1;
+            }
+            ModelPickerAction::None
+        }
+        KeyCode::Char('/') => {
+            sel.filter.active = true;
+            ModelPickerAction::None
+        }
+        KeyCode::Enter => {
+            let chosen = sel
+                .filtered_models()
+                .get(sel.selected_index)
+                .map(|m| (*m).to_string());
+            let provider = sel.provider.clone();
+            *picker = None;
+            match chosen {
+                Some(model) => ModelPickerAction::Select { model, provider },
+                None => ModelPickerAction::None,
+            }
+        }
+        KeyCode::Backspace if sel.provider.is_some() => {
+            *picker = None;
+            ModelPickerAction::BackToProviders
+        }
+        KeyCode::Esc => {
+            if !sel.filter.text.is_empty() {
+                sel.filter.clear();
+                sel.clamp_selection();
+                ModelPickerAction::None
+            } else if sel.provider.is_some() {
+                *picker = None;
+                ModelPickerAction::BackToProviders
+            } else {
+                *picker = None;
+                ModelPickerAction::None
+            }
+        }
+        _ => ModelPickerAction::None,
     }
 }
 pub(super) fn handle_skill_picker_key(

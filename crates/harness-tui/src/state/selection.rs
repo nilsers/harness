@@ -112,12 +112,105 @@ impl EffortSelection {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderOption {
+    pub name: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub is_mlx: bool,
+    pub source_label: &'static str,
+    pub is_active: bool,
+}
+
+pub struct ProviderSelection {
+    pub providers: Vec<ProviderOption>,
+    pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub filter: FilterState,
+}
+
+impl ProviderSelection {
+    pub fn from_config(
+        cfg: &harness_agent::providers::ProvidersConfig,
+        current_base_url: &str,
+        current_is_mlx: bool,
+    ) -> Self {
+        let normalized_current = current_base_url.trim().trim_end_matches('/');
+        let mut user_items = Vec::new();
+        let mut builtin_items = Vec::new();
+        let mut matched_current = false;
+
+        for (name, (profile, source)) in cfg.merged() {
+            let normalized = profile.normalized_base_url();
+            let is_active = !normalized_current.is_empty() && normalized == normalized_current;
+            if is_active {
+                matched_current = true;
+            }
+            let is_mlx = profile.is_mlx();
+            let opt = ProviderOption {
+                name,
+                base_url: profile.base_url,
+                api_key: None,
+                is_mlx,
+                source_label: source.label(),
+                is_active,
+            };
+            match source {
+                harness_agent::providers::ProviderSource::User => user_items.push(opt),
+                harness_agent::providers::ProviderSource::BuiltIn => builtin_items.push(opt),
+            }
+        }
+
+        let mut providers = Vec::with_capacity(user_items.len() + builtin_items.len() + 1);
+        if !matched_current && !normalized_current.is_empty() {
+            providers.push(ProviderOption {
+                name: "current".to_string(),
+                base_url: normalized_current.to_string(),
+                api_key: None,
+                is_mlx: current_is_mlx,
+                source_label: "current",
+                is_active: true,
+            });
+        }
+        providers.extend(user_items);
+        providers.extend(builtin_items);
+
+        let selected_index = providers.iter().position(|p| p.is_active).unwrap_or(0);
+        Self {
+            providers,
+            selected_index,
+            scroll_offset: 0,
+            filter: FilterState::default(),
+        }
+    }
+
+    pub fn filtered_providers(&self) -> Vec<&ProviderOption> {
+        let needle = self.filter.text.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.providers.iter().collect();
+        }
+        self.providers
+            .iter()
+            .filter(|p| {
+                p.name.to_ascii_lowercase().contains(&needle)
+                    || p.base_url.to_ascii_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let len = self.filtered_providers().len();
+        clamp_index(&mut self.selected_index, &mut self.scroll_offset, len);
+    }
+}
+
 pub struct ModelSelection {
     pub models: Vec<String>,
     pub context_windows: std::collections::BTreeMap<String, u64>,
     pub selected_index: usize,
     pub scroll_offset: usize,
     pub current_model: String,
+    pub provider: Option<ProviderOption>,
     pub filter: FilterState,
 }
 
@@ -132,23 +225,28 @@ impl ModelSelection {
                 (m.clone(), b.context_window)
             })
             .collect();
-        Self::build(models, context_windows, current_model)
+        Self::build(models, context_windows, current_model, None)
     }
 
-    pub fn with_budgets(entries: Vec<(String, ModelBudgets)>, current_model: String) -> Self {
+    pub fn with_provider_budgets(
+        entries: Vec<(String, ModelBudgets)>,
+        current_model: String,
+        provider: Option<ProviderOption>,
+    ) -> Self {
         let mut models = Vec::with_capacity(entries.len());
         let mut context_windows = std::collections::BTreeMap::new();
         for (id, budgets) in entries {
             context_windows.insert(id.clone(), budgets.context_window);
             models.push(id);
         }
-        Self::build(models, context_windows, current_model)
+        Self::build(models, context_windows, current_model, provider)
     }
 
     fn build(
         models: Vec<String>,
         context_windows: std::collections::BTreeMap<String, u64>,
         current_model: String,
+        provider: Option<ProviderOption>,
     ) -> Self {
         let selected_index = models.iter().position(|m| m == &current_model).unwrap_or(0);
         Self {
@@ -157,6 +255,7 @@ impl ModelSelection {
             selected_index,
             scroll_offset: 0,
             current_model,
+            provider,
             filter: FilterState::default(),
         }
     }

@@ -7,7 +7,8 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
 use crate::state::{
-    selection_window, EffortSelection, ModelSelection, SessionSelection, UpgradeSelection,
+    selection_window, EffortSelection, ModelSelection, ProviderSelection, SessionSelection,
+    UpgradeSelection,
 };
 use crate::theme::Palette;
 use harness_agent::session::{format_date, Session};
@@ -90,6 +91,125 @@ pub(in crate::ui) fn render_effort_selection(
     );
 }
 
+pub(in crate::ui) fn render_provider_selection(
+    frame: &mut Frame,
+    area: Rect,
+    sel: &ProviderSelection,
+    palette: &Palette,
+) {
+    let popup = centered_rect(72, 54, area);
+    frame.render_widget(Clear, popup);
+
+    let filtered = sel.filtered_providers();
+    let selected_index = if filtered.is_empty() {
+        0
+    } else {
+        sel.selected_index.min(filtered.len() - 1)
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(
+            Style::default()
+                .fg(palette.cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .title(format!(" Select Provider ({}) ", filtered.len()));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let show_filter = sel.filter.is_shown();
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(u16::from(show_filter)),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    if show_filter {
+        let cursor = if sel.filter.active { "▌" } else { "" };
+        let filter_line = Line::from(vec![
+            Span::styled(" FILTER ", badge_style(palette.cyan)),
+            Span::raw(format!(" {}{cursor}", sel.filter.text)),
+        ]);
+        frame.render_widget(Paragraph::new(filter_line), sections[0]);
+    }
+
+    let visible_rows = sections[1].height.max(1) as usize;
+    let (selected_index, scroll_offset) =
+        selection_window(selected_index, sel.scroll_offset, visible_rows);
+
+    let mut lines = Vec::new();
+    if filtered.is_empty() {
+        let msg = if sel.filter.text.is_empty() {
+            "  (no providers configured)"
+        } else {
+            "  (no providers match filter)"
+        };
+        lines.push(Line::from(Span::styled(msg, muted_style())));
+    } else {
+        for (idx, provider) in filtered
+            .iter()
+            .enumerate()
+            .skip(scroll_offset)
+            .take(visible_rows)
+        {
+            let is_selected = idx == selected_index;
+            let marker = if is_selected {
+                "▸"
+            } else if provider.is_active {
+                "*"
+            } else {
+                " "
+            };
+            let active_tag = if provider.is_active { "  (active)" } else { "" };
+            let meta = format!(
+                "  {}  [{}]{active_tag}",
+                provider.base_url, provider.source_label
+            );
+            let style = if is_selected {
+                badge_style(palette.cyan)
+            } else if provider.is_active {
+                Style::default()
+                    .fg(palette.green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let row = if is_selected {
+                Line::from(Span::styled(
+                    format!("{marker} {}{meta}", provider.name),
+                    style,
+                ))
+            } else {
+                Line::from(vec![
+                    Span::styled(format!("{marker} {}", provider.name), style),
+                    Span::styled(meta, muted_style()),
+                ])
+            };
+            lines.push(row);
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), sections[1]);
+
+    if filtered.len() > visible_rows {
+        let max_s = filtered.len().saturating_sub(visible_rows);
+        render_vertical_scrollbar(frame, sections[1], max_s, scroll_offset.min(max_s));
+    }
+
+    frame.render_widget(
+        Paragraph::new(nav_footer(&[
+            (" j/k ", "Nav"),
+            (" Enter ", "Models"),
+            (" / ", "Filter"),
+            (" Esc ", "Close"),
+        ])),
+        sections[2],
+    );
+}
+
 pub(in crate::ui) fn render_model_selection(
     frame: &mut Frame,
     area: Rect,
@@ -110,6 +230,10 @@ pub(in crate::ui) fn render_model_selection(
         sel.selected_index.min(filtered.len() - 1)
     };
 
+    let title = match sel.provider.as_ref() {
+        Some(p) => format!(" Select Model · {} ({}) ", p.name, filtered.len()),
+        None => format!(" Select Model ({}) ", filtered.len()),
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(
@@ -117,7 +241,7 @@ pub(in crate::ui) fn render_model_selection(
                 .fg(palette.cyan)
                 .add_modifier(Modifier::BOLD),
         )
-        .title(format!(" Select Model ({}) ", filtered.len()));
+        .title(title);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -203,12 +327,17 @@ pub(in crate::ui) fn render_model_selection(
         render_vertical_scrollbar(frame, sections[1], max_s, scroll_offset.min(max_s));
     }
 
+    let esc_label = if sel.provider.is_some() {
+        "Back"
+    } else {
+        "Close"
+    };
     frame.render_widget(
         Paragraph::new(nav_footer(&[
             (" j/k ", "Nav"),
             (" Enter ", "Select"),
             (" / ", "Filter"),
-            (" Esc ", "Close"),
+            (" Esc ", esc_label),
         ])),
         sections[2],
     );

@@ -840,8 +840,41 @@ impl<C: Provider> Agent<C> {
         self.recompute_budgets()
     }
 
+    pub fn set_provider_model(
+        &mut self,
+        base_url: String,
+        api_key: Option<String>,
+        is_mlx: bool,
+        model: String,
+    ) -> ModelSwitchOutcome {
+        self.client.set_endpoint(base_url, api_key);
+        self.is_mlx = is_mlx;
+        self.set_model(model)
+    }
+
     pub async fn list_models(&mut self) -> anyhow::Result<Vec<(String, ModelBudgets)>> {
         let ids = self.client.list_models().await?;
+        self.refresh_snapshot();
+        let _ = self.recompute_budgets();
+        let out = ids
+            .into_iter()
+            .map(|id| {
+                let b = self.budgets_for_model(&id);
+                (id, b)
+            })
+            .collect();
+        Ok(out)
+    }
+
+    pub async fn list_models_for_endpoint(
+        &mut self,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> anyhow::Result<Vec<(String, ModelBudgets)>> {
+        let ids = self
+            .client
+            .list_models_for_endpoint(base_url, api_key)
+            .await?;
         self.refresh_snapshot();
         let _ = self.recompute_budgets();
         let out = ids

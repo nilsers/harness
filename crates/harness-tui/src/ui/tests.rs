@@ -1246,6 +1246,61 @@ fn renders_model_selection_modal_with_active_marker_and_filtering() {
 }
 
 #[test]
+fn renders_provider_selection_modal_with_user_first_and_provider_model_title() -> anyhow::Result<()>
+{
+    use crate::state::ProviderSelection;
+    use harness_agent::providers::ProvidersConfig;
+
+    let mut app = UiState::new(
+        "qwen3-coder".to_string(),
+        "/tmp/test".to_string(),
+        true,
+        ExecutionMode::Auto,
+        Theme::Ansi,
+    );
+    let cfg = ProvidersConfig::parse(
+        r#"{
+            "providers": {
+                "splash": { "base_url": "http://127.0.0.1:8000/v1", "mlx": true },
+                "openrouter": { "base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY" }
+            }
+        }"#,
+    )?;
+    let sel = ProviderSelection::from_config(&cfg, "http://127.0.0.1:8000/v1", true);
+    let active_provider = sel
+        .providers
+        .get(sel.selected_index)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("missing selected provider"))?;
+    assert_eq!(active_provider.name, "splash");
+    assert!(active_provider.is_active);
+    app.provider_selection = Some(sel);
+
+    let mut terminal = Terminal::new(TestBackend::new(90, 20))?;
+    draw(&mut terminal, &mut app, &Palette::ansi())?;
+    let rendered = buffer_to_string(&terminal);
+    assert!(rendered.contains("Select Provider ("), "modal:\n{rendered}");
+    assert!(rendered.contains("splash"), "splash:\n{rendered}");
+    assert!(rendered.contains("(active)"), "active:\n{rendered}");
+    assert!(rendered.contains("openrouter"), "openrouter:\n{rendered}");
+
+    // Step 2: model selection shows provider name in title and Esc: Back.
+    app.provider_selection = None;
+    let mut model_sel =
+        ModelSelection::new(vec!["anthropic/claude-sonnet-4".to_string()], String::new());
+    model_sel.provider = Some(active_provider);
+    app.model_selection = Some(model_sel);
+    draw(&mut terminal, &mut app, &Palette::ansi())?;
+    let step2 = buffer_to_string(&terminal);
+    assert!(
+        step2.contains("Select Model · splash (1)"),
+        "step2:\n{step2}"
+    );
+    assert!(step2.contains("Back"), "step2 footer:\n{step2}");
+    Ok(())
+}
+
+#[test]
 fn effort_selection_filters_options_by_supported_efforts() {
     use harness_agent::config::ReasoningEffort;
     let sel = crate::state::EffortSelection::with_supported(

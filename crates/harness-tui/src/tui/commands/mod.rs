@@ -13,6 +13,7 @@ pub(crate) mod misc_cmds;
 mod session_cmds;
 
 use agent_cmds::*;
+pub(super) use agent_cmds::{fetch_models_for_provider, open_provider_picker};
 use misc_cmds::*;
 use session_cmds::*;
 

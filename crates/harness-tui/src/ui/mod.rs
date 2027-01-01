@@ -32,9 +32,9 @@ use input::{input_prefix, render_input, InputView};
 use overlays::{
     render_approval_modal, render_decisions_modal, render_effort_selection,
     render_elicitation_modal, render_help_overlay, render_mcp_selection,
-    render_mention_autocomplete, render_model_selection, render_session_selection,
-    render_session_sidebar, render_skill_selection, render_slash_autocomplete,
-    render_system_prompt_modal, render_upgrade_selection,
+    render_mention_autocomplete, render_model_selection, render_provider_selection,
+    render_session_selection, render_session_sidebar, render_skill_selection,
+    render_slash_autocomplete, render_system_prompt_modal, render_upgrade_selection,
 };
 use tasks::{
     render_tasks_bar, render_tasks_drawer, tasks_bar_height, tasks_drawer_height, TasksBarProps,
@@ -342,6 +342,9 @@ pub fn render(
     }
     if let Some(ref sel) = app.session_selection {
         render_session_selection(frame, area, sel, palette);
+    }
+    if let Some(ref sel) = app.provider_selection {
+        render_provider_selection(frame, area, sel, palette);
     }
     if let Some(ref sel) = app.model_selection {
         render_model_selection(frame, area, sel, palette);
@@ -814,6 +817,16 @@ fn render_status_footer(frame: &mut Frame, area: Rect, app: &UiState, palette: &
             "Set Effort",
             Some(palette.green),
         );
+        push_shortcut(&mut modal_spans, " Esc ", "Close", None);
+    } else if app.provider_selection.is_some() {
+        push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));
+        push_shortcut(
+            &mut modal_spans,
+            " Enter ",
+            "List Models",
+            Some(palette.green),
+        );
+        push_shortcut(&mut modal_spans, " / ", "Filter", None);
         push_shortcut(&mut modal_spans, " Esc ", "Close", None);
     } else if app.model_selection.is_some() {
         push_shortcut(&mut modal_spans, " j/k ", "Navigate", Some(palette.cyan));

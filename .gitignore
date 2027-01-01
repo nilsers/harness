@@ -6,3 +6,6 @@
 *.log
 
 .harness/scip/
+mobile/ios/build/
+mobile/ios/HarnessApp.xcodeproj/
+mobile/ios/Local.xcconfig

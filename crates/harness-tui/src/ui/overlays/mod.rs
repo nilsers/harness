@@ -27,8 +27,8 @@ pub(super) use elicitation::render_elicitation_modal;
 pub(super) use help::render_help_overlay;
 pub(super) use mcp::render_mcp_selection;
 pub(super) use pickers::{
-    render_effort_selection, render_model_selection, render_session_selection,
-    render_upgrade_selection,
+    render_effort_selection, render_model_selection, render_provider_selection,
+    render_session_selection, render_upgrade_selection,
 };
 pub(super) use prompt::render_system_prompt_modal;
 pub(super) use sidebar::render_session_sidebar;

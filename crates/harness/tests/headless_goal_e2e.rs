@@ -634,3 +634,207 @@ fn invalid_expectations_fail_before_interactive_or_goal_startup(
     }
     Ok(())
 }
+
+#[test]
+fn provider_profile_from_file_uses_base_url_model_and_api_key_env(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let workdir = unique_dir("provider-profile")?;
+    let home = unique_dir("provider-profile-home")?;
+    let mock = MockLlm::start()?;
+    let harness_dir = home.join(".harness");
+    std::fs::create_dir_all(&harness_dir)?;
+    std::fs::write(
+        harness_dir.join("providers.json"),
+        serde_json::to_string_pretty(&json!({
+            "providers": {
+                "custom-local": {
+                    "base_url": mock.base_url(),
+                    "model": "custom-local-model",
+                    "api_key_env": "CUSTOM_PROVIDER_KEY"
+                }
+            }
+        }))?,
+    )?;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_harness"));
+    clear_provider_env(&mut command);
+    let output = command
+        .args([
+            "--provider",
+            "custom-local",
+            "--goal",
+            "Create greeting.txt containing hello and verify it",
+            "--json",
+            "--yolo",
+            "--no-stream",
+            "--no-tasks",
+            "--max-goal-iterations",
+            "10",
+            "--timeout",
+            "30",
+        ])
+        .arg("--workdir")
+        .arg(&workdir)
+        .env("HOME", &home)
+        .env("CUSTOM_PROVIDER_KEY", "custom-secret")
+        .env_remove("HARNESS_YOLO")
+        .current_dir(&workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "provider profile run failed: status={} stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    let requests = mock
+        .requests
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let chat_requests: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "POST" && request.path == "/v1/chat/completions")
+        .collect();
+    assert!(!chat_requests.is_empty());
+    for request in chat_requests {
+        assert_eq!(request.body["model"], "custom-local-model");
+        assert_eq!(
+            request.header("authorization"),
+            Some("Bearer custom-secret")
+        );
+    }
+    drop(requests);
+    let _ = std::fs::remove_dir_all(&workdir);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
+fn provider_default_and_per_endpoint_model_memory_do_not_leak(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let workdir = unique_dir("provider-default")?;
+    let home = unique_dir("provider-default-home")?;
+    let mock = MockLlm::start()?;
+    let harness_dir = home.join(".harness");
+    std::fs::create_dir_all(&harness_dir)?;
+    std::fs::write(
+        harness_dir.join("providers.json"),
+        serde_json::to_string_pretty(&json!({
+            "default": "local-mock",
+            "providers": {
+                "local-mock": {
+                    "base_url": mock.base_url()
+                }
+            }
+        }))?,
+    )?;
+    std::fs::write(
+        harness_dir.join("prefs.json"),
+        serde_json::to_string_pretty(&json!({
+            "model": "anthropic/claude-sonnet-4",
+            "models_by_base_url": {
+                mock.base_url(): "local-remembered"
+            }
+        }))?,
+    )?;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_harness"));
+    clear_provider_env(&mut command);
+    let output = command
+        .args([
+            "--goal",
+            "Create greeting.txt containing hello and verify it",
+            "--json",
+            "--yolo",
+            "--no-stream",
+            "--no-tasks",
+            "--max-goal-iterations",
+            "10",
+            "--timeout",
+            "30",
+        ])
+        .arg("--workdir")
+        .arg(&workdir)
+        .env("HOME", &home)
+        .env("OPENAI_API_KEY", "sk-should-not-leak-to-local")
+        .env_remove("HARNESS_YOLO")
+        .current_dir(&workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "default provider run failed: status={} stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    let requests = mock
+        .requests
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let chat_requests: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "POST" && request.path == "/v1/chat/completions")
+        .collect();
+    assert!(!chat_requests.is_empty());
+    for request in chat_requests {
+        assert_eq!(request.body["model"], "local-remembered");
+        assert_eq!(request.header("authorization"), None);
+    }
+    drop(requests);
+    let _ = std::fs::remove_dir_all(&workdir);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+#[test]
+fn providers_subcommand_init_list_and_unknown_provider_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home = unique_dir("providers-cli-home")?;
+
+    let init = Command::new(env!("CARGO_BIN_EXE_harness"))
+        .args(["providers", "init"])
+        .env("HOME", &home)
+        .output()?;
+    assert!(
+        init.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    assert!(home.join(".harness/providers.json").exists());
+
+    let list = Command::new(env!("CARGO_BIN_EXE_harness"))
+        .args(["providers", "list"])
+        .env("HOME", &home)
+        .output()?;
+    assert!(list.status.success());
+    let list_stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(list_stdout.contains("openrouter"), "stdout={list_stdout}");
+    assert!(list_stdout.contains("ollama"), "stdout={list_stdout}");
+    assert!(list_stdout.contains("[user]"), "stdout={list_stdout}");
+
+    let unknown = Command::new(env!("CARGO_BIN_EXE_harness"))
+        .args(["--provider", "nonexistent"])
+        .env("HOME", &home)
+        .output()?;
+    assert_eq!(unknown.status.code(), Some(2));
+    let unknown_stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(
+        unknown_stderr.contains("unknown provider 'nonexistent'"),
+        "stderr={unknown_stderr}"
+    );
+    assert!(
+        unknown_stderr.contains("openrouter"),
+        "stderr={unknown_stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}

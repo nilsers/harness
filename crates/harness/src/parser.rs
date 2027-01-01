@@ -21,12 +21,74 @@ pub enum SubCommand {
     Mcp(McpArgs),
     /// Sign in to a model provider
     Login(LoginArgs),
+    /// Manage named provider profiles in ~/.harness/providers.json (`list`, `path`, `init`)
+    Providers(ProvidersArgs),
+    /// Run the local mobile/remote daemon (`serve`, `pair`, `token`, `install`, `uninstall`)
+    Serve(ServeArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ServeArgs {
+    /// Local address to bind (default: 127.0.0.1:7842; expose remotely via `tailscale serve`)
+    #[arg(long, default_value = "127.0.0.1:7842")]
+    pub bind: String,
+
+    /// Allowed workspace root directories (repeatable; defaults to ~/workspace and ~)
+    #[arg(long = "root")]
+    pub roots: Vec<PathBuf>,
+
+    /// Disable macOS idle-sleep prevention (`caffeinate -i`) during active turns
+    #[arg(long, default_value_t = false)]
+    pub no_caffeinate: bool,
+
+    #[command(subcommand)]
+    pub command: Option<ServeCommands>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ServeCommands {
+    /// Print a QR code and connection details for pairing the Harness iOS app
+    Pair {
+        /// Override the server base URL (defaults to detected Tailscale HTTPS URL)
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Show or rotate the bearer authentication token
+    Token {
+        /// Generate and save a new random bearer token (invalidates existing paired devices)
+        #[arg(long, default_value_t = false)]
+        rotate: bool,
+    },
+    /// Install and load the macOS launchd user agent (`~/Library/LaunchAgents/dev.harness.serve.plist`)
+    Install,
+    /// Unload and remove the macOS launchd user agent
+    Uninstall,
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct LoginArgs {
     #[command(subcommand)]
     pub command: LoginCommands,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ProvidersArgs {
+    #[command(subcommand)]
+    pub command: Option<ProvidersCommands>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ProvidersCommands {
+    /// List configured and built-in providers
+    List,
+    /// Print the path to ~/.harness/providers.json
+    Path,
+    /// Create a starter ~/.harness/providers.json file
+    Init {
+        /// Overwrite an existing providers.json file
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand)]
@@ -236,6 +298,17 @@ pub struct Config {
         help_heading = "Model & Provider"
     )]
     pub openrouter: bool,
+
+    /// Select a named provider profile from ~/.harness/providers.json (or built-in: openai, openrouter, mlx, ollama, lmstudio)
+    #[arg(
+        short = 'p',
+        long = "provider",
+        env = "HARNESS_PROVIDER",
+        hide_env_values = true,
+        conflicts_with_all = ["mlx", "openrouter"],
+        help_heading = "Model & Provider"
+    )]
+    pub provider: Option<String>,
 
     /// API key for the OpenAI-compatible endpoint
     #[arg(
@@ -543,6 +616,7 @@ impl Default for Config {
             command: None,
             mlx: false,
             openrouter: false,
+            provider: None,
             api_key: None,
             base_url: None,
             model: None,
@@ -660,6 +734,32 @@ impl Config {
 pub fn explicit_api_key(matches: &clap::ArgMatches) -> Option<String> {
     if matches.value_source("api_key") == Some(clap::parser::ValueSource::CommandLine) {
         matches.get_one::<String>("api_key").cloned()
+    } else {
+        None
+    }
+}
+
+pub fn explicit_base_url(matches: &clap::ArgMatches) -> Option<String> {
+    if matches.value_source("base_url") == Some(clap::parser::ValueSource::CommandLine) {
+        matches.get_one::<String>("base_url").cloned()
+    } else {
+        None
+    }
+}
+
+pub fn explicit_model(matches: &clap::ArgMatches) -> Option<String> {
+    if matches.value_source("model") == Some(clap::parser::ValueSource::CommandLine) {
+        matches.get_one::<String>("model").cloned()
+    } else {
+        None
+    }
+}
+
+pub fn explicit_reasoning_effort(matches: &clap::ArgMatches) -> Option<ReasoningEffortArg> {
+    if matches.value_source("reasoning_effort") == Some(clap::parser::ValueSource::CommandLine) {
+        matches
+            .get_one::<ReasoningEffortArg>("reasoning_effort")
+            .copied()
     } else {
         None
     }
@@ -841,6 +941,7 @@ mod tests {
             command: None,
             mlx: false,
             openrouter: false,
+            provider: None,
             mcp_config: None,
             mcp_servers: None,
             eager_mcp: false,
@@ -1145,6 +1246,44 @@ mod tests {
         assert!(Config::try_parse_from(["harness", "--openrouter", "--mlx"]).is_err());
         assert!(Config::try_parse_from(["harness", "login"]).is_err());
         assert!(Config::try_parse_from(["harness", "login", "unknown"]).is_err());
+    }
+
+    #[test]
+    fn parses_provider_flag_conflicts_and_subcommands() {
+        let short = Config::parse_from(["harness", "-p", "ollama"]);
+        assert_eq!(short.provider.as_deref(), Some("ollama"));
+
+        let long = Config::parse_from(["harness", "--provider", "openrouter"]);
+        assert_eq!(long.provider.as_deref(), Some("openrouter"));
+
+        assert!(Config::try_parse_from(["harness", "--provider", "ollama", "--mlx"]).is_err());
+        assert!(
+            Config::try_parse_from(["harness", "--provider", "ollama", "--openrouter"]).is_err()
+        );
+
+        let list = Config::parse_from(["harness", "providers", "list"]);
+        assert!(matches!(
+            list.command,
+            Some(SubCommand::Providers(ProvidersArgs {
+                command: Some(ProvidersCommands::List)
+            }))
+        ));
+
+        let path = Config::parse_from(["harness", "providers", "path"]);
+        assert!(matches!(
+            path.command,
+            Some(SubCommand::Providers(ProvidersArgs {
+                command: Some(ProvidersCommands::Path)
+            }))
+        ));
+
+        let init = Config::parse_from(["harness", "providers", "init", "--force"]);
+        assert!(matches!(
+            init.command,
+            Some(SubCommand::Providers(ProvidersArgs {
+                command: Some(ProvidersCommands::Init { force: true })
+            }))
+        ));
     }
 
     #[test]

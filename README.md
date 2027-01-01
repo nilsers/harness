@@ -86,6 +86,15 @@ Or connect to a local MLX / oMLX server (defaults to `http://localhost:8000/v1`)
 harness --mlx
 ```
 
+Or select a named provider profile (built-in: `openai`, `openrouter`, `mlx`, `ollama`, `lmstudio`, or custom profiles in `~/.harness/providers.json`):
+
+```sh
+harness providers init          # create starter ~/.harness/providers.json
+harness providers list          # list configured and built-in providers
+harness -p openrouter           # use OpenRouter (after `harness login openrouter` or OPENROUTER_API_KEY)
+harness -p ollama               # use local Ollama (http://localhost:11434/v1)
+```
+
 Run a headless multi-step goal:
 
 ```sh
@@ -123,7 +132,8 @@ tools through the configured MCP manager.
 | --- | --- | --- |
 | `OPENAI_API_KEY` | `--api-key` | API key for OpenAI-compatible endpoint |
 | `OPENAI_BASE_URL` | `--base-url` | Base URL (default: `https://api.openai.com/v1`, or `http://localhost:8000/v1` with `--mlx`) |
-| `OPENAI_MODEL` | `--model` | Model name (default: `gpt-4o`, auto-detected with `--mlx`) |
+| `OPENAI_MODEL` | `--model` | Model name (default: `gpt-4o`, auto-detected with `--mlx` or local/OpenRouter providers) |
+| `HARNESS_PROVIDER` | `-p`, `--provider` | Named provider profile from `~/.harness/providers.json` (or built-in: `openai`, `openrouter`, `mlx`, `ollama`, `lmstudio`) |
 | `OPENAI_REASONING_EFFORT` | `--reasoning-effort` | Reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `HARNESS_THEME` | `--theme` | TUI theme: `ansi`, `dark`, `light` (auto-detects `dark`/`light` when omitted) |
 | `HARNESS_DEBUG` | `--debug` | Enable file-backed debug logging |

@@ -6,11 +6,13 @@ use tokio::sync::mpsc;
 
 use harness_agent::agent::{AgentEvent, AgentHandle};
 
-use super::super::commands::apply_model_switch_to_app;
+use super::super::commands::{
+    apply_model_switch_to_app, fetch_models_for_provider, open_provider_picker,
+};
 use super::pickers::{
     apply_session_picker_action, handle_effort_picker_key, handle_mcp_picker_key,
-    handle_model_picker_key, handle_session_picker_key, handle_skill_picker_key, McpPickerAction,
-    SkillPickerAction,
+    handle_model_picker_key, handle_provider_picker_key, handle_session_picker_key,
+    handle_skill_picker_key, McpPickerAction, ModelPickerAction, SkillPickerAction,
 };
 use crate::state::{ToastLevel, UiState};
 
@@ -36,16 +38,52 @@ pub(super) async fn handle_picker_keys(
         return true;
     }
 
-    if app.model_selection.is_some() {
-        if let Some(chosen_model) = handle_model_picker_key(&mut app.model_selection, key) {
+    if app.provider_selection.is_some() {
+        if let Some(chosen_provider) = handle_provider_picker_key(&mut app.provider_selection, key)
+        {
             if active_task.is_some() {
                 app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
                 return true;
             }
-            if let Some(outcome) = agent.set_model(chosen_model.clone()).await {
-                app.reasoning_effort = agent.snapshot().reasoning_effort;
-                apply_model_switch_to_app(app, &chosen_model, outcome);
+            fetch_models_for_provider(app, agent, chosen_provider);
+        }
+        return true;
+    }
+
+    if app.model_selection.is_some() {
+        match handle_model_picker_key(&mut app.model_selection, key) {
+            ModelPickerAction::Select { model, provider } => {
+                if active_task.is_some() {
+                    app.show_toast("Wait for current turn to finish", ToastLevel::Warning);
+                    return true;
+                }
+                let outcome = match provider {
+                    Some(ref p) if p.source_label != "current" => {
+                        let out = agent
+                            .set_provider_model(
+                                p.base_url.clone(),
+                                p.api_key.clone(),
+                                p.is_mlx,
+                                model.clone(),
+                            )
+                            .await;
+                        if out.is_some() {
+                            app.base_url = p.base_url.trim().trim_end_matches('/').to_string();
+                            app.is_mlx = p.is_mlx;
+                        }
+                        out
+                    }
+                    _ => agent.set_model(model.clone()).await,
+                };
+                if let Some(outcome) = outcome {
+                    app.reasoning_effort = agent.snapshot().reasoning_effort;
+                    apply_model_switch_to_app(app, &model, outcome);
+                }
             }
+            ModelPickerAction::BackToProviders => {
+                open_provider_picker(app);
+            }
+            ModelPickerAction::None => {}
         }
         return true;
     }

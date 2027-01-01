@@ -154,7 +154,7 @@ sed -i.bak "s/\[Unreleased\]/[$VERSION] – $TODAY/" CHANGELOG.md
 rm CHANGELOG.md.bak
 
 # Bump version in workspace manifests and sync Cargo.lock
-for manifest in crates/harness/Cargo.toml crates/harness-agent/Cargo.toml crates/harness-code/Cargo.toml crates/harness-mcp/Cargo.toml crates/harness-providers/Cargo.toml crates/harness-tui/Cargo.toml; do
+for manifest in crates/harness/Cargo.toml crates/harness-agent/Cargo.toml crates/harness-code/Cargo.toml crates/harness-mcp/Cargo.toml crates/harness-providers/Cargo.toml crates/harness-server/Cargo.toml crates/harness-tui/Cargo.toml; do
   MANIFEST="$manifest" VERSION="$VERSION" python3 - <<'PY'
 import os
 import re
@@ -179,10 +179,14 @@ sed -i.bak "/harness_code =/s/version = \"[^\"]*\"/version = \"$VERSION\"/" crat
 rm crates/harness-agent/Cargo.toml.bak
 sed -i.bak "/harness_agent =/s/version = \"[^\"]*\"/version = \"$VERSION\"/" crates/harness-tui/Cargo.toml
 rm crates/harness-tui/Cargo.toml.bak
+sed -i.bak "/harness_agent =/s/version = \"[^\"]*\"/version = \"$VERSION\"/" crates/harness-server/Cargo.toml
+rm crates/harness-server/Cargo.toml.bak
+sed -i.bak "/harness_server =/s/version = \"[^\"]*\"/version = \"$VERSION\"/" crates/harness/Cargo.toml
+rm crates/harness/Cargo.toml.bak
 cargo update -w --offline >/dev/null 2>&1 || cargo check --quiet
 
 # Stage changes
-git add CHANGELOG.md crates/harness/Cargo.toml crates/harness-agent/Cargo.toml crates/harness-code/Cargo.toml crates/harness-mcp/Cargo.toml crates/harness-providers/Cargo.toml crates/harness-tui/Cargo.toml Cargo.lock
+git add CHANGELOG.md crates/harness/Cargo.toml crates/harness-agent/Cargo.toml crates/harness-code/Cargo.toml crates/harness-mcp/Cargo.toml crates/harness-providers/Cargo.toml crates/harness-server/Cargo.toml crates/harness-tui/Cargo.toml Cargo.lock
 
 # Commit
 git commit -m "chore: release v${VERSION}"

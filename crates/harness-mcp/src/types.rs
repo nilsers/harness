@@ -1,6 +1,7 @@
 //! Shared MCP types: tool metadata, server status, and RPC error mapping.
 
 use anyhow::anyhow;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use harness_providers::ToolDefinition;
@@ -32,7 +33,7 @@ pub struct McpPrompt {
     pub arguments: Vec<Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ElicitRequest {
     pub kind: ElicitKind,
     pub message: Option<String>,
@@ -40,14 +41,16 @@ pub struct ElicitRequest {
     pub url: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ElicitKind {
     Form,
     Url,
     Deprecated,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", content = "content", rename_all = "snake_case")]
 pub enum ElicitReply {
     Accept(Value),
     Cancel,

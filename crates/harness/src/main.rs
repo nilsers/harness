@@ -4,6 +4,7 @@ mod goal;
 mod jobs;
 mod openrouter;
 mod parser;
+mod serve;
 use anyhow::{Context, Result};
 use clap::{CommandFactory, FromArgMatches};
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use harness_agent::herdr::HerdrResumeDefaults;
 use harness_agent::llm::{ModelEntry, OpenAiClient};
 use harness_agent::model_limits::DEFAULT_MAX_OUTPUT_BYTES_CAP;
 use harness_agent::prefs::PrefsStore;
+use harness_agent::providers;
 use harness_agent::session::{format_relative_age, SessionStore};
 use harness_agent::tool::jobs::run_job_command;
 use harness_providers::Provider;
@@ -27,6 +29,9 @@ async fn main() -> Result<()> {
 
     let matches = Config::command().get_matches();
     let explicit_api_key = parser::explicit_api_key(&matches);
+    let explicit_base_url = parser::explicit_base_url(&matches);
+    let explicit_model = parser::explicit_model(&matches);
+    let explicit_reasoning_effort = parser::explicit_reasoning_effort(&matches);
     let mut parsed = Config::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
     let command = parsed.command.clone();
     if let Some(SubCommand::Login(login_args)) = &command {
@@ -36,13 +41,86 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if let Some(SubCommand::Providers(providers_args)) = &command {
+        let exit_code = run_providers_subcommand(providers_args);
+        if exit_code != 0 {
+            std::process::exit(exit_code);
+        }
+        return Ok(());
+    }
+
+    let providers_cfg = match providers::ProviderStore::load_global() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("Error: {err:#}");
+            std::process::exit(2);
+        }
+    };
+    let has_any_base_url = parsed
+        .base_url
+        .as_deref()
+        .is_some_and(|url| !url.trim().is_empty());
+    let requested_provider_name = parsed
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if !parsed.mlx && !parsed.openrouter && !has_any_base_url {
+                providers_cfg.default_provider_name().map(str::to_string)
+            } else {
+                None
+            }
+        });
+    let resolved_provider = match requested_provider_name {
+        Some(ref name) => match providers_cfg.resolve(name) {
+            Ok(resolved) => Some(resolved),
+            Err(err) => {
+                eprintln!("Error: {err:#}");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
+    let mut provider_reasoning_effort = None;
+    if let Some(ref resolved) = resolved_provider {
+        let has_explicit_base_url = explicit_base_url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty());
+        if !has_explicit_base_url {
+            parsed.base_url = Some(resolved.profile.base_url.clone());
+        }
+        if resolved.profile.is_mlx() {
+            parsed.mlx = true;
+        }
+        if resolved.profile.is_openrouter() {
+            parsed.openrouter = true;
+        }
+        let has_explicit_model = explicit_model
+            .as_deref()
+            .is_some_and(|model| !model.trim().is_empty());
+        if !has_explicit_model {
+            if let Some(ref model) = resolved.profile.model {
+                parsed.model = Some(model.clone());
+            }
+        }
+        if explicit_reasoning_effort.is_none() {
+            provider_reasoning_effort = resolved.profile.reasoning_effort;
+        }
+    }
+
     let openrouter_mode = parsed.openrouter
         || parsed
             .base_url
             .as_deref()
             .is_some_and(|url| url.trim().trim_end_matches('/') == DEFAULT_OPENROUTER_BASE_URL);
     if openrouter_mode {
-        let openrouter_env = std::env::var("OPENROUTER_API_KEY").ok();
+        let provider_env_key = resolved_provider
+            .as_ref()
+            .and_then(|resolved| resolved.profile.api_key_env.as_deref())
+            .and_then(|name| std::env::var(name.trim()).ok());
+        let openrouter_env = provider_env_key.or_else(|| std::env::var("OPENROUTER_API_KEY").ok());
         let has_higher_priority_key = [explicit_api_key.as_deref(), openrouter_env.as_deref()]
             .into_iter()
             .flatten()
@@ -58,16 +136,32 @@ async fn main() -> Result<()> {
                 }
             }
         };
+        let profile_inline_key = resolved_provider
+            .as_ref()
+            .and_then(|resolved| resolved.profile.api_key.as_deref());
         let openai_env = std::env::var("OPENAI_API_KEY").ok();
         parsed.api_key = openrouter::resolve_openrouter_api_key(
             explicit_api_key.as_deref(),
             openrouter_env.as_deref(),
-            stored.as_deref(),
+            stored.as_deref().or(profile_inline_key),
             openai_env.as_deref(),
+        );
+    } else if let Some(ref resolved) = resolved_provider {
+        let openai_env = std::env::var("OPENAI_API_KEY").ok();
+        parsed.api_key = providers::resolve_provider_api_key(
+            &resolved.profile,
+            explicit_api_key.as_deref(),
+            openai_env.as_deref(),
+            |name| std::env::var(name).ok(),
         );
     }
     let expectation_path = parsed.expectations.clone();
     let mut config = harness_agent::config::Config::from(parsed);
+    if explicit_reasoning_effort.is_none() {
+        if let Some(effort) = provider_reasoning_effort {
+            config.reasoning_effort = Some(effort);
+        }
+    }
     if let Some(path) = expectation_path {
         let input = std::fs::read_to_string(&path)
             .with_context(|| format!("Failed to read expectations pack '{}'", path.display()))?;
@@ -104,6 +198,11 @@ async fn main() -> Result<()> {
                 actual_path.display()
             ),
         );
+    }
+
+    if let Some(SubCommand::Serve(ref serve_args)) = command {
+        serve::run_serve_subcommand(serve_args, config).await?;
+        return Ok(());
     }
 
     if let Some(SubCommand::Jobs(ref jobs_args)) = command {
@@ -338,20 +437,22 @@ async fn main() -> Result<()> {
     let mut discovered_entries: Vec<ModelEntry> = Vec::new();
     let model = match config.explicit_model() {
         Some(m) => m,
-        None => match saved_prefs
-            .model
-            .as_deref()
-            .or_else(|| saved_prefs.model_for(&base_url))
-        {
+        None => match saved_prefs.model_for(&base_url) {
             Some(saved) => saved.to_string(),
-            None if config.mlx || openrouter_mode => {
+            None if config.mlx
+                || openrouter_mode
+                || harness_agent::config::is_local_base_url(&base_url) =>
+            {
                 let (first, entries) =
                     OpenAiClient::fetch_first_model_entry(&base_url, config.api_key.as_deref())
                         .await?;
                 discovered_entries = entries;
                 first
             }
-            None => DEFAULT_OPENAI_MODEL.to_string(),
+            None => saved_prefs
+                .model
+                .clone()
+                .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string()),
         },
     };
     let reasoning_effort = config.reasoning_effort.or(saved_prefs.reasoning_effort);
@@ -558,4 +659,69 @@ async fn main() -> Result<()> {
     mcp_manager.shutdown().await;
     tui_res?;
     Ok(())
+}
+
+#[allow(clippy::print_stdout, clippy::print_stderr)]
+fn run_providers_subcommand(args: &parser::ProvidersArgs) -> i32 {
+    let store = match providers::ProviderStore::global() {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("Error: {err:#}");
+            return 1;
+        }
+    };
+    match &args.command {
+        Some(parser::ProvidersCommands::Path) => {
+            println!("{}", store.path().display());
+            0
+        }
+        Some(parser::ProvidersCommands::Init { force }) => {
+            if store.path().exists() && !force {
+                eprintln!(
+                    "Error: {} already exists (pass --force to overwrite).",
+                    store.path().display()
+                );
+                return 2;
+            }
+            let template = providers::ProvidersConfig::starter_template();
+            if let Err(err) = store.save(&template) {
+                eprintln!("Error: {err:#}");
+                return 1;
+            }
+            println!(
+                "Created starter provider profiles at {}",
+                store.path().display()
+            );
+            0
+        }
+        None | Some(parser::ProvidersCommands::List) => {
+            let cfg = match store.load() {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    eprintln!("Error: {err:#}");
+                    return 2;
+                }
+            };
+            let default_name = cfg.default_provider_name();
+            for (name, (profile, source)) in cfg.merged() {
+                let default_tag = if default_name == Some(name.as_str()) {
+                    " [default]"
+                } else {
+                    ""
+                };
+                let model_part = profile
+                    .model
+                    .as_deref()
+                    .map(|m| format!("  model={m}"))
+                    .unwrap_or_default();
+                println!(
+                    "{:<14} {}  [{}]{default_tag}{model_part}",
+                    name,
+                    profile.base_url,
+                    source.label()
+                );
+            }
+            0
+        }
+    }
 }

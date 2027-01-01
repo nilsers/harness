@@ -494,19 +494,35 @@ async fn run_inner<C: Provider + 'static>(mut agent: Agent<C>, opts: TuiOptions)
                 }
             } => {
                 app.model_list_rx = None;
-                if let Ok((result, refreshed_active)) = maybe_models {
+                if let Ok((provider_opt, result, refreshed_active)) = maybe_models {
                     app.apply_budgets(refreshed_active);
+                    let same_endpoint = provider_opt.as_ref().is_none_or(|p| {
+                        p.base_url.trim().trim_end_matches('/')
+                            == app.base_url.trim().trim_end_matches('/')
+                    });
                     match result {
                         Ok(mut entries) => {
-                            if !entries.iter().any(|(id, _)| id == &app.model) {
-                                entries.insert(0, (app.model.clone(), refreshed_active));
-                            }
-                            app.model_selection =
-                                Some(ModelSelection::with_budgets(entries, app.model.clone()));
+                            let active_model = if same_endpoint {
+                                if !entries.iter().any(|(id, _)| id == &app.model) {
+                                    entries.insert(0, (app.model.clone(), refreshed_active));
+                                }
+                                app.model.clone()
+                            } else {
+                                String::new()
+                            };
+                            app.model_selection = Some(ModelSelection::with_provider_budgets(
+                                entries,
+                                active_model,
+                                provider_opt,
+                            ));
                         }
                         Err(err) => {
+                            let label = provider_opt
+                                .as_ref()
+                                .map(|p| format!(" from {}", p.name))
+                                .unwrap_or_default();
                             app.push_transcript(TranscriptItem::Error(format!(
-                                "Failed to fetch models: {err:#}"
+                                "Failed to fetch models{label}: {err:#}"
                             )));
                             app.scroll_to_bottom();
                         }
@@ -654,7 +670,15 @@ pub(crate) fn handle_paste_event(app: &mut UiState, text: &str) -> bool {
     {
         return false;
     }
-    if let Some(ref mut sel) = app.model_selection {
+    if let Some(ref mut sel) = app.provider_selection {
+        if sel.filter.active {
+            sel.filter.text.push_str(&single);
+            sel.clamp_selection();
+            true
+        } else {
+            false
+        }
+    } else if let Some(ref mut sel) = app.model_selection {
         if sel.filter.active {
             sel.filter.text.push_str(&single);
             sel.clamp_selection();

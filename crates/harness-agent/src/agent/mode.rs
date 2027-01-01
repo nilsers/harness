@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::model_limits::ModelBudgets;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,14 +9,16 @@ pub struct ModelSwitchOutcome {
     pub exceeds_compact_threshold: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
     Approve,
     Decline,
     ApproveAll,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum ExecutionMode {
     Auto = 0,

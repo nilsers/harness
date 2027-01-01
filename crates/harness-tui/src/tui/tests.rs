@@ -2566,6 +2566,67 @@ fn paste_respects_higher_priority_modals_over_picker_filter() {
     );
 }
 
+#[test]
+fn two_step_provider_and_model_picker_navigation() -> anyhow::Result<()> {
+    use crate::state::{ModelSelection, ProviderSelection};
+    use crate::tui::events::pickers::{
+        handle_model_picker_key, handle_provider_picker_key, ModelPickerAction,
+    };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use harness_agent::providers::ProvidersConfig;
+
+    let cfg = ProvidersConfig::parse(
+        r#"{
+            "providers": {
+                "omlx": { "base_url": "http://localhost:8000/v1", "mlx": true },
+                "openrouter": { "base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY" }
+            }
+        }"#,
+    )?;
+    let mut provider_picker = Some(ProviderSelection::from_config(
+        &cfg,
+        "http://localhost:8000/v1",
+        true,
+    ));
+
+    // Filter to openrouter and press Enter.
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    assert!(handle_provider_picker_key(&mut provider_picker, key(KeyCode::Char('/'))).is_none());
+    for ch in "openrouter".chars() {
+        assert!(handle_provider_picker_key(&mut provider_picker, key(KeyCode::Char(ch))).is_none());
+    }
+    assert!(handle_provider_picker_key(&mut provider_picker, key(KeyCode::Enter)).is_none());
+    let chosen = handle_provider_picker_key(&mut provider_picker, key(KeyCode::Enter))
+        .ok_or_else(|| anyhow::anyhow!("expected openrouter selection"))?;
+    assert_eq!(chosen.name, "openrouter");
+    assert!(provider_picker.is_none());
+
+    // Step 2: Esc goes back to providers when a provider is attached.
+    let mut model_sel =
+        ModelSelection::new(vec!["anthropic/claude-sonnet-4".to_string()], String::new());
+    model_sel.provider = Some(chosen.clone());
+    let mut model_picker = Some(model_sel);
+    assert_eq!(
+        handle_model_picker_key(&mut model_picker, key(KeyCode::Esc)),
+        ModelPickerAction::BackToProviders
+    );
+    assert!(model_picker.is_none());
+
+    // Step 2: Enter returns both model and provider.
+    let mut model_sel2 =
+        ModelSelection::new(vec!["anthropic/claude-sonnet-4".to_string()], String::new());
+    model_sel2.provider = Some(chosen.clone());
+    let mut model_picker2 = Some(model_sel2);
+    assert_eq!(
+        handle_model_picker_key(&mut model_picker2, key(KeyCode::Enter)),
+        ModelPickerAction::Select {
+            model: "anthropic/claude-sonnet-4".to_string(),
+            provider: Some(chosen),
+        }
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn jobs_cmd_uses_raw_list_and_retains_settled_finished_jobs() {
     use harness_agent::tool::jobs::meta::{JobMeta, JobState};

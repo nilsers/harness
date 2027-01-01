@@ -13,8 +13,8 @@ use harness_agent::prefs::PrefsStore;
 use harness_agent::session::{Session, SessionStore, SessionSummary, TranscriptItem};
 
 use super::selection::{
-    EffortSelection, McpSelection, ModelSelection, SessionSelection, SkillSelection,
-    UpgradeSelection,
+    EffortSelection, McpSelection, ModelSelection, ProviderOption, ProviderSelection,
+    SessionSelection, SkillSelection, UpgradeSelection,
 };
 use super::url::UrlHit;
 use super::{
@@ -25,6 +25,7 @@ use super::{
 use std::num::NonZeroUsize;
 
 pub type ModelListResult = (
+    Option<ProviderOption>,
     anyhow::Result<Vec<(String, harness_agent::model_limits::ModelBudgets)>>,
     harness_agent::model_limits::ModelBudgets,
 );
@@ -104,6 +105,7 @@ pub struct UiState {
     pub rename_mode: Option<String>,
     pub session_selection: Option<SessionSelection>,
     pub session_sidebar: Option<SessionSelection>,
+    pub provider_selection: Option<ProviderSelection>,
     pub model_selection: Option<ModelSelection>,
     pub effort_selection: Option<EffortSelection>,
     pub turn_count: usize,

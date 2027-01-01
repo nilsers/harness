@@ -27,6 +27,7 @@ pub mod plan;
 pub mod policy;
 pub mod prefs;
 pub mod pricing;
+pub mod providers;
 pub mod registry;
 pub mod rules;
 pub mod session;

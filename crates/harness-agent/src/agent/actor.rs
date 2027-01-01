@@ -158,6 +158,13 @@ enum AgentCommand {
         model: String,
         reply: oneshot::Sender<ModelSwitchOutcome>,
     },
+    SwitchProviderModel {
+        base_url: String,
+        api_key: Option<String>,
+        is_mlx: bool,
+        model: String,
+        reply: oneshot::Sender<ModelSwitchOutcome>,
+    },
     SetReasoningEffort {
         effort: Option<ReasoningEffort>,
         reply: oneshot::Sender<()>,
@@ -199,6 +206,11 @@ enum AgentCommand {
         reply: oneshot::Sender<Option<String>>,
     },
     ListModels {
+        reply: oneshot::Sender<ModelListResponse>,
+    },
+    ListModelsForEndpoint {
+        base_url: String,
+        api_key: Option<String>,
         reply: oneshot::Sender<ModelListResponse>,
     },
 }
@@ -292,6 +304,17 @@ impl AgentHandle {
                         agent.refresh_snapshot();
                         let _ = reply.send(outcome);
                     }
+                    AgentCommand::SwitchProviderModel {
+                        base_url,
+                        api_key,
+                        is_mlx,
+                        model,
+                        reply,
+                    } => {
+                        let outcome = agent.set_provider_model(base_url, api_key, is_mlx, model);
+                        agent.refresh_snapshot();
+                        let _ = reply.send(outcome);
+                    }
                     AgentCommand::SetReasoningEffort { effort, reply } => {
                         agent.set_reasoning_effort(effort);
                         agent.refresh_snapshot();
@@ -378,6 +401,21 @@ impl AgentHandle {
                         agent.refresh_snapshot();
                         let _ = reply.send(res);
                     }
+                    AgentCommand::ListModelsForEndpoint {
+                        base_url,
+                        api_key,
+                        reply,
+                    } => {
+                        let res = agent
+                            .list_models_for_endpoint(&base_url, api_key.as_deref())
+                            .await
+                            .map(|list| {
+                                let refreshed = agent.budgets();
+                                (list, refreshed)
+                            });
+                        agent.refresh_snapshot();
+                        let _ = reply.send(res);
+                    }
                 }
             }
         });
@@ -444,6 +482,24 @@ impl AgentHandle {
     pub async fn set_model(&self, model: String) -> Option<ModelSwitchOutcome> {
         let (reply, rx) = oneshot::channel();
         let _ = self.cmd_tx.send(AgentCommand::SwitchModel { model, reply });
+        rx.await.ok()
+    }
+
+    pub async fn set_provider_model(
+        &self,
+        base_url: String,
+        api_key: Option<String>,
+        is_mlx: bool,
+        model: String,
+    ) -> Option<ModelSwitchOutcome> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.cmd_tx.send(AgentCommand::SwitchProviderModel {
+            base_url,
+            api_key,
+            is_mlx,
+            model,
+            reply,
+        });
         rx.await.ok()
     }
 
@@ -545,6 +601,21 @@ impl AgentHandle {
     pub async fn list_models(&self) -> ModelListResponse {
         let (reply, rx) = oneshot::channel();
         let _ = self.cmd_tx.send(AgentCommand::ListModels { reply });
+        rx.await
+            .map_err(|_| anyhow::anyhow!("Agent actor channel closed"))?
+    }
+
+    pub async fn list_models_for_endpoint(
+        &self,
+        base_url: String,
+        api_key: Option<String>,
+    ) -> ModelListResponse {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.cmd_tx.send(AgentCommand::ListModelsForEndpoint {
+            base_url,
+            api_key,
+            reply,
+        });
         rx.await
             .map_err(|_| anyhow::anyhow!("Agent actor channel closed"))?
     }

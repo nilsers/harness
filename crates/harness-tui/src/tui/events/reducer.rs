@@ -71,6 +71,7 @@ pub(super) fn reduce_key(app: &UiState, key: KeyEvent, busy: bool) -> KeyEffect 
         return KeyEffect::Upgrade;
     }
     if app.effort_selection.is_some()
+        || app.provider_selection.is_some()
         || app.model_selection.is_some()
         || app.session_selection.is_some()
         || app.session_sidebar.is_some()

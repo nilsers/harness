@@ -52,7 +52,7 @@ run_stage() {
       if rustup run stable cargo semver-checks \
         --exclude harness-tui --exclude harness-code \
         --exclude harness --exclude harness-agent --exclude harness-mcp \
-        --exclude harness-providers; then
+        --exclude harness-providers --exclude harness-server; then
         :
       elif ! rustup run stable cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; data=json.load(sys.stdin); published={"harness-core"}; packages=[p for p in data["packages"] if p["name"] not in published and any(t["kind"].count("lib") for t in p["targets"])]; sys.exit(0 if not packages else 1)'; then
         echo "check: no published library targets remain for registry semver checks."

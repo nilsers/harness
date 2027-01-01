@@ -178,6 +178,97 @@ pub(super) async fn goal_cmd(
     });
 }
 
+pub(crate) fn open_provider_picker(app: &mut UiState) {
+    let cfg = match harness_agent::providers::ProviderStore::load_global() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            app.show_toast(
+                format!("Failed to load providers.json: {err:#} (using built-ins)"),
+                ToastLevel::Warning,
+            );
+            harness_agent::providers::ProvidersConfig::default()
+        }
+    };
+    app.provider_selection = Some(crate::state::ProviderSelection::from_config(
+        &cfg,
+        &app.base_url,
+        app.is_mlx,
+    ));
+}
+
+pub(crate) fn fetch_models_for_provider(
+    app: &mut UiState,
+    agent: &AgentHandle,
+    mut provider: crate::state::ProviderOption,
+) {
+    if app.model_list_rx.is_some() {
+        app.show_toast("Already fetching models…", ToastLevel::Info);
+        return;
+    }
+
+    let is_custom_current = provider.source_label == "current";
+    if !is_custom_current {
+        let cfg = harness_agent::providers::ProviderStore::load_global().unwrap_or_default();
+        if let Ok(resolved) = cfg.resolve(&provider.name) {
+            match harness_agent::providers::resolve_runtime_api_key(&resolved.profile) {
+                Ok(key) => {
+                    let is_openrouter = resolved.profile.is_openrouter();
+                    let needs_key = is_openrouter
+                        || (!resolved.profile.is_mlx() && !resolved.profile.is_local());
+                    if needs_key && key.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        let hint = if is_openrouter {
+                            "run `harness login openrouter` or set OPENROUTER_API_KEY"
+                        } else if let Some(ref env_name) = resolved.profile.api_key_env {
+                            return app.show_toast(
+                                format!("Missing API key for {} — set {env_name}", provider.name),
+                                ToastLevel::Warning,
+                            );
+                        } else {
+                            "set OPENAI_API_KEY or configure api_key_env in providers.json"
+                        };
+                        app.show_toast(
+                            format!("Missing API key for {} — {hint}", provider.name),
+                            ToastLevel::Warning,
+                        );
+                        return;
+                    }
+                    provider.api_key = key;
+                }
+                Err(err) => {
+                    app.show_toast(
+                        format!("Failed to load credentials for {}: {err:#}", provider.name),
+                        ToastLevel::Warning,
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    app.show_toast(
+        format!("Fetching models from {}…", provider.name),
+        ToastLevel::Info,
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let agent_clone = agent.clone();
+    tokio::spawn(async move {
+        let fallback_budgets = agent_clone.snapshot().budgets;
+        let list_res = if is_custom_current {
+            agent_clone.list_models().await
+        } else {
+            agent_clone
+                .list_models_for_endpoint(provider.base_url.clone(), provider.api_key.clone())
+                .await
+        };
+        let payload = match list_res {
+            Ok((list, refreshed)) => (Some(provider), Ok(list), refreshed),
+            Err(err) => (Some(provider), Err(err), fallback_budgets),
+        };
+        let _ = tx.send(payload);
+    });
+    app.model_list_rx = Some(rx);
+}
+
 pub(super) async fn model_cmd(
     app: &mut UiState,
     agent: &AgentHandle,
@@ -196,22 +287,7 @@ pub(super) async fn model_cmd(
         }
         return;
     }
-    if app.model_list_rx.is_some() {
-        app.show_toast("Already fetching models…", ToastLevel::Info);
-        return;
-    }
-    app.show_toast("Fetching models…", ToastLevel::Info);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let agent_clone = agent.clone();
-    tokio::spawn(async move {
-        let fallback_budgets = agent_clone.snapshot().budgets;
-        let payload = match agent_clone.list_models().await {
-            Ok((list, refreshed)) => (Ok(list), refreshed),
-            Err(err) => (Err(err), fallback_budgets),
-        };
-        let _ = tx.send(payload);
-    });
-    app.model_list_rx = Some(rx);
+    open_provider_picker(app);
 }
 
 pub(super) async fn context_cmd(

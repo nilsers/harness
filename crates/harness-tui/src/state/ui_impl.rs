@@ -112,6 +112,7 @@ impl UiState {
             rename_mode: None,
             session_selection: None,
             session_sidebar: None,
+            provider_selection: None,
             model_selection: None,
             effort_selection: None,
             turn_count: 0,
@@ -465,6 +466,7 @@ impl UiState {
             || self.show_system_prompt_modal
             || self.show_decisions_modal
             || self.effort_selection.is_some()
+            || self.provider_selection.is_some()
             || self.model_selection.is_some()
             || self.session_selection.is_some()
             || self.upgrade_selection.is_some()

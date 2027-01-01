@@ -122,10 +122,14 @@ struct ModelConfig {
     reasoning_efforts_by_model: BTreeMap<String, Option<ReasoningEffort>>,
 }
 
-pub struct OpenAiClient {
-    http: Client,
+struct EndpointConfig {
     base_url: String,
     api_key: Option<String>,
+}
+
+pub struct OpenAiClient {
+    http: Client,
+    endpoint: RwLock<EndpointConfig>,
     initial_model: String,
     initial_reasoning_effort: Option<ReasoningEffort>,
     model_config: RwLock<ModelConfig>,
@@ -147,8 +151,10 @@ impl OpenAiClient {
             .unwrap_or_else(|_| Client::new());
         Self {
             http,
-            base_url: base_url.trim_end_matches('/').to_string(),
-            api_key,
+            endpoint: RwLock::new(EndpointConfig {
+                base_url: base_url.trim().trim_end_matches('/').to_string(),
+                api_key,
+            }),
             initial_model: model.clone(),
             initial_reasoning_effort: reasoning_effort,
             model_config: RwLock::new(ModelConfig {
@@ -158,6 +164,11 @@ impl OpenAiClient {
             model_context_windows: RwLock::new(BTreeMap::new()),
             model_reasoning_efforts: RwLock::new(BTreeMap::new()),
         }
+    }
+
+    fn snapshot_endpoint(&self) -> (String, Option<String>) {
+        let guard = self.endpoint.read().unwrap_or_else(|e| e.into_inner());
+        (guard.base_url.clone(), guard.api_key.clone())
     }
 
     pub fn seed_reasoning_effort_prefs(&self, entries: BTreeMap<String, Option<ReasoningEffort>>) {
@@ -309,7 +320,8 @@ impl OpenAiClient {
             })));
         }
 
-        let url = format!("{}/chat/completions", self.base_url);
+        let (base_url, _) = self.snapshot_endpoint();
+        let url = format!("{base_url}/chat/completions");
         let prepared = crate::sanitize::prepare_outbound_messages(&request.messages);
         let (fallback_model, fallback_effort) = self.snapshot_model_and_effort();
         let (model, reasoning_effort) = if request.model.trim().is_empty() {
@@ -629,9 +641,10 @@ impl OpenAiClient {
     }
 
     fn post_completions(&self, payload: &ChatCompletionRequest<'_>) -> reqwest::RequestBuilder {
-        let url = format!("{}/chat/completions", self.base_url);
+        let (base_url, api_key) = self.snapshot_endpoint();
+        let url = format!("{base_url}/chat/completions");
         let mut req = self.http.post(url).json(payload);
-        if let Some(ref key) = self.api_key {
+        if let Some(ref key) = api_key {
             if !key.is_empty() {
                 req = req.bearer_auth(key);
             }
@@ -666,6 +679,12 @@ impl crate::Provider for OpenAiClient {
             .model = model;
     }
 
+    fn set_endpoint(&self, base_url: String, api_key: Option<String>) {
+        let mut guard = self.endpoint.write().unwrap_or_else(|e| e.into_inner());
+        guard.base_url = base_url.trim().trim_end_matches('/').to_string();
+        guard.api_key = api_key;
+    }
+
     fn reported_reasoning_efforts(&self, model: &str) -> Option<Vec<ReasoningEffort>> {
         self.model_reasoning_efforts
             .read()
@@ -683,12 +702,17 @@ impl crate::Provider for OpenAiClient {
     }
 
     async fn list_models(&self) -> Result<Vec<String>> {
-        let entries = Self::fetch_model_entries_with_client(
-            &self.http,
-            &self.base_url,
-            self.api_key.as_deref(),
-        )
-        .await?;
+        let (base_url, api_key) = self.snapshot_endpoint();
+        self.list_models_for_endpoint(&base_url, api_key.as_deref())
+            .await
+    }
+
+    async fn list_models_for_endpoint(
+        &self,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let entries = Self::fetch_model_entries_with_client(&self.http, base_url, api_key).await?;
         self.seed_reported_context_windows(&entries);
         self.seed_reported_reasoning_efforts(&entries);
         Ok(entries.into_iter().map(|e| e.id).collect())
@@ -699,7 +723,8 @@ impl crate::Provider for OpenAiClient {
         messages: &[Message],
         tools: &[ToolDefinition],
     ) -> Result<ChatCompletionResponse> {
-        let url = format!("{}/chat/completions", self.base_url);
+        let (base_url, _) = self.snapshot_endpoint();
+        let url = format!("{base_url}/chat/completions");
         let prepared = crate::sanitize::prepare_outbound_messages(messages);
         let (model, reasoning_effort) = self.snapshot_model_and_effort();
         let payload = ChatCompletionRequest {
@@ -799,7 +824,8 @@ impl crate::Provider for OpenAiClient {
         tools: &[ToolDefinition],
         chunks: mpsc::UnboundedSender<StreamChunk>,
     ) -> Result<ChatCompletionResponse> {
-        let url = format!("{}/chat/completions", self.base_url);
+        let (base_url, _) = self.snapshot_endpoint();
+        let url = format!("{base_url}/chat/completions");
         let prepared = crate::sanitize::prepare_outbound_messages(messages);
         let (model, reasoning_effort) = self.snapshot_model_and_effort();
         let payload = ChatCompletionRequest {

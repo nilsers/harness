@@ -42,7 +42,7 @@ mod completions;
 mod main_key;
 mod modals;
 mod mouse;
-mod pickers;
+pub(in crate::tui) mod pickers;
 mod pickers_keys;
 mod reducer;
 mod rename;
@@ -536,6 +536,10 @@ pub(super) async fn handle_mouse_event(
                 app.decisions_scroll = app.decisions_scroll.saturating_sub(2);
             } else if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_sub(2);
+            } else if let Some(ref mut sel) = app.provider_selection {
+                if sel.selected_index > 0 {
+                    sel.selected_index -= 1;
+                }
             } else if let Some(ref mut sel) = app.model_selection {
                 if sel.selected_index > 0 {
                     sel.selected_index -= 1;
@@ -574,6 +578,11 @@ pub(super) async fn handle_mouse_event(
                 app.decisions_scroll = app.decisions_scroll.saturating_add(2);
             } else if app.show_system_prompt_modal {
                 app.system_prompt_scroll = app.system_prompt_scroll.saturating_add(2);
+            } else if let Some(ref mut sel) = app.provider_selection {
+                let len = sel.filtered_providers().len();
+                if sel.selected_index + 1 < len {
+                    sel.selected_index += 1;
+                }
             } else if let Some(ref mut sel) = app.model_selection {
                 let len = sel.filtered_models().len();
                 if sel.selected_index + 1 < len {
